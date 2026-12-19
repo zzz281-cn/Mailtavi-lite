@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,11 +34,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
+import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -47,6 +48,8 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -261,6 +264,8 @@ fun AccountsScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (selectionMode) {
+                    val loadedIds = pagingItems.itemSnapshotList.items.map { it.id }
+                    val allSelected = loadedIds.isNotEmpty() && loadedIds.all { it in selectedIds }
                     ZmailCircleIconButton(
                         icon = Icons.Default.Close,
                         contentDescription = "取消选择",
@@ -269,52 +274,178 @@ fun AccountsScreen(
                     )
                     Text(
                         text = "已选 ${selectedIds.size} 个",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = colors.inkPrimary,
-                        modifier = Modifier.weight(1f).padding(start = 4.dp)
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(start = 2.dp)
                     )
-                    ZmailCircleIconButton(
-                        icon = Icons.Default.SelectAll,
-                        contentDescription = "全选/取消全选",
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, colors.cardBorder),
                         onClick = {
-                            val loadedIds = pagingItems.itemSnapshotList.items.map { it.id }
-                            if (loadedIds.isNotEmpty() && loadedIds.all { it in selectedIds }) {
+                            if (allSelected) {
                                 viewModel.clearSelection()
                             } else {
                                 viewModel.selectAll(loadedIds)
                             }
-                        },
-                        containerColor = colors.card
-                    )
+                        }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SelectAll,
+                                contentDescription = if (allSelected) "全不选" else "全选",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = if (allSelected) "全不选" else "全选",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.inkPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.primary,
+                        onClick = { viewModel.clearSelection() }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .padding(horizontal = 13.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "完成",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onPrimary,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 } else {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("账号库", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+                        Text(
+                            text = "账号库",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.inkPrimary,
+                            maxLines = 1
+                        )
                         ZmailPillBadge("$totalCount", colors.primarySoft, colors.primary)
                     }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Grouped porcelain management capsule: 标签 | 分组
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.card,
+                            border = BorderStroke(1.dp, colors.cardBorder)
+                        ) {
+                            Row(
+                                modifier = Modifier.height(34.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .clickable { showTagDialog = true }
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.Label,
+                                        contentDescription = "标签管理",
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "标签",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .width(1.dp)
+                                        .height(16.dp)
+                                        .background(colors.cardBorder)
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .clickable { showGroupDialog = true }
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Folder,
+                                        contentDescription = "分组管理",
+                                        tint = colors.inkSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "分组",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        // Standalone tonal action pill: 多选
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.primarySoft,
+                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
+                            onClick = { viewModel.toggleSelectionMode() }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .height(34.dp)
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Checklist,
+                                    contentDescription = "批量多选",
+                                    tint = colors.primary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "多选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.primary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
-                ZmailCircleIconButton(
-                    icon = Icons.AutoMirrored.Filled.Label,
-                    contentDescription = "标签管理",
-                    onClick = { showTagDialog = true },
-                    containerColor = colors.card
-                )
-                ZmailCircleIconButton(
-                    icon = Icons.Default.Folder,
-                    contentDescription = "分组管理",
-                    onClick = { showGroupDialog = true },
-                    containerColor = colors.card
-                )
-                ZmailCircleIconButton(
-                    icon = Icons.Default.CheckBox,
-                    contentDescription = "批量多选",
-                    onClick = { viewModel.toggleSelectionMode() },
-                    containerColor = if (selectionMode) colors.primarySoft else colors.card,
-                    tint = if (selectionMode) colors.primary else colors.inkPrimary
-                )
             }
 
             batchProgress?.let { p ->
