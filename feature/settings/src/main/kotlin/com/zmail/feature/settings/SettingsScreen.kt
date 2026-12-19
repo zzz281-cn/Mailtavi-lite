@@ -10,6 +10,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,7 +49,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -74,6 +74,7 @@ import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSectionCard
 import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.zmailSwitchColors
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
 
@@ -92,6 +93,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     var showPinDialog by remember { mutableStateOf(false) }
     var pinDraft by remember { mutableStateOf("") }
+    var enableLockOnPinSave by remember { mutableStateOf(false) }
 
     var proxyDraft by remember(settings.globalProxyUrl) { mutableStateOf(settings.globalProxyUrl) }
     var backupPassphrase by remember { mutableStateOf("") }
@@ -193,7 +195,7 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = colors.surfaceSoft,
                         onClick = onOpenTempMail,
                         modifier = Modifier.weight(1f)
@@ -201,14 +203,24 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
-                            Text("临时邮箱", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(colors.emeraldSoft, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("临时邮箱", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                                Text("一次性收验证码", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary, maxLines = 1)
+                            }
                         }
                     }
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = colors.surfaceSoft,
                         onClick = onOpenRules,
                         modifier = Modifier.weight(1f)
@@ -216,10 +228,20 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
-                            Text("规则推送", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(colors.amberSoft, RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("规则与转发", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                                Text("TG · Webhook · 转发", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -242,12 +264,15 @@ fun SettingsScreen(
                     Switch(
                         checked = settings.appLockEnabled,
                         onCheckedChange = { enabled ->
-                            viewModel.setAppLock(enabled, settings.appLockTimeoutSec)
+                            if (enabled && settings.appLockPinHash.isBlank()) {
+                                pinDraft = ""
+                                enableLockOnPinSave = true
+                                showPinDialog = true
+                            } else {
+                                viewModel.setAppLock(enabled, settings.appLockTimeoutSec)
+                            }
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        )
+                        colors = zmailSwitchColors()
                     )
                 }
                 Row(
@@ -258,6 +283,7 @@ fun SettingsScreen(
                     OutlinedButton(
                         onClick = {
                             pinDraft = ""
+                            enableLockOnPinSave = false
                             showPinDialog = true
                         },
                         shape = RoundedCornerShape(999.dp),
@@ -518,10 +544,7 @@ fun SettingsScreen(
                                 viewModel.updateBackgroundSync(context, enabled, settings.backgroundSyncIntervalMinutes)
                             }
                         },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        )
+                        colors = zmailSwitchColors()
                     )
                 }
 
@@ -619,10 +642,7 @@ fun SettingsScreen(
                     Switch(
                         checked = includeSecrets,
                         onCheckedChange = { includeSecrets = it },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onPrimary,
-                            checkedTrackColor = colors.primary
-                        )
+                        colors = zmailSwitchColors()
                     )
                 }
                 Row(
@@ -757,29 +777,50 @@ fun SettingsScreen(
 
     if (showPinDialog) {
         AlertDialog(
-            onDismissRequest = { showPinDialog = false },
+            onDismissRequest = {
+                showPinDialog = false
+                enableLockOnPinSave = false
+            },
             containerColor = colors.card,
             title = { Text("设置应用锁 PIN 码", color = colors.inkPrimary) },
             text = {
-                ZmailCleanTextField(
-                    value = pinDraft,
-                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinDraft = it },
-                    label = "4–6 位数字 PIN",
-                    visualTransformation = PasswordVisualTransformation()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (enableLockOnPinSave) {
+                        Text(
+                            text = "请先设置 4–6 位数字 PIN 码以启用本地应用锁",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary
+                        )
+                    }
+                    ZmailCleanTextField(
+                        value = pinDraft,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinDraft = it },
+                        label = "4–6 位数字 PIN",
+                        visualTransformation = PasswordVisualTransformation()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.setAppLockPin(pinDraft)
+                        viewModel.setAppLockPin(pinDraft, enableLockAfterSave = enableLockOnPinSave)
                         showPinDialog = false
+                        enableLockOnPinSave = false
                     },
                     enabled = pinDraft.length in 4..6,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                ) { Text("保存") }
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.surfaceSoft,
+                        disabledContentColor = colors.inkSecondary
+                    )
+                ) { Text(if (enableLockOnPinSave) "保存并启用" else "保存") }
             },
             dismissButton = {
-                TextButton(onClick = { showPinDialog = false }) {
+                TextButton(onClick = {
+                    showPinDialog = false
+                    enableLockOnPinSave = false
+                }) {
                     Text("取消", color = colors.inkSecondary)
                 }
             }

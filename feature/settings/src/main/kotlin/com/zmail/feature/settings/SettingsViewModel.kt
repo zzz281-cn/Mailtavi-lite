@@ -115,7 +115,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setAppLockPin(pin: String) {
+    fun setAppLockPin(pin: String, enableLockAfterSave: Boolean = false) {
         val clean = pin.trim()
         if (clean.length !in 4..6 || !clean.all { it.isDigit() }) {
             _message.value = "PIN 码需为 4–6 位数字"
@@ -124,7 +124,12 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             val (hash, salt) = withContext(Dispatchers.Default) { AppLockPinHasher.hashPin(clean) }
             preferences.setAppLockPin(hash, salt)
-            _message.value = "应用锁 PIN 码已更新"
+            if (enableLockAfterSave) {
+                preferences.setAppLock(true, settings.value.appLockTimeoutSec)
+                _message.value = "PIN 码已设置，应用锁已开启"
+            } else {
+                _message.value = "应用锁 PIN 码已更新"
+            }
         }
     }
 

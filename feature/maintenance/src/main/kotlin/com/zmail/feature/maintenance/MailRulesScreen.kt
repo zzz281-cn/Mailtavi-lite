@@ -39,7 +39,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -62,6 +61,7 @@ import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.zmailSwitchColors
 import com.zmail.core.sync.MailRuleAction
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -85,14 +85,16 @@ fun MailRulesScreen(
     Scaffold(
         containerColor = colors.canvas,
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = { showCreateSheet = true },
-                containerColor = colors.primary,
-                contentColor = colors.onPrimary,
-                shape = RoundedCornerShape(18.dp),
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "新建规则")
+            if (rules.isNotEmpty()) {
+                FloatingActionButton(
+                    onClick = { showCreateSheet = true },
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                    shape = RoundedCornerShape(18.dp),
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "新建规则")
+                }
             }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -181,10 +183,7 @@ fun MailRulesScreen(
                                     Switch(
                                         checked = rule.enabled,
                                         onCheckedChange = { viewModel.toggleRule(rule.id, it) },
-                                        colors = SwitchDefaults.colors(
-                                            checkedThumbColor = colors.onPrimary,
-                                            checkedTrackColor = colors.primary
-                                        )
+                                        colors = zmailSwitchColors()
                                     )
                                 }
                                 Text(
@@ -278,7 +277,7 @@ fun MailRulesScreen(
                     Switch(
                         checked = otpOnly,
                         onCheckedChange = { otpOnly = it },
-                        colors = SwitchDefaults.colors(checkedThumbColor = colors.onPrimary, checkedTrackColor = colors.primary)
+                        colors = zmailSwitchColors()
                     )
                 }
                 ZmailCleanTextField(
@@ -304,6 +303,20 @@ fun MailRulesScreen(
                     )
                 }
                 Spacer(Modifier.height(4.dp))
+                val canSave = target.isNotBlank() && (currentAction != MailRuleAction.TELEGRAM || secret.isNotBlank())
+                val helperHint = when {
+                    canSave -> null
+                    currentAction == MailRuleAction.TELEGRAM -> "请填写 Telegram Chat ID 与 Bot Token"
+                    currentAction == MailRuleAction.WEBHOOK -> "请填写 Webhook URL"
+                    else -> "请填写转发目标邮箱"
+                }
+                if (helperHint != null) {
+                    Text(
+                        text = helperHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary
+                    )
+                }
                 Button(
                     onClick = {
                         viewModel.createRule(
@@ -318,9 +331,14 @@ fun MailRulesScreen(
                         )
                         showCreateSheet = false
                     },
-                    enabled = target.isNotBlank(),
+                    enabled = canSave,
                     shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary,
+                        disabledContainerColor = colors.surfaceSoft,
+                        disabledContentColor = colors.inkSecondary
+                    ),
                     modifier = Modifier.fillMaxWidth().height(44.dp)
                 ) {
                     Text("保存规则", style = MaterialTheme.typography.labelLarge)

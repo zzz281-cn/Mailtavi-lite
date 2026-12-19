@@ -28,6 +28,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -175,12 +177,19 @@ fun ZmailCircleIconButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     tint: Color = ZmailTheme.colors.inkPrimary,
-    containerColor: Color = ZmailTheme.colors.surfaceSoft
+    containerColor: Color = ZmailTheme.colors.surfaceSoft,
+    size: Dp = 38.dp,
+    border: BorderStroke? = if (containerColor == ZmailTheme.colors.card) {
+        BorderStroke(1.dp, ZmailTheme.colors.cardBorder)
+    } else {
+        null
+    }
 ) {
     Surface(
-        modifier = modifier.size(38.dp),
+        modifier = modifier.size(size),
         shape = CircleShape,
         color = containerColor,
+        border = border,
         onClick = onClick,
         enabled = enabled
     ) {
@@ -189,10 +198,23 @@ fun ZmailCircleIconButton(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = if (enabled) tint else tint.copy(alpha = 0.4f),
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(if (size <= 34.dp) 18.dp else 20.dp)
             )
         }
     }
+}
+
+@Composable
+fun zmailSwitchColors(): SwitchColors {
+    val colors = ZmailTheme.colors
+    return SwitchDefaults.colors(
+        checkedThumbColor = colors.onPrimary,
+        checkedTrackColor = colors.primary,
+        checkedBorderColor = colors.primary,
+        uncheckedThumbColor = colors.inkSecondary,
+        uncheckedTrackColor = colors.surfaceSoft,
+        uncheckedBorderColor = colors.cardBorder
+    )
 }
 
 @Composable

@@ -270,7 +270,8 @@ fun AccountsScreen(
                         icon = Icons.Default.Close,
                         contentDescription = "取消选择",
                         onClick = { viewModel.clearSelection() },
-                        containerColor = colors.card
+                        containerColor = colors.card,
+                        size = 34.dp
                     )
                     Text(
                         text = "已选 ${selectedIds.size} 个",
@@ -389,7 +390,7 @@ fun AccountsScreen(
                                     modifier = Modifier
                                         .width(1.dp)
                                         .height(16.dp)
-                                        .background(colors.cardBorder)
+                                        .background(colors.inkMuted.copy(alpha = 0.35f))
                                 )
                                 Row(
                                     modifier = Modifier

@@ -137,13 +137,15 @@ fun TempMailScreen(
                     Text("临时邮箱", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
                     Text("一次性收信与秒取验证码 · 不污染主力账号库", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                 }
-                ZmailCircleIconButton(
-                    icon = Icons.Default.Add,
-                    contentDescription = "新建临时邮箱",
-                    onClick = { showGenerator = !showGenerator },
-                    containerColor = if (showGenerator) colors.primarySoft else colors.card,
-                    tint = if (showGenerator) colors.primary else colors.inkPrimary
-                )
+                if (mailboxes.isNotEmpty()) {
+                    ZmailCircleIconButton(
+                        icon = Icons.Default.Add,
+                        contentDescription = "新建临时邮箱",
+                        onClick = { showGenerator = !showGenerator },
+                        containerColor = if (showGenerator) colors.primarySoft else colors.card,
+                        tint = if (showGenerator) colors.primary else colors.inkPrimary
+                    )
+                }
                 ZmailCircleIconButton(
                     icon = Icons.Default.Refresh,
                     contentDescription = "刷新",
@@ -206,12 +208,45 @@ fun TempMailScreen(
                                     viewModel.createMailbox(selectedProvider, customUrl, secretInput)
                                     showGenerator = false
                                 },
-                                enabled = !busy,
+                                enabled = !busy && (selectedProvider != TempMailProvider.CLOUDFLARE || customUrl.isNotBlank()),
                                 shape = RoundedCornerShape(999.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                    disabledContainerColor = colors.surfaceSoft,
+                                    disabledContentColor = colors.inkSecondary
+                                ),
                                 modifier = Modifier.fillMaxWidth().height(42.dp)
                             ) {
                                 Text("一键生成临时邮箱", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+
+                if (mailboxes.isEmpty()) {
+                    item {
+                        ZmailSectionCard(title = "使用说明") {
+                            listOf(
+                                "1" to "选择服务商并一键生成一次性地址",
+                                "2" to "复制地址用于注册或接收登录验证码",
+                                "3" to "刷新自动提取验证码，用完即删不污染主账号库"
+                            ).forEach { (step, desc) ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    ZmailPillBadge(
+                                        text = step,
+                                        containerColor = colors.primarySoft,
+                                        contentColor = colors.primary
+                                    )
+                                    Text(
+                                        text = desc,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary
+                                    )
+                                }
                             }
                         }
                     }

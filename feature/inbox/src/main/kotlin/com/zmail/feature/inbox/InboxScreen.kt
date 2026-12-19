@@ -200,7 +200,8 @@ fun InboxScreen(
                     Text(
                         text = "置顶主力账号",
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkSecondary,
                         modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
                     )
                     pinnedAccounts.forEach { acc ->
@@ -227,7 +228,8 @@ fun InboxScreen(
                 Text(
                     text = "账号分组",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.inkSecondary,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
                 )
                 val orderedGroupsWithDepth = remember(groups) {
@@ -269,7 +271,8 @@ fun InboxScreen(
                 Text(
                     text = "效率工具",
                     style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.inkSecondary,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
                 )
                 NavigationDrawerItem(
