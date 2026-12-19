@@ -1,0 +1,39 @@
+package com.zmail.core.security
+
+import android.content.Context
+import com.google.crypto.tink.Aead
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.aead.AeadConfig
+import com.google.crypto.tink.integration.android.AndroidKeysetManager
+
+/**
+ * High-performance envelope encryption vault for thousands of account credentials.
+ * Android Keystore hosts only ONE master key; all per-account secrets are encrypted in memory
+ * using AES256-GCM AEAD and stored as compact BLOBs in Room (`account_secrets`), bound by AAD
+ * (`accountId:secretType`) so ciphertexts cannot be transplanted between accounts.
+ */
+class TinkCredentialVault(context: Context) : CredentialVault {
+    private val aead: Aead by lazy {
+        AeadConfig.register()
+        AndroidKeysetManager.Builder()
+            .withSharedPref(context.applicationContext, KEYSET_NAME, PREF_FILE_NAME)
+            .withKeyTemplate(KeyTemplates.get("AES256_GCM"))
+            .withMasterKeyUri(MASTER_KEY_URI)
+            .build()
+            .keysetHandle
+            .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+    }
+
+    override fun encrypt(plain: ByteArray, associatedData: ByteArray): ByteArray =
+        aead.encrypt(plain, associatedData)
+
+    override fun decrypt(cipher: ByteArray, associatedData: ByteArray): ByteArray =
+        aead.decrypt(cipher, associatedData)
+
+    companion object {
+        private const val KEYSET_NAME = "zmail_aead_keyset"
+        private const val PREF_FILE_NAME = "zmail_tink_keyset_prefs"
+        private const val MASTER_KEY_URI = "android-keystore://zmail_master_key"
+    }
+}

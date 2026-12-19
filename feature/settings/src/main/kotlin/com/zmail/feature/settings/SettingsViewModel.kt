@@ -1,0 +1,178 @@
+package com.zmail.feature.settings
+
+import android.content.Context
+import android.net.Uri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.zmail.core.model.RemoteImagePolicy
+import com.zmail.core.model.ThemeMode
+import com.zmail.core.storage.AppPreferences
+import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.ZmailSettingsSnapshot
+import com.zmail.core.sync.BackgroundScheduler
+import com.zmail.core.sync.BackupCoordinator
+import com.zmail.core.sync.TieredSyncCoordinator
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+
+@HiltViewModel
+class SettingsViewModel @Inject constructor(
+    private val preferences: AppPreferences,
+    private val blobStore: BlobStore,
+    private val syncCoordinator: TieredSyncCoordinator,
+    private val backupCoordinator: BackupCoordinator
+) : ViewModel() {
+
+    val settings: StateFlow<ZmailSettingsSnapshot> = preferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ZmailSettingsSnapshot())
+
+    private val _cacheBytes = MutableStateFlow(0L)
+    val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    init {
+        refreshCacheSize()
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch {
+            _cacheBytes.value = withContext(Dispatchers.IO) { blobStore.totalBytes() }
+        }
+    }
+
+    fun saveGlobalProxy(url: String) {
+        viewModelScope.launch {
+            preferences.setGlobalProxyUrl(url)
+            _message.value = "全局代理已保存"
+        }
+    }
+
+    fun saveConcurrency(maxGlobal: Int, maxPerBucket: Int) {
+        viewModelScope.launch {
+            preferences.setConcurrency(maxGlobal, maxPerBucket)
+        }
+    }
+
+    fun saveQuotaMb(quotaMb: Int) {
+        viewModelScope.launch {
+            preferences.setBlobCacheQuotaMb(quotaMb)
+        }
+    }
+
+    fun setRemoteImagePolicy(policy: RemoteImagePolicy) {
+        viewModelScope.launch {
+            preferences.setRemoteImagePolicy(policy)
+        }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            preferences.setThemeMode(mode)
+        }
+    }
+
+    fun updateBackgroundSync(context: Context, enabled: Boolean, intervalMinutes: Int) {
+        viewModelScope.launch {
+            preferences.setBackgroundSync(enabled, intervalMinutes)
+            BackgroundScheduler.updatePeriodicSync(context, enabled, intervalMinutes)
+            _message.value = if (enabled) {
+                "已开启 P0 主力账号后台同步（约每 $intervalMinutes 分钟，具体由系统调度）"
+            } else {
+                "已关闭后台周期同步"
+            }
+        }
+    }
+
+    fun clearNonP0Cache() {
+        viewModelScope.launch {
+            val freed = syncCoordinator.clearNonP0BodyCache()
+            refreshCacheSize()
+            _message.value = "已清理 %.1f MB 非主力正文缓存".format(freed / (1024.0 * 1024.0))
+        }
+    }
+
+    fun exportBackupToUri(context: Context, uri: Uri, passphrase: String, includeSecrets: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = backupCoordinator.exportEncryptedBackup(passphrase, includeSecrets)
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                        ?: error("无法写入目标文件")
+                }
+                bytes.size
+            }.onSuccess { size ->
+                _message.value = "加密备份导出成功（%.1f KB）".format(size / 1024.0)
+            }.onFailure { e ->
+                _message.value = "导出失败：${e.message}"
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(context: Context, uri: Uri, passphrase: String) {
+        viewModelScope.launch {
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取备份文件")
+                }
+                backupCoordinator.restoreEncryptedBackup(bytes, passphrase)
+            }.onSuccess { s ->
+                _message.value = "恢复完成：账号+${s.accountsRestored}，分组+${s.groupsRestored}，别名+${s.aliasesRestored}（跳过重复 ${s.skippedDuplicates}）"
+            }.onFailure { e ->
+                _message.value = "恢复失败：${e.message}"
+            }
+        }
+    }
+
+    fun saveWebDavConfig(url: String, username: String, password: String) {
+        viewModelScope.launch {
+            backupCoordinator.saveWebDavConfig(url, username, password.ifEmpty { null })
+            _message.value = "WebDAV 配置已保存"
+        }
+    }
+
+    fun testWebDav(url: String, username: String, password: String) {
+        viewModelScope.launch {
+            val res = backupCoordinator.testWebDav(url, username, password.ifEmpty { null })
+            _message.value = (if (res.success) "✅ " else "❌ ") + res.message
+        }
+    }
+
+    fun uploadWebDavBackup(passphrase: String, includeSecrets: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                backupCoordinator.uploadBackupToWebDav(passphrase, includeSecrets)
+            }.onSuccess { filename ->
+                _message.value = "已加密上传至 WebDAV：$filename"
+            }.onFailure { e ->
+                _message.value = "WebDAV 上传失败：${e.message}"
+            }
+        }
+    }
+
+    fun restoreLatestFromWebDav(passphrase: String) {
+        viewModelScope.launch {
+            runCatching {
+                backupCoordinator.restoreLatestFromWebDav(passphrase)
+            }.onSuccess { (file, s) ->
+                _message.value = "已从 $file 恢复：账号+${s.accountsRestored}，分组+${s.groupsRestored}，跳过重复 ${s.skippedDuplicates}"
+            }.onFailure { e ->
+                _message.value = "WebDAV 恢复失败：${e.message}"
+            }
+        }
+    }
+
+    fun consumeMessage() {
+        _message.value = null
+    }
+}

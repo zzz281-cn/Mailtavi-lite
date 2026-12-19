@@ -1,0 +1,95 @@
+package com.zmail.feature.reader
+
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.zmail.core.security.BodyTokenStore
+import com.zmail.core.storage.AttachmentEntity
+import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.ZmailDatabase
+import com.zmail.core.sync.LoadedReaderPayload
+import com.zmail.core.sync.TieredSyncCoordinator
+import com.zmail.core.sync.WritebackCoordinator
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.inject.Inject
+
+sealed interface ReaderUiState {
+    data object Loading : ReaderUiState
+    data class Loaded(val payload: LoadedReaderPayload) : ReaderUiState
+    data class Error(val message: String) : ReaderUiState
+}
+
+@HiltViewModel
+class ReaderViewModel @Inject constructor(
+    savedStateHandle: SavedStateHandle,
+    private val database: ZmailDatabase,
+    private val syncCoordinator: TieredSyncCoordinator,
+    private val writebackCoordinator: WritebackCoordinator,
+    val bodyTokenStore: BodyTokenStore,
+    private val blobStore: BlobStore
+) : ViewModel() {
+
+    private val messageId: Long = savedStateHandle.get<Long>("messageId") ?: -1L
+    private var activeToken: String? = null
+
+    private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Loading)
+    val state: StateFlow<ReaderUiState> = _state.asStateFlow()
+
+    init {
+        load(forceAllowRemoteImages = false)
+    }
+
+    fun load(forceAllowRemoteImages: Boolean) {
+        if (messageId <= 0L) {
+            _state.value = ReaderUiState.Error("无效邮件 ID")
+            return
+        }
+        viewModelScope.launch {
+            _state.value = ReaderUiState.Loading
+            try {
+                val payload = syncCoordinator.loadMessageForReader(messageId, forceAllowRemoteImages)
+                activeToken?.let { if (it != payload.bodyToken) bodyTokenStore.remove(it) }
+                activeToken = payload.bodyToken
+                if (!payload.message.isSeen) {
+                    writebackCoordinator.enqueueSetSeen(payload.message.accountId, messageId, true)
+                }
+                _state.value = ReaderUiState.Loaded(payload)
+            } catch (e: Exception) {
+                _state.value = ReaderUiState.Error(e.message ?: "读取邮件正文失败")
+            }
+        }
+    }
+
+    suspend fun exportAttachmentToCache(cacheDir: File, attachment: AttachmentEntity): File? =
+        withContext(Dispatchers.IO) {
+            val bytes = blobStore.read(attachment.blobKey) ?: return@withContext null
+            val outDir = File(cacheDir, "shared_attachments").apply { if (!exists()) mkdirs() }
+            val safeName = attachment.filename.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            val file = File(outDir, safeName)
+            file.writeBytes(bytes)
+            file
+        }
+
+    fun toggleStar() {
+        val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
+        viewModelScope.launch {
+            val newStar = !current.isStarred
+            writebackCoordinator.enqueueSetStarred(current.accountId, current.id, newStar)
+            val updated = current.copy(isStarred = newStar)
+            val loaded = _state.value as? ReaderUiState.Loaded ?: return@launch
+            _state.value = loaded.copy(payload = loaded.payload.copy(message = updated))
+        }
+    }
+
+    override fun onCleared() {
+        activeToken?.let { bodyTokenStore.remove(it) }
+        super.onCleared()
+    }
+}

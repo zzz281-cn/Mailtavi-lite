@@ -1,0 +1,167 @@
+package com.zmail.core.graph
+
+import com.zmail.core.model.ProxyConfig
+import com.zmail.core.model.TokenRefreshOutcome
+import com.zmail.core.network.RoutedSocketFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import okhttp3.FormBody
+import okhttp3.Request
+import java.io.IOException
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+
+class OAuthInvalidGrantException(message: String) : IOException(message)
+
+data class PkcePair(
+    val codeVerifier: String,
+    val codeChallenge: String
+)
+
+@Serializable
+private data class OAuthTokenResponse(
+    @SerialName("access_token") val accessToken: String? = null,
+    @SerialName("refresh_token") val refreshToken: String? = null,
+    @SerialName("expires_in") val expiresIn: Long = 3600L,
+    val error: String? = null,
+    @SerialName("error_description") val errorDescription: String? = null
+)
+
+/**
+ * Microsoft OAuth 2.0 v2 PKCE + Refresh Token client for Outlook / Hotmail / Microsoft 365.
+ * Strictly separates Graph and IMAP resource scopes to avoid `AADSTS70011`.
+ */
+class OutlookOAuthClient(
+    private val socketFactory: RoutedSocketFactory = RoutedSocketFactory(),
+    private val authorizeEndpoint: String = DEFAULT_AUTHORIZE_ENDPOINT,
+    private val tokenEndpoint: String = DEFAULT_TOKEN_ENDPOINT
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun generatePkce(): PkcePair {
+        val verifierBytes = ByteArray(32)
+        SecureRandom().nextBytes(verifierBytes)
+        val verifier = Base64.getUrlEncoder().withoutPadding().encodeToString(verifierBytes)
+        val digest = MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(StandardCharsets.US_ASCII))
+        val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+        return PkcePair(codeVerifier = verifier, codeChallenge = challenge)
+    }
+
+    fun buildAuthorizeUrl(
+        clientId: String = DEFAULT_CLIENT_ID,
+        redirectUri: String = DEFAULT_REDIRECT_URI,
+        codeChallenge: String,
+        state: String,
+        imapScopeMode: Boolean = false
+    ): String {
+        val scope = if (imapScopeMode) IMAP_SCOPE else GRAPH_SCOPE
+        return buildString {
+            append(authorizeEndpoint)
+            append("?client_id=").append(enc(clientId))
+            append("&response_type=code")
+            append("&redirect_uri=").append(enc(redirectUri))
+            append("&response_mode=query")
+            append("&scope=").append(enc(scope))
+            append("&code_challenge=").append(enc(codeChallenge))
+            append("&code_challenge_method=S256")
+            append("&state=").append(enc(state))
+            append("&prompt=select_account")
+        }
+    }
+
+    suspend fun exchangeCode(
+        clientId: String = DEFAULT_CLIENT_ID,
+        code: String,
+        codeVerifier: String,
+        redirectUri: String = DEFAULT_REDIRECT_URI,
+        proxy: ProxyConfig = ProxyConfig.DIRECT,
+        imapScopeMode: Boolean = false
+    ): TokenRefreshOutcome = withContext(Dispatchers.IO) {
+        val scope = if (imapScopeMode) IMAP_SCOPE else GRAPH_SCOPE
+        val form = FormBody.Builder()
+            .add("client_id", clientId)
+            .add("grant_type", "authorization_code")
+            .add("code", code)
+            .add("redirect_uri", redirectUri)
+            .add("code_verifier", codeVerifier)
+            .add("scope", scope)
+            .build()
+        postTokenRequest(form, oldRefreshToken = null, proxy = proxy)
+    }
+
+    suspend fun refreshToken(
+        clientId: String?,
+        refreshToken: String,
+        scopeOverride: String? = null,
+        imapScopeMode: Boolean = false,
+        proxy: ProxyConfig = ProxyConfig.DIRECT
+    ): TokenRefreshOutcome = withContext(Dispatchers.IO) {
+        val resolvedClientId = clientId?.takeIf { it.isNotBlank() } ?: DEFAULT_CLIENT_ID
+        val scope = scopeOverride?.takeIf { it.isNotBlank() }
+            ?: if (imapScopeMode) IMAP_SCOPE else GRAPH_SCOPE
+
+        val form = FormBody.Builder()
+            .add("client_id", resolvedClientId)
+            .add("grant_type", "refresh_token")
+            .add("refresh_token", refreshToken)
+            .add("scope", scope)
+            .build()
+        postTokenRequest(form, oldRefreshToken = refreshToken, proxy = proxy)
+    }
+
+    private fun postTokenRequest(
+        formBody: FormBody,
+        oldRefreshToken: String?,
+        proxy: ProxyConfig
+    ): TokenRefreshOutcome {
+        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val req = Request.Builder()
+            .url(tokenEndpoint)
+            .post(formBody)
+            .build()
+
+        client.newCall(req).execute().use { resp ->
+            val rawBody = resp.body?.string().orEmpty()
+            val parsed = runCatching { json.decodeFromString<OAuthTokenResponse>(rawBody) }.getOrNull()
+
+            if (!resp.isSuccessful || parsed?.accessToken.isNullOrBlank()) {
+                val errCode = parsed?.error.orEmpty()
+                val errMsg = parsed?.errorDescription?.take(180)
+                    ?: parsed?.error
+                    ?: "HTTP ${resp.code}"
+                if (errCode in setOf("invalid_grant", "interaction_required", "consent_required", "unauthorized_client")) {
+                    throw OAuthInvalidGrantException("授权失效 ($errCode): $errMsg")
+                }
+                throw IOException("OAuth Token 请求失败: $errMsg")
+            }
+
+            val returnedRt = parsed!!.refreshToken?.takeIf { it.isNotBlank() }
+            val rotated = oldRefreshToken != null && returnedRt != null && returnedRt != oldRefreshToken
+            return TokenRefreshOutcome(
+                accessToken = parsed.accessToken!!,
+                newRefreshToken = returnedRt ?: oldRefreshToken,
+                rotated = rotated,
+                expiresInSeconds = parsed.expiresIn
+            )
+        }
+    }
+
+    private fun enc(value: String): String = URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+
+    companion object {
+        // Default public client ID matching outlookEmail / Thunderbird-compatible personal OAuth setup
+        const val DEFAULT_CLIENT_ID = "24d9a0ed-8787-4584-883c-2fd79308940a"
+        const val DEFAULT_REDIRECT_URI = "zmail://oauth/callback"
+        const val DEFAULT_AUTHORIZE_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize"
+        const val DEFAULT_TOKEN_ENDPOINT = "https://login.microsoftonline.com/common/oauth2/v2.0/token"
+
+        const val GRAPH_SCOPE = "offline_access Mail.Read Mail.ReadWrite Mail.Send User.Read"
+        const val IMAP_SCOPE = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+    }
+}

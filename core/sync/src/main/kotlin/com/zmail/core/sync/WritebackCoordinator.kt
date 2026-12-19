@@ -1,0 +1,135 @@
+package com.zmail.core.sync
+
+import com.zmail.core.imap.UidValidityMismatchException
+import com.zmail.core.model.FolderRole
+import com.zmail.core.model.WritebackAction
+import com.zmail.core.storage.SecretRepository
+import com.zmail.core.storage.WritebackQueueEntity
+import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Durable optimistic writeback queue.
+ * - `SET_SEEN` / `SET_STARRED` execute promptly in the background.
+ * - `DELETE` carries a 5-second delay so the user's Undo action cleanly cancels it locally
+ *   without ever touching the remote mailbox.
+ */
+@Singleton
+class WritebackCoordinator @Inject constructor(
+    private val database: ZmailDatabase,
+    private val secretRepository: SecretRepository,
+    private val hybridBackend: HybridMailBackend,
+    private val proxyResolver: ProxyResolverHelper
+) {
+    suspend fun enqueueSetSeen(accountId: Long, messageId: Long, seen: Boolean) = withContext(Dispatchers.IO) {
+        database.messageDao().setSeen(messageId, seen)
+        database.writebackDao().cancelForMessage(messageId, WritebackAction.SET_SEEN.name)
+        database.writebackDao().insert(
+            WritebackQueueEntity(
+                accountId = accountId,
+                messageId = messageId,
+                action = WritebackAction.SET_SEEN.name,
+                payloadJson = if (seen) "true" else "false",
+                executeAfterUtc = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun enqueueSetStarred(accountId: Long, messageId: Long, starred: Boolean) = withContext(Dispatchers.IO) {
+        database.messageDao().setStarred(messageId, starred)
+        database.writebackDao().cancelForMessage(messageId, WritebackAction.SET_STARRED.name)
+        database.writebackDao().insert(
+            WritebackQueueEntity(
+                accountId = accountId,
+                messageId = messageId,
+                action = WritebackAction.SET_STARRED.name,
+                payloadJson = if (starred) "true" else "false",
+                executeAfterUtc = System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun enqueueDelete(accountId: Long, messageId: Long) = withContext(Dispatchers.IO) {
+        database.messageDao().softDeleteLocal(messageId)
+        database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
+        database.writebackDao().insert(
+            WritebackQueueEntity(
+                accountId = accountId,
+                messageId = messageId,
+                action = WritebackAction.DELETE.name,
+                payloadJson = "{}",
+                executeAfterUtc = System.currentTimeMillis() + UNDO_WINDOW_MS
+            )
+        )
+    }
+
+    suspend fun cancelUndoableDelete(messageId: Long) = withContext(Dispatchers.IO) {
+        database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
+        database.messageDao().undoDeleteLocal(messageId)
+    }
+
+    suspend fun drainDueWritebacks(): Int = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val due = database.writebackDao().getDue(now)
+        var processed = 0
+
+        for (item in due) {
+            val account = database.accountDao().getById(item.accountId)
+            val msg = database.messageDao().getById(item.messageId)
+            val folder = msg?.let { database.folderDao().getById(it.folderId) }
+            if (account == null || msg == null || folder == null) {
+                database.writebackDao().deleteById(item.id)
+                continue
+            }
+
+            try {
+                val creds = secretRepository.loadCredentials(account)
+                val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
+                val domainAccount = account.toDomainAccount()
+                when (runCatching { WritebackAction.valueOf(item.action) }.getOrNull()) {
+                    WritebackAction.SET_SEEN -> hybridBackend.setMessageFlags(
+                        domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
+                        seen = item.payloadJson == "true", remoteId = msg.remoteId
+                    )
+                    WritebackAction.SET_STARRED -> hybridBackend.setMessageFlags(
+                        domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
+                        starred = item.payloadJson == "true", remoteId = msg.remoteId
+                    )
+                    WritebackAction.DELETE -> {
+                        val trashRemote = if (folder.role == FolderRole.TRASH.name) null else "Trash"
+                        hybridBackend.deleteMessage(
+                            domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
+                            trashFolderRemoteName = trashRemote, remoteId = msg.remoteId
+                        )
+                    }
+                    WritebackAction.MOVE -> hybridBackend.moveMessage(
+                        domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
+                        targetFolderRemoteName = item.payloadJson, remoteId = msg.remoteId
+                    )
+                    null -> Unit
+                }
+                database.writebackDao().deleteById(item.id)
+                processed++
+            } catch (_: UidValidityMismatchException) {
+                // Never retry stale UID mutations
+                database.writebackDao().deleteById(item.id)
+            } catch (_: Exception) {
+                if (item.retryCount >= MAX_RETRIES) {
+                    database.writebackDao().deleteById(item.id)
+                } else {
+                    val backoffMs = (30_000L shl item.retryCount).coerceAtMost(30 * 60 * 1000L)
+                    database.writebackDao().incrementRetry(item.id, System.currentTimeMillis() + backoffMs)
+                }
+            }
+        }
+        processed
+    }
+
+    companion object {
+        const val UNDO_WINDOW_MS = 5_000L
+        private const val MAX_RETRIES = 5
+    }
+}

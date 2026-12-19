@@ -1,0 +1,288 @@
+package com.zmail.core.network
+
+import com.zmail.core.model.ProxyConfig
+import com.zmail.core.model.ProxyType
+import okio.BufferedSink
+import okio.BufferedSource
+import okio.buffer
+import okio.sink
+import okio.source
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Base64
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+class ProxyConnectionException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
+data class RoutedStream(
+    val socket: Socket,
+    val source: BufferedSource,
+    val sink: BufferedSink
+) {
+    fun upgradeToTls(
+        host: String,
+        port: Int,
+        pinnedSha256: String? = null
+    ): RoutedStream {
+        val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+        val sslSocket = sslFactory.createSocket(socket, host, port, true) as SSLSocket
+        configureTlsSocket(sslSocket, host, pinnedSha256)
+        return RoutedStream(
+            socket = sslSocket,
+            source = sslSocket.inputStream.source().buffer(),
+            sink = sslSocket.outputStream.sink().buffer()
+        )
+    }
+
+    fun closeQuietly() {
+        runCatching { socket.close() }
+    }
+}
+
+internal fun configureTlsSocket(
+    sslSocket: SSLSocket,
+    host: String,
+    pinnedSha256: String?
+) {
+    val params: SSLParameters = sslSocket.sslParameters
+    params.endpointIdentificationAlgorithm = "HTTPS"
+    sslSocket.sslParameters = params
+    sslSocket.startHandshake()
+
+    val hostnameVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+    if (!hostnameVerifier.verify(host, sslSocket.session)) {
+        sslSocket.close()
+        throw IOException("TLS 主机名校验失败: $host")
+    }
+
+    if (!pinnedSha256.isNullOrBlank()) {
+        val cert = sslSocket.session.peerCertificates.firstOrNull()
+            ?: throw IOException("服务端未提供 TLS 证书")
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+        val actualHex = digest.joinToString("") { "%02x".format(it) }
+        if (!actualHex.equals(pinnedSha256.replace(":", ""), ignoreCase = true)) {
+            sslSocket.close()
+            throw IOException("TLS 证书指纹不匹配")
+        }
+    }
+}
+
+/**
+ * Fail-closed routed socket factory.
+ * - DIRECT connects straight to target host.
+ * - SOCKS5H / SOCKS5 connects via RFC 1928 handshake (SOCKS5H passes domain ATYP=0x03 so DNS never leaks locally).
+ * - HTTP connects via HTTP CONNECT tunnel.
+ * When a proxy is configured and fails, it throws ProxyConnectionException and NEVER falls back to direct.
+ */
+class RoutedSocketFactory(
+    private val connectTimeoutMs: Int = 15_000,
+    private val readTimeoutMs: Int = 30_000
+) {
+    fun openTcp(
+        targetHost: String,
+        targetPort: Int,
+        proxy: ProxyConfig,
+        useImplicitTls: Boolean = false,
+        pinnedSha256: String? = null
+    ): RoutedStream {
+        val tcpSocket = when (proxy.type) {
+            ProxyType.DIRECT -> {
+                Socket().apply {
+                    soTimeout = readTimeoutMs
+                    connect(InetSocketAddress(targetHost, targetPort), connectTimeoutMs)
+                }
+            }
+
+            ProxyType.SOCKS5, ProxyType.SOCKS5H -> {
+                connectViaSocks5(targetHost, targetPort, proxy)
+            }
+
+            ProxyType.HTTP -> {
+                connectViaHttpTunnel(targetHost, targetPort, proxy)
+            }
+        }
+
+        if (!useImplicitTls) {
+            return RoutedStream(
+                socket = tcpSocket,
+                source = tcpSocket.inputStream.source().buffer(),
+                sink = tcpSocket.outputStream.sink().buffer()
+            )
+        }
+
+        return try {
+            val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val sslSocket = sslFactory.createSocket(tcpSocket, targetHost, targetPort, true) as SSLSocket
+            sslSocket.soTimeout = readTimeoutMs
+            configureTlsSocket(sslSocket, targetHost, pinnedSha256)
+            RoutedStream(
+                socket = sslSocket,
+                source = sslSocket.inputStream.source().buffer(),
+                sink = sslSocket.outputStream.sink().buffer()
+            )
+        } catch (e: Exception) {
+            runCatching { tcpSocket.close() }
+            throw e
+        }
+    }
+
+    private fun connectViaSocks5(
+        targetHost: String,
+        targetPort: Int,
+        proxy: ProxyConfig
+    ): Socket {
+        val socket = Socket()
+        try {
+            socket.soTimeout = readTimeoutMs
+            socket.connect(InetSocketAddress(proxy.host, proxy.port), connectTimeoutMs)
+            val input = socket.inputStream
+            val output = socket.outputStream
+
+            val hasAuth = !proxy.username.isNullOrEmpty()
+            val methods = if (hasAuth) byteArrayOf(0x05, 0x02, 0x00, 0x02) else byteArrayOf(0x05, 0x01, 0x00)
+            output.write(methods)
+            output.flush()
+
+            val greeting = ByteArray(2)
+            readExact(input, greeting)
+            if (greeting[0] != 0x05.toByte()) {
+                throw ProxyConnectionException("SOCKS5 代理握手版本异常: ${proxy.bucketIdentity}")
+            }
+
+            when (greeting[1].toInt() and 0xFF) {
+                0x00 -> Unit
+                0x02 -> {
+                    val userBytes = (proxy.username ?: "").toByteArray(StandardCharsets.UTF_8)
+                    val passBytes = (proxy.password ?: "").toByteArray(StandardCharsets.UTF_8)
+                    if (userBytes.size > 255 || passBytes.size > 255) {
+                        throw ProxyConnectionException("SOCKS5 用户名或密码过长")
+                    }
+                    val authPacket = ByteArray(3 + userBytes.size + passBytes.size)
+                    authPacket[0] = 0x01
+                    authPacket[1] = userBytes.size.toByte()
+                    System.arraycopy(userBytes, 0, authPacket, 2, userBytes.size)
+                    authPacket[2 + userBytes.size] = passBytes.size.toByte()
+                    System.arraycopy(passBytes, 0, authPacket, 3 + userBytes.size, passBytes.size)
+                    output.write(authPacket)
+                    output.flush()
+
+                    val authResp = ByteArray(2)
+                    readExact(input, authResp)
+                    if (authResp[1] != 0x00.toByte()) {
+                        throw ProxyConnectionException("SOCKS5 代理认证失败: ${proxy.bucketIdentity}")
+                    }
+                }
+                else -> throw ProxyConnectionException("SOCKS5 代理不支持可用的认证方式: ${proxy.bucketIdentity}")
+            }
+
+            val addrBytes: ByteArray
+            val atyp: Byte
+            if (proxy.type == ProxyType.SOCKS5H) {
+                val hostBytes = targetHost.toByteArray(StandardCharsets.UTF_8)
+                if (hostBytes.size > 255) throw ProxyConnectionException("目标主机名过长")
+                atyp = 0x03
+                addrBytes = ByteArray(1 + hostBytes.size)
+                addrBytes[0] = hostBytes.size.toByte()
+                System.arraycopy(hostBytes, 0, addrBytes, 1, hostBytes.size)
+            } else {
+                val resolved = InetAddress.getByName(targetHost).address
+                atyp = if (resolved.size == 4) 0x01 else 0x04
+                addrBytes = resolved
+            }
+
+            val req = ByteArray(4 + addrBytes.size + 2)
+            req[0] = 0x05
+            req[1] = 0x01 // CONNECT
+            req[2] = 0x00
+            req[3] = atyp
+            System.arraycopy(addrBytes, 0, req, 4, addrBytes.size)
+            req[4 + addrBytes.size] = ((targetPort ushr 8) and 0xFF).toByte()
+            req[5 + addrBytes.size] = (targetPort and 0xFF).toByte()
+            output.write(req)
+            output.flush()
+
+            val respHeader = ByteArray(4)
+            readExact(input, respHeader)
+            if (respHeader[0] != 0x05.toByte() || respHeader[1] != 0x00.toByte()) {
+                throw ProxyConnectionException("SOCKS5 连接目标失败 (code=${respHeader[1].toInt() and 0xFF})")
+            }
+
+            val skipLen = when (respHeader[3].toInt() and 0xFF) {
+                0x01 -> 4 + 2
+                0x04 -> 16 + 2
+                0x03 -> {
+                    val lenByte = ByteArray(1)
+                    readExact(input, lenByte)
+                    (lenByte[0].toInt() and 0xFF) + 2
+                }
+                else -> throw ProxyConnectionException("SOCKS5 响应地址类型未知")
+            }
+            readExact(input, ByteArray(skipLen))
+            return socket
+        } catch (e: ProxyConnectionException) {
+            runCatching { socket.close() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw ProxyConnectionException("SOCKS5 代理连接失败 (${proxy.bucketIdentity}): ${e.message}", e)
+        }
+    }
+
+    private fun connectViaHttpTunnel(
+        targetHost: String,
+        targetPort: Int,
+        proxy: ProxyConfig
+    ): Socket {
+        val socket = Socket()
+        try {
+            socket.soTimeout = readTimeoutMs
+            socket.connect(InetSocketAddress(proxy.host, proxy.port), connectTimeoutMs)
+            val sink = socket.outputStream.sink().buffer()
+            val source = socket.inputStream.source().buffer()
+
+            sink.writeUtf8("CONNECT $targetHost:$targetPort HTTP/1.1\r\n")
+            sink.writeUtf8("Host: $targetHost:$targetPort\r\n")
+            if (!proxy.username.isNullOrEmpty()) {
+                val creds = "${proxy.username}:${proxy.password.orEmpty()}"
+                val token = Base64.getEncoder().encodeToString(creds.toByteArray(StandardCharsets.UTF_8))
+                sink.writeUtf8("Proxy-Authorization: Basic $token\r\n")
+            }
+            sink.writeUtf8("\r\n")
+            sink.flush()
+
+            val statusLine = source.readUtf8LineStrict()
+            val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
+            if (code !in 200..299) {
+                throw ProxyConnectionException("HTTP 代理隧道建立失败: $statusLine")
+            }
+            while (true) {
+                val line = source.readUtf8LineStrict()
+                if (line.isEmpty()) break
+            }
+            return socket
+        } catch (e: ProxyConnectionException) {
+            runCatching { socket.close() }
+            throw e
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            throw ProxyConnectionException("HTTP 代理连接失败 (${proxy.bucketIdentity}): ${e.message}", e)
+        }
+    }
+
+    private fun readExact(input: java.io.InputStream, buf: ByteArray) {
+        var offset = 0
+        while (offset < buf.size) {
+            val read = input.read(buf, offset, buf.size - offset)
+            if (read < 0) throw ProxyConnectionException("代理连接提前断开 (EOF)")
+            offset += read
+        }
+    }
+}

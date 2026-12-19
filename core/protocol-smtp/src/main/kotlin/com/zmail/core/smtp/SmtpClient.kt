@@ -1,0 +1,222 @@
+package com.zmail.core.smtp
+
+import com.zmail.core.model.AccountCredentials
+import com.zmail.core.model.MailAccount
+import com.zmail.core.model.ProxyConfig
+import com.zmail.core.model.SendOutcome
+import com.zmail.core.network.BucketedRateLimiter
+import com.zmail.core.network.RoutedSocketFactory
+import com.zmail.core.network.RoutedStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
+/**
+ * Pure-Kotlin SMTP client routed strictly through RoutedSocketFactory (fail-closed proxy)
+ * and BucketedRateLimiter.
+ *
+ * Critical safety guarantee: once the DATA terminator (`\r\n.\r\n`) is flushed onto the socket,
+ * any subsequent network drop, EOF, or timeout returns `SendOutcome.Unknown` so the outbox
+ * NEVER blindly resends a message the server may already have accepted.
+ */
+class SmtpClient(
+    private val socketFactory: RoutedSocketFactory = RoutedSocketFactory(),
+    private val rateLimiter: BucketedRateLimiter = BucketedRateLimiter()
+) {
+    suspend fun send(
+        account: MailAccount,
+        credentials: AccountCredentials,
+        effectiveProxy: ProxyConfig,
+        recipients: List<String>,
+        mimeBytes: ByteArray
+    ): SendOutcome = withContext(Dispatchers.IO) {
+        if (account.smtpHost.isBlank()) {
+            return@withContext SendOutcome.Failed("未配置 SMTP 服务器", retryable = false)
+        }
+        if (recipients.isEmpty()) {
+            return@withContext SendOutcome.Failed("收件人列表为空", retryable = false)
+        }
+
+        try {
+            rateLimiter.withPermit(effectiveProxy.bucketIdentity, account.smtpHost) {
+                sendBlocking(account, credentials, effectiveProxy, recipients, mimeBytes)
+            }
+        } catch (e: Exception) {
+            SendOutcome.Failed(e.message ?: "SMTP 发送失败", retryable = true)
+        }
+    }
+
+    internal fun sendBlocking(
+        account: MailAccount,
+        credentials: AccountCredentials,
+        effectiveProxy: ProxyConfig,
+        recipients: List<String>,
+        mimeBytes: ByteArray
+    ): SendOutcome {
+        var stream: RoutedStream? = null
+        var dataTerminatorSent = false
+        try {
+            var current = socketFactory.openTcp(
+                targetHost = account.smtpHost,
+                targetPort = account.smtpPort,
+                proxy = effectiveProxy,
+                useImplicitTls = account.smtpUseTls
+            )
+            stream = current
+
+            val greeting = readReply(current)
+            if (greeting.code !in 200..299) {
+                return SendOutcome.Failed("SMTP 握手失败: ${greeting.raw}", retryable = greeting.code in 400..499)
+            }
+
+            var ehlo = sendCommand(current, "EHLO zmail.local")
+            if (ehlo.code !in 200..299) {
+                ehlo = sendCommand(current, "HELO zmail.local")
+                if (ehlo.code !in 200..299) {
+                    return SendOutcome.Failed("EHLO 失败: ${ehlo.raw}", retryable = ehlo.code in 400..499)
+                }
+            }
+
+            if (!account.smtpUseTls && ehlo.containsCapability("STARTTLS")) {
+                val tlsResp = sendCommand(current, "STARTTLS")
+                if (tlsResp.code !in 200..299) {
+                    return SendOutcome.Failed("STARTTLS 被拒绝: ${tlsResp.raw}", retryable = false)
+                }
+                current = current.upgradeToTls(account.smtpHost, account.smtpPort)
+                stream = current
+                ehlo = sendCommand(current, "EHLO zmail.local")
+                if (ehlo.code !in 200..299) {
+                    return SendOutcome.Failed("TLS 后 EHLO 失败: ${ehlo.raw}", retryable = ehlo.code in 400..499)
+                }
+            }
+
+            val authOutcome = authenticate(current, ehlo, credentials)
+            if (authOutcome != null) return authOutcome
+
+            val mailFromResp = sendCommand(current, "MAIL FROM:<${account.email}>")
+            if (mailFromResp.code !in 200..299) {
+                return SendOutcome.Failed("MAIL FROM 失败: ${mailFromResp.raw}", retryable = mailFromResp.code in 400..499)
+            }
+
+            for (rcpt in recipients) {
+                val rcptResp = sendCommand(current, "RCPT TO:<${rcpt.trim()}>")
+                if (rcptResp.code !in 200..299) {
+                    return SendOutcome.Failed("收件人被拒绝 ($rcpt): ${rcptResp.raw}", retryable = rcptResp.code in 400..499)
+                }
+            }
+
+            val dataResp = sendCommand(current, "DATA")
+            if (dataResp.code !in 300..399) {
+                return SendOutcome.Failed("DATA 命令被拒绝: ${dataResp.raw}", retryable = dataResp.code in 400..499)
+            }
+
+            val dotStuffed = applyDotStuffing(mimeBytes)
+            current.sink.write(dotStuffed)
+            if (!dotStuffedEndsWithCrlf(dotStuffed)) {
+                current.sink.writeUtf8("\r\n")
+            }
+            dataTerminatorSent = true
+            current.sink.writeUtf8(".\r\n")
+            current.sink.flush()
+
+            val finalResp = readReply(current)
+            runCatching { sendCommand(current, "QUIT") }
+
+            return when (finalResp.code) {
+                in 200..299 -> SendOutcome.Accepted(finalResp.raw)
+                in 400..499 -> SendOutcome.Failed("服务器暂时拒绝: ${finalResp.raw}", retryable = true)
+                else -> SendOutcome.Failed("服务器永久拒绝: ${finalResp.raw}", retryable = false)
+            }
+        } catch (e: IOException) {
+            return if (dataTerminatorSent) {
+                SendOutcome.Unknown("连接在投递确认前中断，邮件可能已被服务器接收，请人工核实后再决定是否重发 (${e.message ?: "EOF"})")
+            } else {
+                SendOutcome.Failed("SMTP 网络错误: ${e.message ?: e.javaClass.simpleName}", retryable = true)
+            }
+        } finally {
+            stream?.closeQuietly()
+        }
+    }
+
+    private fun authenticate(
+        stream: RoutedStream,
+        ehlo: SmtpReply,
+        credentials: AccountCredentials
+    ): SendOutcome.Failed? {
+        val resp = if (!credentials.accessToken.isNullOrBlank() && ehlo.containsCapability("XOAUTH2")) {
+            val sasl = "user=${credentials.email}\u0001auth=Bearer ${credentials.accessToken}\u0001\u0001"
+            val token = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
+            sendCommand(stream, "AUTH XOAUTH2 $token")
+        } else {
+            val password = credentials.password
+                ?: return SendOutcome.Failed("缺少 SMTP 密码/授权码或 OAuth 令牌", retryable = false)
+            if (ehlo.containsCapability("PLAIN") || !ehlo.containsCapability("LOGIN")) {
+                val sasl = "\u0000${credentials.email}\u0000$password"
+                val token = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
+                sendCommand(stream, "AUTH PLAIN $token")
+            } else {
+                val start = sendCommand(stream, "AUTH LOGIN")
+                if (start.code !in 300..399) {
+                    return SendOutcome.Failed("AUTH LOGIN 被拒绝: ${start.raw}", retryable = false)
+                }
+                val uResp = sendCommand(
+                    stream,
+                    Base64.getEncoder().encodeToString(credentials.email.toByteArray(StandardCharsets.UTF_8))
+                )
+                if (uResp.code !in 300..399) {
+                    return SendOutcome.Failed("AUTH LOGIN 用户名失败: ${uResp.raw}", retryable = false)
+                }
+                sendCommand(
+                    stream,
+                    Base64.getEncoder().encodeToString(password.toByteArray(StandardCharsets.UTF_8))
+                )
+            }
+        }
+
+        if (resp.code !in 200..299) {
+            return SendOutcome.Failed("SMTP 认证失败: ${resp.raw}", retryable = false)
+        }
+        return null
+    }
+
+    private fun sendCommand(stream: RoutedStream, command: String): SmtpReply {
+        stream.sink.writeUtf8("$command\r\n")
+        stream.sink.flush()
+        return readReply(stream)
+    }
+
+    private fun readReply(stream: RoutedStream): SmtpReply {
+        val lines = mutableListOf<String>()
+        var code = 0
+        while (true) {
+            val line = stream.source.readUtf8LineStrict(64 * 1024)
+            lines += line
+            if (line.length >= 3) {
+                code = line.substring(0, 3).toIntOrNull() ?: 0
+            }
+            if (line.length < 4 || line[3] != '-') break
+        }
+        return SmtpReply(code, lines)
+    }
+
+    internal fun applyDotStuffing(raw: ByteArray): ByteArray {
+        val text = String(raw, StandardCharsets.UTF_8)
+            .replace("\r\n", "\n")
+            .replace("\r", "\n")
+        val stuffed = text.split('\n').joinToString("\r\n") { line ->
+            if (line.startsWith(".")) ".$line" else line
+        }
+        return stuffed.toByteArray(StandardCharsets.UTF_8)
+    }
+
+    private fun dotStuffedEndsWithCrlf(bytes: ByteArray): Boolean =
+        bytes.size >= 2 && bytes[bytes.size - 2] == '\r'.code.toByte() && bytes[bytes.size - 1] == '\n'.code.toByte()
+
+    private data class SmtpReply(val code: Int, val lines: List<String>) {
+        val raw: String get() = lines.lastOrNull().orEmpty()
+        fun containsCapability(token: String): Boolean =
+            lines.any { it.contains(token, ignoreCase = true) }
+    }
+}

@@ -1,0 +1,215 @@
+package com.zmail.core.sync
+
+import com.zmail.core.graph.OAuthInvalidGrantException
+import com.zmail.core.graph.OutlookOAuthClient
+import com.zmail.core.model.AccountStatus
+import com.zmail.core.model.FolderRole
+import com.zmail.core.model.MailProtocol
+import com.zmail.core.model.ProviderPreset
+import com.zmail.core.model.SecretType
+import com.zmail.core.model.SyncTier
+import com.zmail.core.network.BucketedRateLimiter
+import com.zmail.core.storage.AccountEntity
+import com.zmail.core.storage.FolderEntity
+import com.zmail.core.storage.SecretRepository
+import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class TokenRefreshItemReport(
+    val accountId: Long,
+    val email: String,
+    val success: Boolean,
+    val rotated: Boolean = false,
+    val error: String? = null
+)
+
+data class TokenRefreshBatchProgress(
+    val total: Int,
+    val completed: Int,
+    val rotatedCount: Int,
+    val validUnrotatedCount: Int,
+    val failedCount: Int,
+    val lastEmail: String? = null
+)
+
+@Singleton
+class TokenRefreshCoordinator @Inject constructor(
+    private val database: ZmailDatabase,
+    private val secretRepository: SecretRepository,
+    private val oauthClient: OutlookOAuthClient,
+    private val proxyResolver: ProxyResolverHelper,
+    private val rateLimiter: BucketedRateLimiter
+) {
+    suspend fun getExpiringCandidateIds(daysAhead: Int = 7): List<Long> = withContext(Dispatchers.IO) {
+        val threshold = System.currentTimeMillis() + daysAhead * 24L * 60 * 60 * 1000L
+        database.accountDao().getOutlookRefreshCandidates(threshold).map { it.id }
+    }
+
+    suspend fun refreshSingleAccount(accountId: Long): TokenRefreshItemReport = withContext(Dispatchers.IO) {
+        val account = database.accountDao().getById(accountId)
+            ?: return@withContext TokenRefreshItemReport(accountId, "", false, error = "账号不存在")
+        val now = System.currentTimeMillis()
+        try {
+            val refreshToken = secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN)
+                ?: return@withContext TokenRefreshItemReport(accountId, account.email, false, error = "缺少 Refresh Token")
+            val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
+            val outcome = rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
+                oauthClient.refreshToken(
+                    clientId = account.clientId,
+                    refreshToken = refreshToken,
+                    proxy = proxy
+                )
+            }
+            secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
+            if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
+                secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
+                database.accountDao().updateTokenRefreshResult(
+                    accountId = account.id,
+                    rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
+                    lastRefreshAt = now,
+                    lastRotatedAt = now,
+                    status = AccountStatus.ACTIVE.name,
+                    error = null
+                )
+            } else {
+                // Microsoft didn't rotate RT — keep existing expiry anchor so tomorrow checks it again
+                database.accountDao().updateTokenRefreshResult(
+                    accountId = account.id,
+                    rtExpiresAt = account.rtExpiresAt,
+                    lastRefreshAt = now,
+                    lastRotatedAt = account.lastRotatedAt,
+                    status = AccountStatus.ACTIVE.name,
+                    error = null
+                )
+            }
+            TokenRefreshItemReport(account.id, account.email, true, rotated = outcome.rotated)
+        } catch (e: OAuthInvalidGrantException) {
+            database.accountDao().updateTokenRefreshResult(
+                accountId = account.id,
+                rtExpiresAt = account.rtExpiresAt,
+                lastRefreshAt = now,
+                lastRotatedAt = account.lastRotatedAt,
+                status = AccountStatus.AUTH_EXPIRED.name,
+                error = e.message?.take(180)
+            )
+            TokenRefreshItemReport(account.id, account.email, false, error = e.message)
+        } catch (e: Exception) {
+            database.accountDao().updateTokenRefreshResult(
+                accountId = account.id,
+                rtExpiresAt = account.rtExpiresAt,
+                lastRefreshAt = now,
+                lastRotatedAt = account.lastRotatedAt,
+                status = AccountStatus.ERROR.name,
+                error = e.message?.take(180)
+            )
+            TokenRefreshItemReport(account.id, account.email, false, error = e.message)
+        }
+    }
+
+    fun refreshBatch(accountIds: List<Long>): Flow<TokenRefreshBatchProgress> = flow {
+        val total = accountIds.size
+        var completed = 0
+        var rotated = 0
+        var unrotated = 0
+        var failed = 0
+        emit(TokenRefreshBatchProgress(total, 0, 0, 0, 0))
+
+        for (chunk in accountIds.chunked(6)) {
+            val reports = coroutineScope {
+                chunk.map { id -> async(Dispatchers.IO) { refreshSingleAccount(id) } }.awaitAll()
+            }
+            for (r in reports) {
+                completed++
+                when {
+                    !r.success -> failed++
+                    r.rotated -> rotated++
+                    else -> unrotated++
+                }
+                emit(TokenRefreshBatchProgress(total, completed, rotated, unrotated, failed, r.email))
+            }
+        }
+    }
+
+    suspend fun completeOAuthLogin(
+        emailHint: String,
+        clientId: String,
+        authCode: String,
+        codeVerifier: String,
+        redirectUri: String,
+        groupId: Long,
+        tier: SyncTier,
+        imapScopeMode: Boolean = false
+    ): Result<Long> = withContext(Dispatchers.IO) {
+        runCatching {
+            val email = emailHint.trim().lowercase()
+            require('@' in email) { "请输入有效的 Outlook/Hotmail 邮箱地址" }
+            val proxy = proxyResolver.resolveFor(email, null, groupId)
+            val outcome = oauthClient.exchangeCode(
+                clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
+                code = authCode,
+                codeVerifier = codeVerifier,
+                redirectUri = redirectUri,
+                proxy = proxy,
+                imapScopeMode = imapScopeMode
+            )
+            val now = System.currentTimeMillis()
+            val accountDao = database.accountDao()
+            val existing = accountDao.getByEmail(email)
+            val accountId = if (existing != null) {
+                accountDao.update(
+                    existing.copy(
+                        protocol = MailProtocol.OUTLOOK_GRAPH.name,
+                        clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
+                        rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
+                        lastRefreshAt = now,
+                        lastRotatedAt = now,
+                        status = AccountStatus.ACTIVE.name,
+                        lastSyncError = null,
+                        updatedAt = now
+                    )
+                )
+                existing.id
+            } else {
+                val id = accountDao.insertIgnore(
+                    AccountEntity(
+                        groupId = groupId,
+                        email = email,
+                        displayName = email.substringBefore('@'),
+                        providerPreset = ProviderPreset.OUTLOOK.id,
+                        protocol = MailProtocol.OUTLOOK_GRAPH.name,
+                        syncTier = tier.name,
+                        status = AccountStatus.ACTIVE.name,
+                        imapHost = ProviderPreset.OUTLOOK.imapHost,
+                        imapPort = ProviderPreset.OUTLOOK.imapPort,
+                        imapUseTls = true,
+                        smtpHost = ProviderPreset.OUTLOOK.smtpHost,
+                        smtpPort = ProviderPreset.OUTLOOK.smtpPort,
+                        smtpUseTls = false,
+                        clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
+                        rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
+                        lastRefreshAt = now,
+                        lastRotatedAt = now
+                    )
+                )
+                database.folderDao().insertIgnore(
+                    FolderEntity(accountId = id, remoteName = "INBOX", displayName = "收件箱", role = FolderRole.INBOX.name)
+                )
+                id
+            }
+
+            secretRepository.putSecret(accountId, SecretType.ACCESS_TOKEN, outcome.accessToken)
+            outcome.newRefreshToken?.let {
+                secretRepository.putSecret(accountId, SecretType.REFRESH_TOKEN, it)
+            }
+            accountId
+        }
+    }
+}

@@ -1,0 +1,78 @@
+package com.zmail.core.security
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SecurityModuleTest {
+    @Test
+    fun `strips xss scripts, event handlers, and blocks remote images`() {
+        val raw = """
+            <div>
+              <script>alert(1)</script>
+              <p onclick="evil()">Hello</p>
+              <iframe src="https://evil.com"></iframe>
+              <img src="https://tracker.example.com/pixel.png" />
+              <a href="https://github.com">GitHub</a>
+              <a href="javascript:alert(2)">Bad</a>
+            </div>
+        """.trimIndent()
+
+        val result = HtmlSanitizer.sanitize(raw, token = "tok123", allowRemoteImages = false)
+        assertFalse(result.html.contains("<script", ignoreCase = true))
+        assertFalse(result.html.contains("<iframe", ignoreCase = true))
+        assertFalse(result.html.contains("onclick", ignoreCase = true))
+        assertFalse(result.html.contains("javascript:", ignoreCase = true))
+        assertTrue(result.hasBlockedRemoteImages)
+        assertTrue(result.html.contains("data-zmail-remote-src=\"https://tracker.example.com/pixel.png\""))
+        assertEquals(listOf("https://github.com"), result.allowedLinks)
+        assertTrue(result.html.contains("${HtmlSanitizer.BODY_ORIGIN}/link/tok123/0"))
+    }
+
+    @Test
+    fun `folds trailing reply quotes without js`() {
+        val raw = """
+            <p>Sounds great, let's ship it.</p>
+            <div class="gmail_quote">Previous message content here</div>
+        """.trimIndent()
+
+        val result = HtmlSanitizer.sanitize(raw, token = "tok456", subject = "Re: Launch")
+        assertTrue(result.html.contains("<details class=\"zmail-quote\">"))
+        assertTrue(result.html.contains("<summary>显示引用内容</summary>"))
+    }
+
+    @Test
+    fun `does not fold forwarded emails`() {
+        val raw = """
+            <p>FYI</p>
+            <div class="gmail_quote">Forwarded content</div>
+        """.trimIndent()
+
+        val result = HtmlSanitizer.sanitize(raw, token = "tok789", subject = "Fwd: Launch")
+        assertFalse(result.html.contains("<details class=\"zmail-quote\">"))
+    }
+
+    @Test
+    fun `body token store resolves links and respects removal`() {
+        val store = BodyTokenStore(maxEntries = 2)
+        val token = store.generateToken()
+        store.put(
+            BodyResourceBinding(
+                token = token,
+                messageId = 42L,
+                htmlBytes = "<p>ok</p>".toByteArray(),
+                allowedLinks = listOf("https://example.org"),
+                cidResources = emptyMap(),
+                remoteImageUrls = emptyList()
+            )
+        )
+        assertNotNull(store.get(token))
+        assertEquals("https://example.org", store.resolveLink(token, 0))
+        assertNull(store.resolveLink(token, 1))
+        store.remove(token)
+        assertNull(store.get(token))
+    }
+}
