@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
 import javax.inject.Inject
@@ -87,6 +88,28 @@ class ReaderViewModel @Inject constructor(
             _state.value = loaded.copy(payload = loaded.payload.copy(message = updated))
         }
     }
+
+    fun markUnread(onDone: () -> Unit) {
+        val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
+        viewModelScope.launch {
+            writebackCoordinator.enqueueSetSeen(current.accountId, current.id, false)
+            onDone()
+        }
+    }
+
+    fun deleteMessage(onDone: () -> Unit) {
+        val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
+        viewModelScope.launch {
+            writebackCoordinator.enqueueDelete(current.accountId, current.id)
+            onDone()
+        }
+    }
+
+    /** Called strictly from WebView's background `shouldInterceptRequest` thread. */
+    fun fetchRemoteImageBlocking(accountId: Long, url: String): Pair<String, ByteArray>? =
+        runBlocking {
+            syncCoordinator.fetchRemoteImageForAccount(accountId, url)
+        }
 
     override fun onCleared() {
         activeToken?.let { bodyTokenStore.remove(it) }

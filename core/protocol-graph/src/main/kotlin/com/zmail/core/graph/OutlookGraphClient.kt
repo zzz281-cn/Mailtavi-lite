@@ -103,13 +103,14 @@ class OutlookGraphClient(
         proxy: ProxyConfig
     ): List<RemoteFolderInfo> = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
-            val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
             val req = Request.Builder()
                 .url("$graphBaseUrl/me/mailFolders?\$top=50")
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("Graph listFolders 失败: HTTP ${resp.code}")
                 val parsed = json.decodeFromString<GraphFolderList>(body)
@@ -133,7 +134,7 @@ class OutlookGraphClient(
         maxMessages: Int
     ): Pair<List<MessageHeader>, Int> = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
-            val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
             val folderSegment = mapFolderSegment(folderRemoteName)
             val top = maxMessages.coerceIn(1, 200)
             val url = "$graphBaseUrl/me/mailFolders/${enc(folderSegment)}/messages" +
@@ -147,6 +148,7 @@ class OutlookGraphClient(
                 .build()
 
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("Graph syncHeaders 失败: HTTP ${resp.code}")
                 val list = json.decodeFromString<GraphMessageList>(body)
@@ -172,7 +174,8 @@ class OutlookGraphClient(
                         hasAttachments = m.hasAttachments,
                         isSeen = m.isRead,
                         isStarred = m.flag?.flagStatus.equals("flagged", ignoreCase = true),
-                        remoteId = m.id
+                        remoteId = m.id,
+                        previewText = m.bodyPreview.orEmpty().replace(Regex("\\s+"), " ").trim().take(200)
                     )
                 }
                 val unread = headers.count { !it.isSeen }
@@ -187,13 +190,14 @@ class OutlookGraphClient(
         graphMessageId: String
     ): FetchedMessageBody = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
-            val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
             val msgReq = Request.Builder()
                 .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}")
                 .header("Authorization", "Bearer $accessToken")
                 .get()
                 .build()
             val message = client.newCall(msgReq).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IOException("Graph fetchBody 失败: HTTP ${resp.code}")
                 json.decodeFromString<GraphMessage>(body)
@@ -245,7 +249,7 @@ class OutlookGraphClient(
         isRead: Boolean
     ) = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
-            val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
             val payload = buildJsonObject { put("isRead", isRead) }.toString()
             val req = Request.Builder()
                 .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}")
@@ -253,7 +257,55 @@ class OutlookGraphClient(
                 .patch(payload.toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 if (!resp.isSuccessful) throw IOException("Graph setReadFlag 失败: HTTP ${resp.code}")
+            }
+        }
+    }
+
+    suspend fun setFlagged(
+        accessToken: String,
+        proxy: ProxyConfig,
+        graphMessageId: String,
+        flagged: Boolean
+    ) = withContext(Dispatchers.IO) {
+        rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
+            val payload = buildJsonObject {
+                put("flag", buildJsonObject {
+                    put("flagStatus", if (flagged) "flagged" else "notFlagged")
+                })
+            }.toString()
+            val req = Request.Builder()
+                .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}")
+                .header("Authorization", "Bearer $accessToken")
+                .patch(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
+                if (!resp.isSuccessful) throw IOException("Graph setFlagged 失败: HTTP ${resp.code}")
+            }
+        }
+    }
+
+    suspend fun moveMessage(
+        accessToken: String,
+        proxy: ProxyConfig,
+        graphMessageId: String,
+        targetFolderRemoteName: String
+    ) = withContext(Dispatchers.IO) {
+        rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
+            val destination = mapFolderSegment(targetFolderRemoteName)
+            val payload = buildJsonObject { put("destinationId", destination) }.toString()
+            val req = Request.Builder()
+                .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}/move")
+                .header("Authorization", "Bearer $accessToken")
+                .post(payload.toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
+                if (!resp.isSuccessful) throw IOException("Graph moveMessage 失败: HTTP ${resp.code}")
             }
         }
     }
@@ -264,7 +316,7 @@ class OutlookGraphClient(
         graphMessageId: String
     ) = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
-            val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
             val payload = buildJsonObject { put("destinationId", "deleteditems") }.toString()
             val req = Request.Builder()
                 .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}/move")
@@ -272,6 +324,7 @@ class OutlookGraphClient(
                 .post(payload.toRequestBody(jsonMediaType))
                 .build()
             client.newCall(req).execute().use { resp ->
+                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 if (!resp.isSuccessful) throw IOException("Graph deleteMessage 失败: HTTP ${resp.code}")
             }
         }
@@ -327,29 +380,49 @@ class OutlookGraphClient(
             put("saveToSentItems", true)
         }
 
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
-        val req = Request.Builder()
-            .url("$graphBaseUrl/me/sendMail")
-            .header("Authorization", "Bearer $accessToken")
-            .post(json.encodeToString(bodyJson).toRequestBody(jsonMediaType))
-            .build()
+        return@withContext try {
+            rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
+                val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
+                val req = Request.Builder()
+                    .url("$graphBaseUrl/me/sendMail")
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(json.encodeToString(bodyJson).toRequestBody(jsonMediaType))
+                    .build()
 
-        try {
-            client.newCall(req).execute().use { resp ->
-                when (resp.code) {
-                    202, 200 -> SendOutcome.Accepted("Graph Accepted (${resp.code})")
-                    in 400..499 -> {
-                        val err = resp.body?.string()?.take(180).orEmpty()
-                        SendOutcome.Failed("Graph 拒绝 (${resp.code}): $err", retryable = resp.code == 429)
+                try {
+                    client.newCall(req).execute().use { resp ->
+                        when (resp.code) {
+                            202, 200 -> SendOutcome.Accepted("Graph Accepted (${resp.code})")
+                            in 400..499 -> {
+                                if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
+                                val err = resp.body?.string()?.take(180).orEmpty()
+                                SendOutcome.Failed("Graph 拒绝 (${resp.code}): $err", retryable = resp.code == 429)
+                            }
+                            in 500..599 -> SendOutcome.Failed("Graph 服务错误 (${resp.code})", retryable = true)
+                            else -> SendOutcome.Failed("Graph 异常响应 (${resp.code})", retryable = false)
+                        }
                     }
-                    in 500..599 -> SendOutcome.Failed("Graph 服务错误 (${resp.code})", retryable = true)
-                    else -> SendOutcome.Failed("Graph 异常响应 (${resp.code})", retryable = false)
+                } catch (e: IOException) {
+                    // Network timeout/drop during POST /sendMail might still have been accepted by Microsoft
+                    SendOutcome.Unknown("Graph 发信请求超时或中断，请确认已发送文件夹后再决定是否重发 (${e.message ?: "EOF"})")
                 }
             }
-        } catch (e: IOException) {
-            // Network timeout/drop during POST /sendMail might still have been accepted by Microsoft
-            SendOutcome.Unknown("Graph 发信请求超时或中断，请确认已发送文件夹后再决定是否重发 (${e.message ?: "EOF"})")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            SendOutcome.Failed(e.message ?: "Graph 发送被限流或中断", retryable = true)
         }
+    }
+
+    private fun recordRateLimitCooldown(proxy: ProxyConfig, resp: okhttp3.Response) {
+        val retryAfterSec = resp.header("Retry-After")?.trim()?.toLongOrNull()
+        val cooldownMs = parseRetryAfterMs(retryAfterSec)
+        rateLimiter.recordCooldown(proxy.bucketIdentity, graphHost, cooldownMs)
+    }
+
+    internal fun parseRetryAfterMs(retryAfterSeconds: Long?): Long {
+        val sec = retryAfterSeconds?.coerceIn(5L, 300L) ?: 30L
+        return sec * 1000L
     }
 
     private fun stableUidFromGraphId(id: String): Long {

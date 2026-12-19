@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 import com.zmail.core.designsystem.SenderAvatar
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailCleanTextField
@@ -296,6 +297,8 @@ fun AccountsScreen(
                             )
                             if (p.completed >= p.total) {
                                 TextButton(onClick = { viewModel.dismissBatchProgress() }) { Text("关闭") }
+                            } else {
+                                TextButton(onClick = { viewModel.cancelBatchSync() }) { Text("取消", color = colors.rose) }
                             }
                         }
                         LinearProgressIndicator(
@@ -464,7 +467,7 @@ fun AccountsScreen(
                 ) {
                     items(
                         count = pagingItems.itemCount,
-                        key = { idx -> pagingItems[idx]?.id ?: "acc_$idx" }
+                        key = pagingItems.itemKey { it.id }
                     ) { idx ->
                         val item = pagingItems[idx] ?: return@items
                         val checked = item.id in selectedIds

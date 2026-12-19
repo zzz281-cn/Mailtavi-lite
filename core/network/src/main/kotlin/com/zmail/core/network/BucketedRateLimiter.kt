@@ -21,6 +21,7 @@ class BucketedRateLimiter(
 ) {
     private val globalLock = Mutex()
     @Volatile private var activeGlobalLimit: Int = maxGlobalConcurrency
+    @Volatile private var activePerBucketLimit: Int = maxPerBucketConcurrency
     @Volatile private var globalSemaphore: Semaphore = Semaphore(maxGlobalConcurrency.coerceAtLeast(1))
 
     private val bucketSemaphores = ConcurrentHashMap<RateLimitBucketKey, Semaphore>()
@@ -38,8 +39,17 @@ class BucketedRateLimiter(
         }
 
         val gSem = getOrRebuildGlobalSemaphore()
+        val desiredBucket = maxPerBucketConcurrency.coerceAtLeast(1)
+        if (desiredBucket != activePerBucketLimit) {
+            synchronized(bucketSemaphores) {
+                if (desiredBucket != activePerBucketLimit) {
+                    activePerBucketLimit = desiredBucket
+                    bucketSemaphores.clear()
+                }
+            }
+        }
         val bSem = bucketSemaphores.computeIfAbsent(bucketKey) {
-            Semaphore(maxPerBucketConcurrency.coerceAtLeast(1))
+            Semaphore(desiredBucket)
         }
 
         return gSem.withPermit {

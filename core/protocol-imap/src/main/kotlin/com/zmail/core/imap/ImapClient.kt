@@ -52,9 +52,12 @@ class ImapClient(
             parseCapabilities(capResp)
             if ("STARTTLS" in capabilities) {
                 val tlsResp = sendCommand("STARTTLS", DEFAULT_BUDGET_BYTES)
-                if (tlsResp.isOk) {
-                    stream = opened.upgradeToTls(host, port, pinnedSha256)
+                if (!tlsResp.isOk) {
+                    throw IOException("STARTTLS 被拒绝，已中止连接以防明文泄密: ${tlsResp.text}")
                 }
+                stream = opened.upgradeToTls(host, port, pinnedSha256)
+            } else if (!isLoopbackHost(host)) {
+                throw IOException("服务器不支持 STARTTLS，已拒绝明文认证")
             }
         }
         val capResp = sendCommand("CAPABILITY", DEFAULT_BUDGET_BYTES)
@@ -180,6 +183,15 @@ class ImapClient(
         return ImapResponseParser.parseSearchUids(resp.untagged)
     }
 
+    fun uidSearchFrom(minUid: Long): List<Long> {
+        val start = minUid.coerceAtLeast(1L)
+        val resp = sendCommand("UID SEARCH UID $start:*", SEARCH_BUDGET_BYTES)
+        if (!resp.isOk) {
+            throw IOException("UID SEARCH 增量查询失败: ${resp.text}")
+        }
+        return ImapResponseParser.parseSearchUids(resp.untagged).filter { it >= start }
+    }
+
     fun uidSearchUnseenCount(): Int {
         val resp = sendCommand("UID SEARCH UNSEEN", SEARCH_BUDGET_BYTES)
         if (!resp.isOk) return 0
@@ -259,8 +271,17 @@ class ImapClient(
             }
             if (line.text.startsWith("* ")) {
                 untagged += line
+            } else if (line.text.startsWith("+")) {
+                // Acknowledge XOAUTH2/SASL error challenge continuation with blank line so server returns tagged NO/BAD instead of hanging
+                s.sink.writeUtf8("\r\n")
+                s.sink.flush()
             }
         }
+    }
+
+    private fun isLoopbackHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
     }
 
     companion object {

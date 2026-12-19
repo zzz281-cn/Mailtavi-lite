@@ -10,6 +10,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
@@ -59,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -78,10 +82,12 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
+import androidx.paging.compose.itemKey
 import com.zmail.core.designsystem.SenderAvatar
 import com.zmail.core.designsystem.ZmailBrandMark
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailEmptyState
+import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailOtpCapsule
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
@@ -103,6 +109,8 @@ fun InboxScreen(
 ) {
     val colors = ZmailTheme.colors
     val scope by viewModel.scope.collectAsStateWithLifecycle()
+    val p0Filter by viewModel.p0Filter.collectAsStateWithLifecycle()
+    val activeFolders by viewModel.activeAccountFolders.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
@@ -130,6 +138,7 @@ fun InboxScreen(
                 modifier = Modifier.width(304.dp),
                 drawerContainerColor = colors.card
             ) {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -222,6 +231,8 @@ fun InboxScreen(
                         colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.primarySoft),
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
+                }
+                Spacer(Modifier.height(20.dp))
                 }
             }
         }
@@ -336,6 +347,47 @@ fun InboxScreen(
                     )
                 }
 
+                // Quick filter pills (Unified P0) or Folder switcher (Account scope)
+                if (searchQuery.isBlank() && scope is InboxScope.UnifiedP0) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        P0QuickFilter.entries.forEach { f ->
+                            ZmailFilterPill(
+                                label = f.displayName,
+                                selected = p0Filter == f,
+                                onClick = { viewModel.selectP0Filter(f) }
+                            )
+                        }
+                    }
+                } else if (searchQuery.isBlank() && scope is InboxScope.Account && activeFolders.size > 1) {
+                    val activeFolderId = (scope as InboxScope.Account).folderId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        activeFolders.forEach { folder ->
+                            ZmailFilterPill(
+                                label = folder.displayName,
+                                selected = folder.id == activeFolderId,
+                                onClick = { viewModel.selectFolder(folder) }
+                            )
+                        }
+                    }
+                }
+
+                PullToRefreshBox(
+                    isRefreshing = isSyncing,
+                    onRefresh = { viewModel.refresh() },
+                    modifier = Modifier.fillMaxSize()
+                ) {
                 if (pagingItems.itemCount == 0 && !isSyncing) {
                     ZmailEmptyState(
                         icon = Icons.Default.Inbox,
@@ -366,24 +418,33 @@ fun InboxScreen(
                     ) {
                         items(
                             count = pagingItems.itemCount,
-                            key = { idx -> pagingItems[idx]?.id ?: "placeholder_$idx" }
+                            key = pagingItems.itemKey { it.id }
                         ) { idx ->
                             val item = pagingItems[idx] ?: return@items
-                            val dismissState = rememberSwipeToDismissBoxState()
-                            LaunchedEffect(dismissState.currentValue) {
-                                if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart) {
-                                    viewModel.deleteMessage(item.accountId, item.id)
-                                    val result = snackbarHostState.showSnackbar(
-                                        message = "已移出收件箱",
-                                        actionLabel = "撤销",
-                                        duration = SnackbarDuration.Short
-                                    )
-                                    if (result == SnackbarResult.ActionPerformed) {
-                                        viewModel.undoDelete(item.id)
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { value ->
+                                    if (value == SwipeToDismissBoxValue.EndToStart) {
+                                        val delAccountId = item.accountId
+                                        val delMsgId = item.id
+                                        viewModel.deleteMessage(delAccountId, delMsgId)
+                                        // Launch snackbar in parent coroutineScope so removing the item never cancels Undo
+                                        coroutineScope.launch {
+                                            snackbarHostState.currentSnackbarData?.dismiss()
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "已移出收件箱",
+                                                actionLabel = "撤销",
+                                                duration = SnackbarDuration.Short
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                viewModel.undoDelete(delMsgId)
+                                            }
+                                        }
+                                        true
+                                    } else {
+                                        false
                                     }
-                                    dismissState.snapTo(SwipeToDismissBoxValue.Settled)
                                 }
-                            }
+                            )
 
                             SwipeToDismissBox(
                                 state = dismissState,
@@ -421,6 +482,7 @@ fun InboxScreen(
                         }
                         item { Spacer(Modifier.height(80.dp)) }
                     }
+                }
                 }
             }
         }

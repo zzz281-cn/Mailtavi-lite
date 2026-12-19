@@ -6,6 +6,7 @@ import com.zmail.core.model.WritebackAction
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.WritebackQueueEntity
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -99,7 +100,8 @@ class WritebackCoordinator @Inject constructor(
                         starred = item.payloadJson == "true", remoteId = msg.remoteId
                     )
                     WritebackAction.DELETE -> {
-                        val trashRemote = if (folder.role == FolderRole.TRASH.name) null else "Trash"
+                        val trashRemote = if (folder.role == FolderRole.TRASH.name) null
+                        else database.folderDao().getByRole(account.id, FolderRole.TRASH.name)?.remoteName ?: "Trash"
                         hybridBackend.deleteMessage(
                             domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
                             trashFolderRemoteName = trashRemote, remoteId = msg.remoteId
@@ -116,6 +118,8 @@ class WritebackCoordinator @Inject constructor(
             } catch (_: UidValidityMismatchException) {
                 // Never retry stale UID mutations
                 database.writebackDao().deleteById(item.id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 if (item.retryCount >= MAX_RETRIES) {
                     database.writebackDao().deleteById(item.id)

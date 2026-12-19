@@ -1,6 +1,7 @@
 package com.zmail.core.sync
 
 import androidx.room.withTransaction
+import com.zmail.core.graph.RoutedOkHttpFactory
 import com.zmail.core.model.AccountCredentials
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.BodyState
@@ -28,6 +29,7 @@ import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.MessageEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -40,6 +42,8 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Request
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -89,11 +93,12 @@ class TieredSyncCoordinator @Inject constructor(
         applyConcurrencySettings()
         val pinned = database.accountDao().getActiveByTier(SyncTier.P0_PINNED.name)
         if (pinned.isEmpty()) return@withContext emptyList()
+        val cachedGroups = database.groupDao().getAll().associateBy { it.id }
         _isSyncing.value = true
         try {
             coroutineScope {
                 pinned.map { account ->
-                    async { syncAccountInternal(account) }
+                    async { syncAccountInternal(account, cachedGroups = cachedGroups) }
                 }.awaitAll()
             }
         } finally {
@@ -121,6 +126,7 @@ class TieredSyncCoordinator @Inject constructor(
         var succeeded = 0
         var failed = 0
         emit(BatchSyncProgress(total, 0, 0, 0))
+        val cachedGroups = database.groupDao().getAll().associateBy { it.id }
 
         for (chunk in accountIds.chunked(8)) {
             val reports = coroutineScope {
@@ -128,7 +134,7 @@ class TieredSyncCoordinator @Inject constructor(
                     async(Dispatchers.IO) {
                         val acc = database.accountDao().getById(id)
                         if (acc == null) AccountSyncReport(id, "", false, error = "账号不存在")
-                        else syncAccountInternal(acc)
+                        else syncAccountInternal(acc, cachedGroups = cachedGroups)
                     }
                 }.awaitAll()
             }
@@ -274,10 +280,7 @@ class TieredSyncCoordinator @Inject constructor(
     }
 
     suspend fun clearNonP0BodyCache(): Long = withContext(Dispatchers.IO) {
-        val protected = buildSet {
-            addAll(database.messageDao().getP0HtmlBlobKeys())
-            addAll(database.messageDao().getP0PlainBlobKeys())
-        }
+        val protected = buildProtectedBlobKeys()
         val freed = blobStore.deleteUnprotected(protected)
         database.messageDao().clearNonP0BodyReferences()
         freed
@@ -286,18 +289,68 @@ class TieredSyncCoordinator @Inject constructor(
     suspend fun enforceBlobQuota(): Long = withContext(Dispatchers.IO) {
         val quotaMb = appPreferences.snapshot().blobCacheQuotaMb
         val maxBytes = quotaMb.toLong() * 1024L * 1024L
-        val protected = buildSet {
-            addAll(database.messageDao().getP0HtmlBlobKeys())
-            addAll(database.messageDao().getP0PlainBlobKeys())
+        val protected = buildProtectedBlobKeys()
+        val result = blobStore.enforceQuotaWithKeys(maxBytes, protected)
+        if (result.evictedKeys.isNotEmpty()) {
+            result.evictedKeys.chunked(500).forEach { chunk ->
+                database.messageDao().clearBodyReferencesForKeys(chunk)
+            }
         }
-        blobStore.enforceQuota(maxBytes, protected)
+        result.freedBytes
     }
 
-    private suspend fun syncAccountInternal(account: AccountEntity, targetFolderId: Long? = null): AccountSyncReport {
+    suspend fun fetchRemoteImageForAccount(accountId: Long, url: String): Pair<String, ByteArray>? =
+        withContext(Dispatchers.IO) {
+            if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) {
+                return@withContext null
+            }
+            val account = database.accountDao().getById(accountId) ?: return@withContext null
+            val host = runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext null
+            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId)
+            runCatching {
+                rateLimiter.withPermit(proxy.bucketIdentity, host) {
+                    val client = RoutedOkHttpFactory.getOrCreate(proxy)
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0")
+                        .get()
+                        .build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@withPermit null
+                        val contentType = resp.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+                        if (contentType.isNotEmpty() && !contentType.startsWith("image/") && contentType != "application/octet-stream") {
+                            return@withPermit null
+                        }
+                        val body = resp.body ?: return@withPermit null
+                        val source = body.source()
+                        val maxBytes = 10L * 1024 * 1024
+                        source.request(maxBytes + 1)
+                        val len = source.buffer.size
+                        if (len <= 0L || len > maxBytes) return@withPermit null
+                        val bytes = source.readByteArray()
+                        val mime = if (contentType.startsWith("image/")) contentType else "image/*"
+                        mime to bytes
+                    }
+                }
+            }.getOrNull()
+        }
+
+    private suspend fun buildProtectedBlobKeys(): Set<String> = buildSet {
+        addAll(database.messageDao().getP0HtmlBlobKeys())
+        addAll(database.messageDao().getP0PlainBlobKeys())
+        addAll(database.attachmentDao().getP0AttachmentBlobKeys())
+        addAll(database.outboxDao().getActiveBlobKeys())
+    }
+
+    private suspend fun syncAccountInternal(
+        account: AccountEntity,
+        targetFolderId: Long? = null,
+        cachedGroups: Map<Long, GroupEntity>? = null
+    ): AccountSyncReport {
         val now = System.currentTimeMillis()
         return try {
             val credentials = secretRepository.loadCredentials(account)
-            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId)
+            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId, cachedGroups)
             val tier = runCatching { SyncTier.valueOf(account.syncTier) }.getOrDefault(SyncTier.P1_ACTIVE)
             val domainAccount = account.toDomain()
 
@@ -362,16 +415,25 @@ class TieredSyncCoordinator @Inject constructor(
                     )
                 )
 
+                // Bulk lookup existing UIDs to eliminate N+1 queries during sync
+                val existingByUid = mutableMapOf<Long, MessageEntity>()
+                outcome.headers.map { it.uid }.distinct().chunked(500).forEach { uidChunk ->
+                    msgDao.getByUids(account.id, targetFolder.id, uidChunk).forEach { row ->
+                        existingByUid[row.uid] = row
+                    }
+                }
+
                 for (h in outcome.headers) {
-                    val existing = msgDao.getByUid(account.id, targetFolder.id, h.uid)
+                    val existing = existingByUid[h.uid]
                     if (existing != null) {
-                        if (existing.isSeen != h.isSeen || existing.isStarred != h.isStarred) {
-                            msgDao.update(existing.copy(isSeen = h.isSeen, isStarred = h.isStarred))
+                        val previewUpdate = if (existing.previewText.isBlank() && h.previewText.isNotBlank()) h.previewText else existing.previewText
+                        if (existing.isSeen != h.isSeen || existing.isStarred != h.isStarred || previewUpdate != existing.previewText) {
+                            msgDao.update(existing.copy(isSeen = h.isSeen, isStarred = h.isStarred, previewText = previewUpdate))
                         }
                         continue
                     }
 
-                    val otp = OtpExtractor.extract(h.subject, null)
+                    val otp = OtpExtractor.extract(h.subject, h.previewText.ifBlank { null })
                     val convId = h.inReplyTo?.trim('<', '>') ?: h.messageId
                     val entity = MessageEntity(
                         accountId = account.id,
@@ -385,6 +447,7 @@ class TieredSyncCoordinator @Inject constructor(
                         toJson = json.encodeToString(h.to),
                         ccJson = json.encodeToString(h.cc),
                         subject = h.subject,
+                        previewText = h.previewText,
                         dateUtc = h.dateUtc,
                         sizeBytes = h.sizeBytes,
                         hasAttachments = h.hasAttachments,
@@ -414,6 +477,8 @@ class TieredSyncCoordinator @Inject constructor(
             }
 
             AccountSyncReport(account.id, account.email, true, newMessages = insertedCount, newlyArrivedUnread = newlyArrivedUnread)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             val isAuthError = e.message?.contains("登录失败") == true || e.message?.contains("AUTH") == true
             val newStatus = if (isAuthError) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name
@@ -428,8 +493,13 @@ class TieredSyncCoordinator @Inject constructor(
         }
     }
 
-    private suspend fun resolveProxyFor(email: String, accountOverride: String?, groupId: Long): ProxyConfig {
-        val groups = database.groupDao().getAll().associateBy { it.id }
+    private suspend fun resolveProxyFor(
+        email: String,
+        accountOverride: String?,
+        groupId: Long,
+        cachedGroups: Map<Long, GroupEntity>? = null
+    ): ProxyConfig {
+        val groups = cachedGroups ?: database.groupDao().getAll().associateBy { it.id }
         val chain = buildList {
             var current: GroupEntity? = groups[groupId]
             var depth = 0

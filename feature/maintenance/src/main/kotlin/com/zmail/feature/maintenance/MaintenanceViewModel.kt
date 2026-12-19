@@ -2,6 +2,7 @@ package com.zmail.feature.maintenance
 
 import android.content.Context
 import android.net.Uri
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zmail.core.graph.OutlookOAuthClient
@@ -35,6 +36,7 @@ data class PendingOAuthSession(
 
 @HiltViewModel
 class MaintenanceViewModel @Inject constructor(
+    private val savedStateHandle: SavedStateHandle,
     private val database: ZmailDatabase,
     private val oauthClient: OutlookOAuthClient,
     private val tokenRefreshCoordinator: TokenRefreshCoordinator,
@@ -57,7 +59,36 @@ class MaintenanceViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
-    private var pendingOAuth: PendingOAuthSession? = null
+    private fun savePendingOAuth(session: PendingOAuthSession?) {
+        if (session == null) {
+            savedStateHandle.remove<String>(KEY_OAUTH_EMAIL)
+            savedStateHandle.remove<String>(KEY_OAUTH_CLIENT_ID)
+            savedStateHandle.remove<String>(KEY_OAUTH_REDIRECT)
+            savedStateHandle.remove<String>(KEY_OAUTH_VERIFIER)
+            savedStateHandle.remove<String>(KEY_OAUTH_CHALLENGE)
+            savedStateHandle.remove<String>(KEY_OAUTH_STATE)
+            savedStateHandle.remove<Boolean>(KEY_OAUTH_IMAP)
+            return
+        }
+        savedStateHandle[KEY_OAUTH_EMAIL] = session.emailHint
+        savedStateHandle[KEY_OAUTH_CLIENT_ID] = session.clientId
+        savedStateHandle[KEY_OAUTH_REDIRECT] = session.redirectUri
+        savedStateHandle[KEY_OAUTH_VERIFIER] = session.pkce.codeVerifier
+        savedStateHandle[KEY_OAUTH_CHALLENGE] = session.pkce.codeChallenge
+        savedStateHandle[KEY_OAUTH_STATE] = session.state
+        savedStateHandle[KEY_OAUTH_IMAP] = session.imapScopeMode
+    }
+
+    private fun loadPendingOAuth(): PendingOAuthSession? {
+        val email = savedStateHandle.get<String>(KEY_OAUTH_EMAIL) ?: return null
+        val clientId = savedStateHandle.get<String>(KEY_OAUTH_CLIENT_ID) ?: return null
+        val redirect = savedStateHandle.get<String>(KEY_OAUTH_REDIRECT) ?: return null
+        val verifier = savedStateHandle.get<String>(KEY_OAUTH_VERIFIER) ?: return null
+        val challenge = savedStateHandle.get<String>(KEY_OAUTH_CHALLENGE) ?: return null
+        val state = savedStateHandle.get<String>(KEY_OAUTH_STATE) ?: return null
+        val imapMode = savedStateHandle.get<Boolean>(KEY_OAUTH_IMAP) ?: false
+        return PendingOAuthSession(email, clientId, redirect, PkcePair(verifier, challenge), state, imapMode)
+    }
 
     fun startExpiringRefreshService(context: Context) {
         viewModelScope.launch {
@@ -91,7 +122,7 @@ class MaintenanceViewModel @Inject constructor(
         val pkce = oauthClient.generatePkce()
         val state = UUID.randomUUID().toString()
         val redirect = OutlookOAuthClient.DEFAULT_REDIRECT_URI
-        pendingOAuth = PendingOAuthSession(emailHint.trim(), cid, redirect, pkce, state, imapScopeMode)
+        savePendingOAuth(PendingOAuthSession(emailHint.trim(), cid, redirect, pkce, state, imapScopeMode))
         return oauthClient.buildAuthorizeUrl(
             clientId = cid,
             redirectUri = redirect,
@@ -102,15 +133,22 @@ class MaintenanceViewModel @Inject constructor(
     }
 
     fun completeOAuthFromCallbackUrl(callbackUrl: String) {
-        val session = pendingOAuth
+        val session = loadPendingOAuth()
         if (session == null) {
             _message.value = "没有待完成的 OAuth 授权会话"
             return
         }
         val uri = runCatching { Uri.parse(callbackUrl.trim()) }.getOrNull()
-        val code = uri?.getQueryParameter("code")
-        val error = uri?.getQueryParameter("error")
+        val returnedState = uri?.getQueryParameter("state")
+        if (returnedState.isNullOrBlank() || returnedState != session.state) {
+            savePendingOAuth(null)
+            _message.value = "OAuth 安全校验失败 (state 不匹配)，请重新发起授权"
+            return
+        }
+        val code = uri.getQueryParameter("code")
+        val error = uri.getQueryParameter("error")
         if (!error.isNullOrBlank()) {
+            savePendingOAuth(null)
             _message.value = "授权被拒绝：$error"
             return
         }
@@ -129,7 +167,7 @@ class MaintenanceViewModel @Inject constructor(
                 tier = SyncTier.P1_ACTIVE,
                 imapScopeMode = session.imapScopeMode
             )
-            pendingOAuth = null
+            savePendingOAuth(null)
             _message.value = res.fold(
                 onSuccess = { "Outlook OAuth 授权成功！" },
                 onFailure = { "换取 Token 失败：${it.message}" }
@@ -166,4 +204,14 @@ class MaintenanceViewModel @Inject constructor(
     }
 
     fun consumeMessage() { _message.value = null }
+
+    companion object {
+        private const val KEY_OAUTH_EMAIL = "oauth_email"
+        private const val KEY_OAUTH_CLIENT_ID = "oauth_client_id"
+        private const val KEY_OAUTH_REDIRECT = "oauth_redirect"
+        private const val KEY_OAUTH_VERIFIER = "oauth_verifier"
+        private const val KEY_OAUTH_CHALLENGE = "oauth_challenge"
+        private const val KEY_OAUTH_STATE = "oauth_state"
+        private const val KEY_OAUTH_IMAP = "oauth_imap"
+    }
 }

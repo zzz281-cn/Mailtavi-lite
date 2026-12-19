@@ -114,8 +114,15 @@ class ImapMailBackend(
                 }
 
                 val (exists, uidValidity, uidNext) = client.examine(folderRemoteName)
-                val allUids = client.uidSearchAll().sortedDescending()
-                val targetUids = allUids.take(maxMessages.coerceAtLeast(1))
+                val isIncremental = cachedUidValidity == uidValidity &&
+                    cachedUidNext > 1L &&
+                    lastFullSyncAt > 0L &&
+                    now - lastFullSyncAt < FULL_RECONCILE_INTERVAL_MS
+                val targetUids = if (isIncremental) {
+                    client.uidSearchFrom(cachedUidNext).sortedDescending().take(maxMessages.coerceAtLeast(1))
+                } else {
+                    client.uidSearchAll().sortedDescending().take(maxMessages.coerceAtLeast(1))
+                }
                 val unreadCount = statusInfo?.unseen ?: client.uidSearchUnseenCount()
 
                 val headers = mutableListOf<MessageHeader>()

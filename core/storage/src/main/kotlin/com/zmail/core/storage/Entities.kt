@@ -41,7 +41,9 @@ data class GroupEntity(
         Index(value = ["email"], unique = true),
         Index("group_id"),
         Index("sync_tier"),
-        Index("status")
+        Index("status"),
+        Index(value = ["protocol", "status", "rt_expires_at"]),
+        Index(value = ["sync_tier", "status"])
     ]
 )
 data class AccountEntity(
@@ -70,6 +72,7 @@ data class AccountEntity(
     @ColumnInfo(name = "last_rotated_at") val lastRotatedAt: Long? = null,
     @ColumnInfo(name = "preferred_channel", defaultValue = "'AUTO'") val preferredChannel: String = PreferredChannel.AUTO.name,
     @ColumnInfo(name = "token_scope_pref", defaultValue = "'AUTO'") val tokenScopePref: String = "AUTO",
+    @ColumnInfo(name = "access_token_expires_at") val accessTokenExpiresAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "updated_at") val updatedAt: Long = System.currentTimeMillis()
 )
@@ -161,7 +164,8 @@ data class AccountTagCrossRef(
     ],
     indices = [
         Index(value = ["account_id", "remote_name"], unique = true),
-        Index("account_id")
+        Index("account_id"),
+        Index(value = ["account_id", "role"])
     ]
 )
 data class FolderEntity(
@@ -174,7 +178,8 @@ data class FolderEntity(
     @ColumnInfo(name = "uid_next") val uidNext: Long = 0L,
     @ColumnInfo(name = "total_count") val totalCount: Int = 0,
     @ColumnInfo(name = "unread_count") val unreadCount: Int = 0,
-    @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long = 0L
+    @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long = 0L,
+    @ColumnInfo(name = "delta_link") val deltaLink: String? = null
 )
 
 @Entity(
@@ -188,7 +193,9 @@ data class FolderEntity(
         Index(value = ["account_id", "folder_id", "date_utc"]),
         Index(value = ["folder_id"]),
         Index(value = ["is_local_deleted", "is_local_archived", "date_utc"]),
-        Index(value = ["account_id", "conversation_id"])
+        Index(value = ["account_id", "conversation_id"]),
+        Index(value = ["account_id", "is_starred", "date_utc"]),
+        Index(value = ["body_state"])
     ]
 )
 data class MessageEntity(
@@ -240,7 +247,11 @@ data class AttachmentEntity(
 
 @Entity(
     tableName = "writeback_queue",
-    indices = [Index("account_id"), Index("execute_after_utc")]
+    indices = [
+        Index("account_id"),
+        Index("execute_after_utc"),
+        Index(value = ["message_id", "action"])
+    ]
 )
 data class WritebackQueueEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -283,6 +294,7 @@ data class OutboxQueueEntity(
     @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
     @ColumnInfo(name = "last_error") val lastError: String? = null,
     @ColumnInfo(name = "to_summary", defaultValue = "''") val toSummary: String = "",
+    @ColumnInfo(name = "recipients_json", defaultValue = "'[]'") val recipientsJson: String = "[]",
     @ColumnInfo(name = "subject", defaultValue = "''") val subject: String = "",
     @ColumnInfo(name = "channel", defaultValue = "'SMTP'") val channel: String = "SMTP",
     @ColumnInfo(name = "draft_id") val draftId: Long? = null,

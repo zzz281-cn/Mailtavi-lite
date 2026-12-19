@@ -34,6 +34,8 @@ import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ReplyAll
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -49,10 +51,13 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,13 +129,28 @@ fun ReaderScreen(
                 )
                 val loaded = (uiState as? ReaderUiState.Loaded)?.payload?.message
                 if (loaded != null) {
-                    ZmailCircleIconButton(
-                        icon = if (loaded.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
-                        contentDescription = "星标",
-                        onClick = { viewModel.toggleStar() },
-                        containerColor = if (loaded.isStarred) colors.amberSoft else colors.card,
-                        tint = if (loaded.isStarred) colors.amber else colors.inkPrimary
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ZmailCircleIconButton(
+                            icon = Icons.Default.MarkEmailUnread,
+                            contentDescription = "标为未读",
+                            onClick = { viewModel.markUnread(onBack) },
+                            containerColor = colors.card
+                        )
+                        ZmailCircleIconButton(
+                            icon = Icons.Default.DeleteOutline,
+                            contentDescription = "删除邮件",
+                            onClick = { viewModel.deleteMessage(onBack) },
+                            containerColor = colors.card,
+                            tint = colors.rose
+                        )
+                        ZmailCircleIconButton(
+                            icon = if (loaded.isStarred) Icons.Default.Star else Icons.Default.StarBorder,
+                            contentDescription = "星标",
+                            onClick = { viewModel.toggleStar() },
+                            containerColor = if (loaded.isStarred) colors.amberSoft else colors.card,
+                            tint = if (loaded.isStarred) colors.amber else colors.inkPrimary
+                        )
+                    }
                 }
             }
 
@@ -301,6 +321,9 @@ fun ReaderScreen(
                                 token = payload.bodyToken,
                                 tokenStore = viewModel.bodyTokenStore,
                                 isDark = colors.isDark,
+                                onFetchRemoteImage = { remoteUrl ->
+                                    viewModel.fetchRemoteImageBlocking(msg.accountId, remoteUrl)
+                                },
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .clip(RoundedCornerShape(20.dp)),
@@ -451,15 +474,30 @@ private fun IsolatedMailWebView(
     token: String,
     tokenStore: BodyTokenStore,
     isDark: Boolean,
+    onFetchRemoteImage: (String) -> Pair<String, ByteArray>?,
     modifier: Modifier = Modifier,
     onOpenExternalLink: (String) -> Unit
 ) {
     val currentIsDark by rememberUpdatedState(isDark)
+    val currentFetchRemote by rememberUpdatedState(onFetchRemoteImage)
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
     val targetUrl = "${HtmlSanitizer.BODY_ORIGIN}/doc/$token?theme=${if (isDark) "dark" else "light"}"
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                wv.stopLoading()
+                wv.destroy()
+            }
+            webViewRef = null
+        }
+    }
+
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
             WebView(ctx).apply {
+                webViewRef = this
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 CookieManager.getInstance().setAcceptCookie(false)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
@@ -532,6 +570,20 @@ private fun IsolatedMailWebView(
                                     "OK",
                                     SECURITY_HEADERS,
                                     ByteArrayInputStream(res.second)
+                                )
+                            }
+                            parts.size == 3 && parts[0] == "remote" -> {
+                                val binding = tokenStore.get(parts[1]) ?: return notFoundResponse()
+                                val idx = parts[2].toIntOrNull() ?: return notFoundResponse()
+                                val remoteUrl = binding.remoteImageUrls.getOrNull(idx) ?: return notFoundResponse()
+                                val fetched = currentFetchRemote(remoteUrl) ?: return notFoundResponse()
+                                WebResourceResponse(
+                                    fetched.first,
+                                    null,
+                                    200,
+                                    "OK",
+                                    SECURITY_HEADERS,
+                                    ByteArrayInputStream(fetched.second)
                                 )
                             }
                             else -> notFoundResponse()

@@ -118,4 +118,17 @@ class GraphModuleTest {
         server.close()
         assertTrue(outcome is SendOutcome.Accepted)
     }
+
+    @Test
+    fun `okHttp pool reuses client per proxy config and clamps Retry-After`() {
+        val c1 = RoutedOkHttpFactory.getOrCreate(ProxyConfig.DIRECT)
+        val c2 = RoutedOkHttpFactory.getOrCreate(ProxyConfig.DIRECT)
+        assertTrue(c1 === c2)
+
+        val graph = OutlookGraphClient()
+        assertEquals(30_000L, graph.parseRetryAfterMs(null))
+        assertEquals(5_000L, graph.parseRetryAfterMs(1L))
+        assertEquals(45_000L, graph.parseRetryAfterMs(45L))
+        assertEquals(300_000L, graph.parseRetryAfterMs(999L))
+    }
 }

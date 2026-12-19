@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 
@@ -50,8 +51,14 @@ class ComposerViewModel @Inject constructor(
     private var inReplyTo: String? = null
     private var references: String? = null
 
+    private val json = Json { ignoreUnknownKeys = true }
+
     val activeAccounts: StateFlow<List<AccountEntity>> = database.accountDao()
         .observeAllActiveAccounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val drafts: StateFlow<List<DraftEntity>> = database.draftDao()
+        .observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedAccountId = MutableStateFlow<Long?>(null)
@@ -107,7 +114,16 @@ class ComposerViewModel @Inject constructor(
                 _body.value = headerPrefix
             }
             ComposeMode.REPLY_ALL -> {
+                val ownEmail = database.accountDao().getById(msg.accountId)?.email?.lowercase().orEmpty()
+                val senderLower = msg.fromAddr.lowercase()
+                val parsedTo = runCatching { json.decodeFromString<List<MailAddress>>(msg.toJson) }.getOrDefault(emptyList())
+                val parsedCc = runCatching { json.decodeFromString<List<MailAddress>>(msg.ccJson) }.getOrDefault(emptyList())
+                val ccRecipients = (parsedTo + parsedCc)
+                    .map { it.address.trim() }
+                    .filter { it.isNotBlank() && it.lowercase() != ownEmail && it.lowercase() != senderLower }
+                    .distinctBy { it.lowercase() }
                 _toInput.value = msg.fromAddr
+                _ccInput.value = ccRecipients.joinToString(", ")
                 _subject.value = if (msg.subject.startsWith("Re:", ignoreCase = true)) msg.subject else "Re: ${msg.subject}"
                 _body.value = headerPrefix
             }
@@ -133,6 +149,11 @@ class ComposerViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 for (uri in uris) {
                     val name = queryDisplayName(resolver, uri) ?: "attachment"
+                    val reportedSize = queryDisplaySize(resolver, uri)
+                    if (reportedSize > 0L && runningTotal + reportedSize > MimeBuilder.MAX_TOTAL_ATTACHMENTS_BYTES) {
+                        _statusMessage.value = "附件总大小不能超过 20 MB，已跳过 $name"
+                        continue
+                    }
                     val mime = resolver.getType(uri) ?: "application/octet-stream"
                     val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
                     if (runningTotal + bytes.size > MimeBuilder.MAX_TOTAL_ATTACHMENTS_BYTES) {
@@ -154,6 +175,23 @@ class ComposerViewModel @Inject constructor(
         if (index in list.indices) {
             list.removeAt(index)
             _attachments.value = list
+        }
+    }
+
+    fun loadDraft(draft: DraftEntity) {
+        draftId = draft.id
+        _selectedAccountId.value = draft.accountId
+        _toInput.value = draft.toJson
+        _ccInput.value = draft.ccJson
+        _subject.value = draft.subject
+        _body.value = draft.bodyText
+        _statusMessage.value = "已载入草稿"
+    }
+
+    fun deleteDraft(id: Long) {
+        viewModelScope.launch {
+            database.draftDao().deleteById(id)
+            if (draftId == id) draftId = null
         }
     }
 
@@ -230,5 +268,13 @@ class ComposerViewModel @Inject constructor(
                 if (c.moveToFirst()) c.getString(0) else null
             }
         }.getOrNull()
+    }
+
+    private fun queryDisplaySize(resolver: ContentResolver, uri: Uri): Long {
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
+            } ?: -1L
+        }.getOrDefault(-1L)
     }
 }

@@ -13,6 +13,7 @@ import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.OutboxQueueEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -100,6 +101,7 @@ class OutboxCoordinator @Inject constructor(
                 mimeBlobKey = blobKey,
                 state = OutboxState.QUEUED.name,
                 toSummary = allRecipients.joinToString(", ").take(120),
+                recipientsJson = json.encodeToString(allRecipients),
                 subject = outgoing.subject.take(120),
                 channel = channel,
                 draftId = draftId
@@ -108,6 +110,10 @@ class OutboxCoordinator @Inject constructor(
         draftId?.let { database.draftDao().deleteById(it) }
         drainOutbox()
         id
+    }
+
+    suspend fun recoverStaleSendingOnStartup(): Int = withContext(Dispatchers.IO) {
+        database.outboxDao().recoverStaleSendingToUnknown()
     }
 
     suspend fun drainOutbox(): Int = withContext(Dispatchers.IO) {
@@ -148,7 +154,11 @@ class OutboxCoordinator @Inject constructor(
                     )
                     graphClient.sendMail(token, proxy, outgoing)
                 } else {
-                    val recipients = item.toSummary.split(',').map { it.trim() }.filter { it.isNotBlank() }
+                    val recipients = runCatching {
+                        json.decodeFromString<List<String>>(item.recipientsJson)
+                    }.getOrDefault(emptyList())
+                        .filter { it.isNotBlank() }
+                        .ifEmpty { item.toSummary.split(',').map { it.trim() }.filter { it.isNotBlank() } }
                     val effectiveCreds = if (domainAccount.protocol == MailProtocol.OUTLOOK_GRAPH) {
                         creds.copy(accessToken = hybridBackend.ensureAccessToken(domainAccount, creds, proxy, imapScopeMode = true))
                     } else {
@@ -156,6 +166,9 @@ class OutboxCoordinator @Inject constructor(
                     }
                     smtpClient.send(domainAccount, effectiveCreds, proxy, recipients, payloadBytes)
                 }
+            } catch (e: CancellationException) {
+                database.outboxDao().updateState(item.id, OutboxState.QUEUED.name, item.retryCount, null)
+                throw e
             } catch (e: Exception) {
                 SendOutcome.Failed(e.message ?: "发送异常", retryable = false)
             }

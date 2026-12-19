@@ -27,6 +27,36 @@ import javax.net.SocketFactory
  *   (SOCKS5H uses a placeholder DNS entry so DNS resolves remotely via ATYP=0x03).
  */
 object RoutedOkHttpFactory {
+    private const val MAX_POOLED_CLIENTS = 32
+    private val clientPoolLock = Any()
+    private val clientPool = object : LinkedHashMap<ProxyConfig, OkHttpClient>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ProxyConfig, OkHttpClient>): Boolean =
+            size > MAX_POOLED_CLIENTS
+    }
+
+    /**
+     * Returns a pooled OkHttpClient keyed by exact ProxyConfig so connection pools and dispatchers
+     * are reused across requests without cross-proxy leakage.
+     */
+    fun getOrCreate(
+        proxy: ProxyConfig,
+        socketFactory: RoutedSocketFactory = RoutedSocketFactory()
+    ): OkHttpClient {
+        synchronized(clientPoolLock) {
+            clientPool[proxy]?.let { return it }
+            val created = create(proxy, socketFactory)
+            clientPool[proxy] = created
+            return created
+        }
+    }
+
+    fun clearPool() {
+        synchronized(clientPoolLock) {
+            clientPool.values.forEach { runCatching { it.connectionPool.evictAll() } }
+            clientPool.clear()
+        }
+    }
+
     fun create(
         proxy: ProxyConfig,
         socketFactory: RoutedSocketFactory = RoutedSocketFactory()

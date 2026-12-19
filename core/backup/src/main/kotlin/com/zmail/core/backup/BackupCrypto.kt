@@ -36,6 +36,7 @@ object BackupCrypto {
     private const val HEADER_LEN = 4 + 1 + 4 + SALT_LEN + IV_LEN // 37
     private const val GCM_TAG_BITS = 128
     const val DEFAULT_ITERATIONS = 210_000
+    const val MAX_DECOMPRESSED_BYTES = 64 * 1024 * 1024 // 64 MiB anti-zip-bomb cap
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = false }
     private val random = SecureRandom()
@@ -119,10 +120,16 @@ object BackupCrypto {
     }
 
     private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
-        val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, 256)
-        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val derived = factory.generateSecret(spec).encoded
-        return SecretKeySpec(derived, "AES")
+        val chars = passphrase.toCharArray()
+        val spec = PBEKeySpec(chars, salt, iterations, 256)
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val derived = factory.generateSecret(spec).encoded
+            SecretKeySpec(derived, "AES")
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+        }
     }
 
     private fun gzip(raw: ByteArray): ByteArray {
@@ -132,6 +139,20 @@ object BackupCrypto {
     }
 
     private fun gunzip(compressed: ByteArray): ByteArray {
-        return GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
+        GZIPInputStream(ByteArrayInputStream(compressed)).use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > MAX_DECOMPRESSED_BYTES) {
+                    throw BackupDecryptionException("备份解压体积超出安全上限 (64 MB)")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
     }
 }

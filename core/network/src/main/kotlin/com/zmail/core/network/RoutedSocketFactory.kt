@@ -245,27 +245,48 @@ class RoutedSocketFactory(
         try {
             socket.soTimeout = readTimeoutMs
             socket.connect(InetSocketAddress(proxy.host, proxy.port), connectTimeoutMs)
-            val sink = socket.outputStream.sink().buffer()
-            val source = socket.inputStream.source().buffer()
-
-            sink.writeUtf8("CONNECT $targetHost:$targetPort HTTP/1.1\r\n")
-            sink.writeUtf8("Host: $targetHost:$targetPort\r\n")
+            val out = socket.outputStream
+            val input = socket.inputStream
+            val reqBuilder = StringBuilder()
+                .append("CONNECT ").append(targetHost).append(':').append(targetPort).append(" HTTP/1.1\r\n")
+                .append("Host: ").append(targetHost).append(':').append(targetPort).append("\r\n")
             if (!proxy.username.isNullOrEmpty()) {
                 val creds = "${proxy.username}:${proxy.password.orEmpty()}"
                 val token = Base64.getEncoder().encodeToString(creds.toByteArray(StandardCharsets.UTF_8))
-                sink.writeUtf8("Proxy-Authorization: Basic $token\r\n")
+                reqBuilder.append("Proxy-Authorization: Basic ").append(token).append("\r\n")
             }
-            sink.writeUtf8("\r\n")
-            sink.flush()
+            reqBuilder.append("\r\n")
+            out.write(reqBuilder.toString().toByteArray(StandardCharsets.ISO_8859_1))
+            out.flush()
 
-            val statusLine = source.readUtf8LineStrict()
+            // Read headers byte-by-byte directly from socket.inputStream so NO pipelined bytes
+            // after `\r\n\r\n` are ever buffered and discarded by a temporary BufferedSource.
+            val headerBytes = java.io.ByteArrayOutputStream(256)
+            var matched = 0
+            while (true) {
+                val b = input.read()
+                if (b < 0) throw ProxyConnectionException("HTTP 代理在响应头结束前断开 (EOF)")
+                if (headerBytes.size() >= 16 * 1024) {
+                    throw ProxyConnectionException("HTTP 代理响应头过大")
+                }
+                headerBytes.write(b)
+                matched = when {
+                    matched == 0 && b == '\r'.code -> 1
+                    matched == 1 && b == '\n'.code -> 2
+                    matched == 2 && b == '\r'.code -> 3
+                    matched == 3 && b == '\n'.code -> 4
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+                if (matched == 4) break
+            }
+            val statusLine = headerBytes.toString(StandardCharsets.ISO_8859_1.name())
+                .lineSequence()
+                .firstOrNull()
+                .orEmpty()
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
             if (code !in 200..299) {
                 throw ProxyConnectionException("HTTP 代理隧道建立失败: $statusLine")
-            }
-            while (true) {
-                val line = source.readUtf8LineStrict()
-                if (line.isEmpty()) break
             }
             return socket
         } catch (e: ProxyConnectionException) {

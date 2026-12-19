@@ -8,6 +8,7 @@ import androidx.paging.PagingData
 import androidx.paging.cachedIn
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.CjkFtsTokenizer
+import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.MessageListItem
 import com.zmail.core.storage.ZmailDatabase
@@ -15,15 +16,26 @@ import com.zmail.core.sync.TieredSyncCoordinator
 import com.zmail.core.sync.WritebackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+enum class P0QuickFilter(val displayName: String) {
+    INBOX("全部"),
+    UNREAD("未读"),
+    STARRED("星标")
+}
 
 sealed interface InboxScope {
     data object UnifiedP0 : InboxScope
@@ -40,6 +52,9 @@ class InboxViewModel @Inject constructor(
 
     private val _scope = MutableStateFlow<InboxScope>(InboxScope.UnifiedP0)
     val scope: StateFlow<InboxScope> = _scope.asStateFlow()
+
+    private val _p0Filter = MutableStateFlow(P0QuickFilter.INBOX)
+    val p0Filter: StateFlow<P0QuickFilter> = _p0Filter.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -62,29 +77,52 @@ class InboxViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val messages: Flow<PagingData<MessageListItem>> = _scope
-        .flatMapLatest { currentScope ->
-            _searchQuery.flatMapLatest { query ->
-                Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
-                    val trimmed = query.trim()
-                    if (trimmed.isNotEmpty()) {
-                        val fts = CjkFtsTokenizer.buildFtsQuery(trimmed)
-                        if (fts != null) database.messageDao().pagingSearchFts(fts)
-                        else database.messageDao().pagingSearchFallback(trimmed)
-                    } else {
-                        when (currentScope) {
-                            InboxScope.UnifiedP0 -> database.messageDao().pagingUnifiedP0Inbox()
-                            is InboxScope.Group -> database.messageDao().pagingGroupInbox(currentScope.groupId)
-                            is InboxScope.Account -> database.messageDao().pagingAccountFolder(
-                                currentScope.accountId,
-                                currentScope.folderId
-                            )
+    val activeAccountFolders: StateFlow<List<FolderEntity>> = _scope
+        .flatMapLatest { s ->
+            if (s is InboxScope.Account) database.folderDao().observeForAccount(s.accountId)
+            else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+    val messages: Flow<PagingData<MessageListItem>> = combine(
+        _scope,
+        _p0Filter,
+        _searchQuery.debounce(300L).distinctUntilChanged()
+    ) { currentScope, quickFilter, query -> Triple(currentScope, quickFilter, query) }
+        .flatMapLatest { (currentScope, quickFilter, query) ->
+            Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
+                val trimmed = query.trim()
+                if (trimmed.isNotEmpty()) {
+                    val fts = CjkFtsTokenizer.buildFtsQuery(trimmed)
+                    if (fts != null) database.messageDao().pagingSearchFts(fts)
+                    else database.messageDao().pagingSearchFallback(trimmed)
+                } else {
+                    when (currentScope) {
+                        InboxScope.UnifiedP0 -> when (quickFilter) {
+                            P0QuickFilter.INBOX -> database.messageDao().pagingUnifiedP0Inbox()
+                            P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadP0Inbox()
+                            P0QuickFilter.STARRED -> database.messageDao().pagingStarredMessages()
                         }
+                        is InboxScope.Group -> database.messageDao().pagingGroupInbox(currentScope.groupId)
+                        is InboxScope.Account -> database.messageDao().pagingAccountFolder(
+                            currentScope.accountId,
+                            currentScope.folderId
+                        )
                     }
-                }.flow
-            }
+                }
+            }.flow
         }
         .cachedIn(viewModelScope)
+
+    fun selectP0Filter(filter: P0QuickFilter) {
+        _p0Filter.value = filter
+    }
+
+    fun selectFolder(folder: FolderEntity) {
+        val current = _scope.value as? InboxScope.Account ?: return
+        _scope.value = current.copy(folderId = folder.id, folderName = folder.displayName)
+    }
 
     fun selectUnifiedP0() {
         _scope.value = InboxScope.UnifiedP0

@@ -120,7 +120,7 @@ class OutlookOAuthClient(
         oldRefreshToken: String?,
         proxy: ProxyConfig
     ): TokenRefreshOutcome {
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val req = Request.Builder()
             .url(tokenEndpoint)
             .post(formBody)

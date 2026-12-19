@@ -105,6 +105,9 @@ interface AccountDao {
     @Query("UPDATE accounts SET preferred_channel = :channel, updated_at = :now WHERE id = :accountId")
     suspend fun updatePreferredChannel(accountId: Long, channel: String, now: Long = System.currentTimeMillis())
 
+    @Query("UPDATE accounts SET access_token_expires_at = :expiresAt, updated_at = :now WHERE id = :accountId")
+    suspend fun updateAccessTokenCache(accountId: Long, expiresAt: Long, now: Long = System.currentTimeMillis())
+
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): AccountEntity?
 
@@ -162,6 +165,9 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE account_id = :accountId AND role = 'INBOX' LIMIT 1")
     suspend fun getInboxForAccount(accountId: Long): FolderEntity?
 
+    @Query("SELECT * FROM folders WHERE account_id = :accountId AND role = :role LIMIT 1")
+    suspend fun getByRole(accountId: Long, role: String): FolderEntity?
+
     @Query("SELECT * FROM folders WHERE id = :folderId LIMIT 1")
     suspend fun getById(folderId: Long): FolderEntity?
 
@@ -193,6 +199,53 @@ interface MessageDao {
         """
     )
     fun pagingUnifiedP0Inbox(): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier = 'P0_PINNED'
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingUnreadP0Inbox(): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_starred = 1
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingStarredMessages(): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier = 'P0_PINNED'
+        """
+    )
+    fun observeP0UnreadCount(): Flow<Int>
 
     @Query(
         """
@@ -249,7 +302,7 @@ interface MessageDao {
                    m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
             FROM messages m
             INNER JOIN accounts a ON a.id = m.account_id
-            INNER JOIN messages_fts fts ON fts.message_row_id = m.id
+            INNER JOIN messages_fts fts ON fts.docid = m.id
             WHERE m.is_local_deleted = 0
               AND messages_fts MATCH ?
             ORDER BY m.date_utc DESC
@@ -262,6 +315,9 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND uid = :uid LIMIT 1")
     suspend fun getByUid(accountId: Long, folderId: Long, uid: Long): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND uid IN (:uids)")
+    suspend fun getByUids(accountId: Long, folderId: Long, uids: List<Long>): List<MessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(message: MessageEntity): Long
@@ -292,6 +348,9 @@ interface MessageDao {
 
     @Query("UPDATE messages SET body_state = 'NONE', body_html_blob = NULL, body_plain_blob = NULL WHERE account_id IN (SELECT id FROM accounts WHERE sync_tier != 'P0_PINNED')")
     suspend fun clearNonP0BodyReferences()
+
+    @Query("UPDATE messages SET body_state = 'NONE', body_html_blob = NULL, body_plain_blob = NULL WHERE body_html_blob IN (:keys) OR body_plain_blob IN (:keys)")
+    suspend fun clearBodyReferencesForKeys(keys: List<String>)
 }
 
 @Dao
@@ -304,6 +363,9 @@ interface AttachmentDao {
 
     @Query("DELETE FROM attachments WHERE message_id = :messageId")
     suspend fun deleteForMessage(messageId: Long)
+
+    @Query("SELECT blob_key FROM attachments WHERE blob_key IS NOT NULL AND message_id IN (SELECT m.id FROM messages m INNER JOIN accounts a ON a.id = m.account_id WHERE a.sync_tier = 'P0_PINNED')")
+    suspend fun getP0AttachmentBlobKeys(): List<String>
 }
 
 @Dao
@@ -348,6 +410,12 @@ interface OutboxDao {
 
     @Query("SELECT COUNT(*) FROM outbox_queue WHERE state IN ('QUEUED', 'SENDING')")
     suspend fun countPending(): Int
+
+    @Query("SELECT mime_blob_key FROM outbox_queue WHERE state IN ('QUEUED', 'SENDING', 'UNKNOWN', 'FAILED')")
+    suspend fun getActiveBlobKeys(): List<String>
+
+    @Query("UPDATE outbox_queue SET state = 'UNKNOWN', last_error = '应用异常中止，发送状态未知，请确认后再决定是否重发', updated_at = :now WHERE state = 'SENDING'")
+    suspend fun recoverStaleSendingToUnknown(now: Long = System.currentTimeMillis()): Int
 
     @Query("DELETE FROM outbox_queue WHERE id = :id")
     suspend fun deleteById(id: Long)

@@ -34,7 +34,7 @@ class WebDavClient(
         val cleanDir = normalizeDirUrl(dirUrl)
         val probeName = ".zmail_probe_${UUID.randomUUID().toString().take(8)}.tmp"
         val probeUrl = "$cleanDir/$probeName"
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
 
         try {
             val putReq = Request.Builder()
@@ -68,7 +68,7 @@ class WebDavClient(
         proxy: ProxyConfig = ProxyConfig.DIRECT
     ): String = withContext(Dispatchers.IO) {
         val targetUrl = "${normalizeDirUrl(dirUrl)}/$filename"
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val req = Request.Builder()
             .url(targetUrl)
             .applyAuth(username, password)
@@ -89,7 +89,7 @@ class WebDavClient(
         proxy: ProxyConfig = ProxyConfig.DIRECT
     ): List<String> = withContext(Dispatchers.IO) {
         val cleanDir = normalizeDirUrl(dirUrl)
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val propfindXml = """<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:displayname/></d:prop></d:propfind>"""
         val req = Request.Builder()
             .url("$cleanDir/")
@@ -126,7 +126,7 @@ class WebDavClient(
     ): ByteArray = withContext(Dispatchers.IO) {
         val safeName = filename.substringAfterLast('/').substringAfterLast('\\')
         val targetUrl = "${normalizeDirUrl(dirUrl)}/$safeName"
-        val client = RoutedOkHttpFactory.create(proxy, socketFactory)
+        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val req = Request.Builder()
             .url(targetUrl)
             .applyAuth(username, password)

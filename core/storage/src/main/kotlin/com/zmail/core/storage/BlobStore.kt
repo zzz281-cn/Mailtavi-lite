@@ -4,6 +4,11 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 
+data class BlobEvictionResult(
+    val freedBytes: Long,
+    val evictedKeys: List<String>
+)
+
 /**
  * File-backed blob storage under app private directory (`filesDir/blobs`).
  * Keeps large email HTML, raw text, and attachments out of SQLite to prevent WAL bloat and lock contention.
@@ -45,12 +50,16 @@ class BlobStore(private val rootDir: File) {
     /**
      * Evicts oldest unprotected blobs until total disk usage fits within `maxBytes`.
      */
-    fun enforceQuota(maxBytes: Long, protectedKeys: Set<String>): Long {
-        val files = rootDir.listFiles()?.filter { it.isFile } ?: return 0L
+    fun enforceQuota(maxBytes: Long, protectedKeys: Set<String>): Long =
+        enforceQuotaWithKeys(maxBytes, protectedKeys).freedBytes
+
+    fun enforceQuotaWithKeys(maxBytes: Long, protectedKeys: Set<String>): BlobEvictionResult {
+        val files = rootDir.listFiles()?.filter { it.isFile } ?: return BlobEvictionResult(0L, emptyList())
         var currentSize = files.sumOf { it.length() }
-        if (currentSize <= maxBytes) return 0L
+        if (currentSize <= maxBytes) return BlobEvictionResult(0L, emptyList())
 
         var evicted = 0L
+        val evictedKeys = mutableListOf<String>()
         val candidates = files
             .filter { it.name !in protectedKeys }
             .sortedBy { it.lastModified() }
@@ -61,9 +70,10 @@ class BlobStore(private val rootDir: File) {
             if (file.delete()) {
                 currentSize -= len
                 evicted += len
+                evictedKeys += file.name
             }
         }
-        return evicted
+        return BlobEvictionResult(evicted, evictedKeys)
     }
 
     fun deleteUnprotected(protectedKeys: Set<String>): Long {

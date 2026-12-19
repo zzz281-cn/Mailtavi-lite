@@ -5,6 +5,7 @@ import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.FolderRole
 import com.zmail.core.model.MailProtocol
+import com.zmail.core.model.PreferredChannel
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.SecretType
 import com.zmail.core.model.SyncTier
@@ -13,6 +14,7 @@ import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -61,14 +63,21 @@ class TokenRefreshCoordinator @Inject constructor(
             val refreshToken = secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN)
                 ?: return@withContext TokenRefreshItemReport(accountId, account.email, false, error = "缺少 Refresh Token")
             val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
+            val imapScopeMode = account.preferredChannel == PreferredChannel.IMAP.name
             val outcome = rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
                 oauthClient.refreshToken(
                     clientId = account.clientId,
                     refreshToken = refreshToken,
+                    imapScopeMode = imapScopeMode,
                     proxy = proxy
                 )
             }
             secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
+            database.accountDao().updateAccessTokenCache(
+                account.id,
+                now + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L,
+                now
+            )
             if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
                 secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
                 database.accountDao().updateTokenRefreshResult(
@@ -91,6 +100,8 @@ class TokenRefreshCoordinator @Inject constructor(
                 )
             }
             TokenRefreshItemReport(account.id, account.email, true, rotated = outcome.rotated)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: OAuthInvalidGrantException) {
             database.accountDao().updateTokenRefreshResult(
                 accountId = account.id,

@@ -94,7 +94,8 @@ data class MessageHeader(
     val hasAttachments: Boolean,
     val isSeen: Boolean,
     val isStarred: Boolean,
-    val remoteId: String? = null
+    val remoteId: String? = null,
+    val previewText: String = ""
 )
 
 data class AttachmentPart(

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,20 +29,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Drafts
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,8 +65,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailPillBadge
+import com.zmail.core.designsystem.ZmailSearchPill
 import com.zmail.core.designsystem.ZmailTheme
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ComposerScreen(
     onClose: () -> Unit,
@@ -68,6 +76,7 @@ fun ComposerScreen(
 ) {
     val colors = ZmailTheme.colors
     val accounts by viewModel.activeAccounts.collectAsStateWithLifecycle()
+    val drafts by viewModel.drafts.collectAsStateWithLifecycle()
     val selectedAccountId by viewModel.selectedAccountId.collectAsStateWithLifecycle()
     val toInput by viewModel.toInput.collectAsStateWithLifecycle()
     val ccInput by viewModel.ccInput.collectAsStateWithLifecycle()
@@ -80,6 +89,7 @@ fun ComposerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var accountMenuExpanded by remember { mutableStateOf(false) }
+    var showDraftsSheet by remember { mutableStateOf(false) }
     var showCc by remember { mutableStateOf(false) }
 
     val attachPicker = rememberLauncherForActivityResult(
@@ -134,6 +144,14 @@ fun ComposerScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.inkPrimary,
                     modifier = Modifier.weight(1f).padding(start = 4.dp)
+                )
+                ZmailCircleIconButton(
+                    icon = Icons.Default.Drafts,
+                    contentDescription = "草稿箱",
+                    onClick = { showDraftsSheet = true },
+                    enabled = !sending,
+                    containerColor = if (drafts.isNotEmpty()) colors.primarySoft else colors.card,
+                    tint = if (drafts.isNotEmpty()) colors.primary else colors.inkPrimary
                 )
                 ZmailCircleIconButton(
                     icon = Icons.Default.Save,
@@ -228,20 +246,6 @@ fun ComposerScreen(
                                     Spacer(Modifier.width(4.dp))
                                 }
                                 Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
-                            }
-                            DropdownMenu(
-                                expanded = accountMenuExpanded,
-                                onDismissRequest = { accountMenuExpanded = false }
-                            ) {
-                                accounts.forEach { acc ->
-                                    DropdownMenuItem(
-                                        text = { Text("${acc.email} (${acc.syncTier.take(2)})") },
-                                        onClick = {
-                                            viewModel.selectAccount(acc.id)
-                                            accountMenuExpanded = false
-                                        }
-                                    )
-                                }
                             }
                         }
 
@@ -352,6 +356,141 @@ fun ComposerScreen(
                     color = colors.inkMuted,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
                 )
+            }
+        }
+    }
+
+    if (accountMenuExpanded) {
+        var accountSearch by remember { mutableStateOf("") }
+        val filteredAccounts = remember(accounts, accountSearch) {
+            val q = accountSearch.trim().lowercase()
+            if (q.isEmpty()) accounts else accounts.filter {
+                it.email.lowercase().contains(q) || it.displayName.lowercase().contains(q)
+            }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { accountMenuExpanded = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.card
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("选择发件账号 (${accounts.size})", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                ZmailSearchPill(
+                    value = accountSearch,
+                    onValueChange = { accountSearch = it },
+                    placeholder = "搜索邮箱地址或名称…"
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(filteredAccounts, key = { it.id }) { acc ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (acc.id == selectedAccountId) colors.primarySoft else colors.surfaceSoft,
+                            onClick = {
+                                viewModel.selectAccount(acc.id)
+                                accountMenuExpanded = false
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = acc.email,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (acc.id == selectedAccountId) colors.primary else colors.inkPrimary,
+                                    fontWeight = if (acc.id == selectedAccountId) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ZmailPillBadge(
+                                    text = acc.syncTier.take(2),
+                                    containerColor = colors.card,
+                                    contentColor = colors.inkSecondary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showDraftsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showDraftsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = colors.card
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("本地草稿箱 (${drafts.size})", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                if (drafts.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
+                        Text("暂无草稿", style = MaterialTheme.typography.bodyMedium, color = colors.inkMuted)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(300.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(drafts, key = { it.id }) { draft ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceSoft,
+                                onClick = {
+                                    viewModel.loadDraft(draft)
+                                    showDraftsSheet = false
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = draft.subject.ifBlank { "(无主题草稿)" },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = draft.toJson.ifBlank { "未填写收件人" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(onClick = { viewModel.deleteDraft(draft.id) }) {
+                                        Icon(Icons.Default.DeleteOutline, contentDescription = "删除草稿", tint = colors.rose)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

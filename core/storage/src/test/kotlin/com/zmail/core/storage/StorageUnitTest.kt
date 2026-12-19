@@ -34,8 +34,9 @@ class StorageUnitTest {
             val kNew = store.write(ByteArray(1000) { 3 }, "p1")
 
             assertEquals(3000L, store.totalBytes())
-            val evicted = store.enforceQuota(maxBytes = 2000L, protectedKeys = setOf(kProtected))
-            assertEquals(1000L, evicted)
+            val res = store.enforceQuotaWithKeys(maxBytes = 2000L, protectedKeys = setOf(kProtected))
+            assertEquals(1000L, res.freedBytes)
+            assertEquals(listOf(kOld), res.evictedKeys)
             assertTrue(store.fileFor(kProtected) != null)
             assertTrue(store.fileFor(kOld) == null)
             assertTrue(store.fileFor(kNew) != null)

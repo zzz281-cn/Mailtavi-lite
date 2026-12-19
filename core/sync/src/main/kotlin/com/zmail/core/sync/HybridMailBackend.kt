@@ -199,9 +199,12 @@ class HybridMailBackend @Inject constructor(
         remoteId: String?
     ) {
         if (account.protocol == MailProtocol.OUTLOOK_GRAPH && !remoteId.isNullOrBlank()) {
+            val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
             if (seen != null) {
-                val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
                 graphClient.setReadFlag(token, effectiveProxy, remoteId, seen)
+            }
+            if (starred != null) {
+                graphClient.setFlagged(token, effectiveProxy, remoteId, starred)
             }
             return
         }
@@ -246,6 +249,11 @@ class HybridMailBackend @Inject constructor(
         targetFolderRemoteName: String,
         remoteId: String?
     ) {
+        if (account.protocol == MailProtocol.OUTLOOK_GRAPH && !remoteId.isNullOrBlank()) {
+            val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
+            graphClient.moveMessage(token, effectiveProxy, remoteId, targetFolderRemoteName)
+            return
+        }
         val effectiveCreds = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) {
             credentials.copy(accessToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true))
         } else {
@@ -260,8 +268,21 @@ class HybridMailBackend @Inject constructor(
         effectiveProxy: ProxyConfig,
         imapScopeMode: Boolean
     ): String {
+        val now = System.currentTimeMillis()
+        val existingEntity = database.accountDao().getById(account.id)
+        val cachedToken = credentials.accessToken?.takeIf { it.isNotBlank() }
+        val cachedExpiresAt = existingEntity?.accessTokenExpiresAt ?: 0L
+        val matchesPreferredScope = if (imapScopeMode) {
+            existingEntity?.preferredChannel == PreferredChannel.IMAP.name
+        } else {
+            existingEntity?.preferredChannel != PreferredChannel.IMAP.name
+        }
+        if (cachedToken != null && matchesPreferredScope && cachedExpiresAt > now + TOKEN_EXPIRY_BUFFER_MS) {
+            return cachedToken
+        }
+
         val refreshToken = credentials.refreshToken?.takeIf { it.isNotBlank() }
-            ?: return credentials.accessToken?.takeIf { it.isNotBlank() }
+            ?: return cachedToken
                 ?: throw OAuthInvalidGrantException("缺少 Refresh Token")
 
         val outcome = oauthClient.refreshToken(
@@ -270,15 +291,17 @@ class HybridMailBackend @Inject constructor(
             imapScopeMode = imapScopeMode,
             proxy = effectiveProxy
         )
-        val now = System.currentTimeMillis()
+        val refreshTime = System.currentTimeMillis()
         secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
+        val expiresAt = refreshTime + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L
+        database.accountDao().updateAccessTokenCache(account.id, expiresAt, refreshTime)
         if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
             secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
             database.accountDao().updateTokenRefreshResult(
                 accountId = account.id,
-                rtExpiresAt = now + DEFAULT_RT_LIFETIME_MS,
-                lastRefreshAt = now,
-                lastRotatedAt = now,
+                rtExpiresAt = refreshTime + DEFAULT_RT_LIFETIME_MS,
+                lastRefreshAt = refreshTime,
+                lastRotatedAt = refreshTime,
                 status = AccountStatus.ACTIVE.name,
                 error = null
             )
@@ -286,8 +309,8 @@ class HybridMailBackend @Inject constructor(
             database.accountDao().updateTokenRefreshResult(
                 accountId = account.id,
                 rtExpiresAt = account.rtExpiresAt,
-                lastRefreshAt = now,
-                lastRotatedAt = null,
+                lastRefreshAt = refreshTime,
+                lastRotatedAt = existingEntity?.lastRotatedAt,
                 status = AccountStatus.ACTIVE.name,
                 error = null
             )
@@ -303,5 +326,6 @@ class HybridMailBackend @Inject constructor(
 
     companion object {
         const val DEFAULT_RT_LIFETIME_MS = 90L * 24 * 60 * 60 * 1000L
+        const val TOKEN_EXPIRY_BUFFER_MS = 120_000L
     }
 }

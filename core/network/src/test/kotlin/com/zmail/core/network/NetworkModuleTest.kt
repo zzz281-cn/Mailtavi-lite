@@ -102,4 +102,34 @@ class NetworkModuleTest {
         }
         assertTrue(blocked)
     }
+
+    @Test
+    fun `http connect tunnel preserves pipelined bytes after header terminator`() {
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val t = thread {
+            server.accept().use { client ->
+                val inp = client.getInputStream()
+                val reqBuf = ByteArray(1024)
+                inp.read(reqBuf)
+                val out = client.getOutputStream()
+                // Send 200 Connection Established immediately followed by pipelined server greeting bytes
+                out.write("HTTP/1.1 200 Connection Established\r\nProxy-Agent: test\r\n\r\n* OK IMAP ready\r\n".toByteArray(Charsets.ISO_8859_1))
+                out.flush()
+            }
+        }
+
+        val factory = RoutedSocketFactory(connectTimeoutMs = 3000, readTimeoutMs = 3000)
+        val stream = factory.openTcp(
+            targetHost = "imap.example.com",
+            targetPort = 143,
+            proxy = ProxyConfig.parse("http://127.0.0.1:$port")
+        )
+        val greeting = stream.source.readUtf8LineStrict()
+        stream.closeQuietly()
+        t.join(2000)
+        server.close()
+
+        assertEquals("* OK IMAP ready", greeting)
+    }
 }

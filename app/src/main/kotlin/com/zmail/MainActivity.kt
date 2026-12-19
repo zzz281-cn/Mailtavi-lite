@@ -69,7 +69,9 @@ import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.model.ComposeMode
 import com.zmail.core.model.ThemeMode
 import com.zmail.core.storage.AppPreferences
+import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.storage.ZmailSettingsSnapshot
+import com.zmail.core.sync.ZmailNotifications
 import com.zmail.feature.accounts.AccountsScreen
 import com.zmail.feature.composer.ComposerScreen
 import com.zmail.feature.inbox.InboxScreen
@@ -94,11 +96,13 @@ private enum class TopTab(
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var appPreferences: AppPreferences
+    @Inject lateinit var database: ZmailDatabase
     private var pendingOAuthCallback by mutableStateOf<String?>(null)
+    private var pendingOpenMessageId by mutableStateOf<Long?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        captureOAuthCallback(intent)
+        captureIntentExtras(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(
                 android.graphics.Color.TRANSPARENT,
@@ -131,6 +135,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ZmailDesignTheme(themeMode = settings.themeMode) {
+                val p0UnreadCount by database.messageDao().observeP0UnreadCount()
+                    .collectAsStateWithLifecycle(initialValue = 0)
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route
@@ -146,6 +152,16 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                LaunchedEffect(pendingOpenMessageId) {
+                    val msgId = pendingOpenMessageId ?: return@LaunchedEffect
+                    if (msgId > 0L) {
+                        navController.navigate("reader/$msgId") {
+                            launchSingleTop = true
+                        }
+                    }
+                    pendingOpenMessageId = null
+                }
+
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = ZmailTheme.colors.canvas,
@@ -154,6 +170,7 @@ class MainActivity : ComponentActivity() {
                         if (showBottomBar) {
                             ZmailBottomBar(
                                 currentRoute = currentRoute,
+                                inboxUnreadCount = p0UnreadCount,
                                 onSelect = { tab ->
                                     navController.navigate(tab.route) {
                                         popUpTo(navController.graph.findStartDestination().id) {
@@ -232,13 +249,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        captureOAuthCallback(intent)
+        captureIntentExtras(intent)
     }
 
-    private fun captureOAuthCallback(intent: Intent?) {
-        val data = intent?.data ?: return
-        if (data.scheme == "zmail" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
+    private fun captureIntentExtras(intent: Intent?) {
+        if (intent == null) return
+        val data = intent.data
+        if (data != null && data.scheme == "zmail" && data.host == "oauth" && data.path?.startsWith("/callback") == true) {
             pendingOAuthCallback = data.toString()
+        }
+        val msgId = intent.getLongExtra(ZmailNotifications.EXTRA_MESSAGE_ID, -1L)
+        if (msgId > 0L) {
+            pendingOpenMessageId = msgId
         }
     }
 }
@@ -246,6 +268,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ZmailBottomBar(
     currentRoute: String?,
+    inboxUnreadCount: Int = 0,
     onSelect: (TopTab) -> Unit
 ) {
     val colors = ZmailTheme.colors
@@ -292,6 +315,23 @@ private fun ZmailBottomBar(
                                 tint = tint,
                                 modifier = Modifier.size(21.dp)
                             )
+                            if (tab == TopTab.INBOX && inboxUnreadCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(end = 4.dp, top = 1.dp)
+                                        .background(colors.rose, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (inboxUnreadCount > 99) "99+" else "$inboxUnreadCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(3.dp))
                         Text(

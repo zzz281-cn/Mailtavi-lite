@@ -82,6 +82,19 @@ object ZmailNotifications {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         val notifId = (message.id and 0x7FFF_FFFF).toInt().coerceAtLeast(1000)
 
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_MESSAGE_ID, message.id)
+        }
+        val contentPending = launchIntent?.let {
+            PendingIntent.getActivity(
+                context,
+                notifId,
+                it,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_NEW_MAIL)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setContentTitle(message.fromName.ifBlank { message.fromAddr.ifBlank { email } })
@@ -89,6 +102,7 @@ object ZmailNotifications {
             .setSubText(email)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply { if (contentPending != null) setContentIntent(contentPending) }
 
         val otp = message.extractedOtp
         if (!otp.isNullOrBlank()) {
@@ -149,6 +163,7 @@ object BackgroundScheduler {
         }
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
+            .setRequiresBatteryNotLow(true)
             .build()
         val req = PeriodicWorkRequestBuilder<P0SyncWorker>(
             intervalMinutes.coerceAtLeast(15).toLong(),
@@ -179,17 +194,21 @@ class P0SyncWorker(
     override suspend fun doWork(): Result {
         val entry = EntryPointAccessors.fromApplication(applicationContext, SyncWorkerEntryPoint::class.java)
         // Strict 25-second budget for lightweight background execution
+        var shouldRetry = false
         withTimeoutOrNull(25_000L) {
             runCatching { entry.outboxCoordinator().drainOutbox() }
             runCatching { entry.writebackCoordinator().drainDueWritebacks() }
             val reports = runCatching { entry.syncCoordinator().syncPinnedAccounts() }.getOrDefault(emptyList())
+            if (reports.isNotEmpty() && reports.all { !it.success } && runAttemptCount < 3) {
+                shouldRetry = true
+            }
             for (r in reports) {
                 for (msg in r.newlyArrivedUnread) {
                     ZmailNotifications.showNewMailNotification(applicationContext, r.email, msg)
                 }
             }
         }
-        return Result.success()
+        return if (shouldRetry) Result.retry() else Result.success()
     }
 }
 

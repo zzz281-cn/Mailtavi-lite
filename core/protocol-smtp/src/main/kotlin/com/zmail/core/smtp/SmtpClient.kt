@@ -79,16 +79,20 @@ class SmtpClient(
                 }
             }
 
-            if (!account.smtpUseTls && ehlo.containsCapability("STARTTLS")) {
-                val tlsResp = sendCommand(current, "STARTTLS")
-                if (tlsResp.code !in 200..299) {
-                    return SendOutcome.Failed("STARTTLS 被拒绝: ${tlsResp.raw}", retryable = false)
-                }
-                current = current.upgradeToTls(account.smtpHost, account.smtpPort)
-                stream = current
-                ehlo = sendCommand(current, "EHLO zmail.local")
-                if (ehlo.code !in 200..299) {
-                    return SendOutcome.Failed("TLS 后 EHLO 失败: ${ehlo.raw}", retryable = ehlo.code in 400..499)
+            if (!account.smtpUseTls) {
+                if (ehlo.containsCapability("STARTTLS")) {
+                    val tlsResp = sendCommand(current, "STARTTLS")
+                    if (tlsResp.code !in 200..299) {
+                        return SendOutcome.Failed("STARTTLS 被拒绝: ${tlsResp.raw}", retryable = false)
+                    }
+                    current = current.upgradeToTls(account.smtpHost, account.smtpPort)
+                    stream = current
+                    ehlo = sendCommand(current, "EHLO zmail.local")
+                    if (ehlo.code !in 200..299) {
+                        return SendOutcome.Failed("TLS 后 EHLO 失败: ${ehlo.raw}", retryable = ehlo.code in 400..499)
+                    }
+                } else if (!isLoopbackHost(account.smtpHost)) {
+                    return SendOutcome.Failed("SMTP 服务器不支持 STARTTLS，已拒绝明文认证", retryable = false)
                 }
             }
 
@@ -148,7 +152,13 @@ class SmtpClient(
         val resp = if (!credentials.accessToken.isNullOrBlank() && ehlo.containsCapability("XOAUTH2")) {
             val sasl = "user=${credentials.email}\u0001auth=Bearer ${credentials.accessToken}\u0001\u0001"
             val token = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
-            sendCommand(stream, "AUTH XOAUTH2 $token")
+            val firstResp = sendCommand(stream, "AUTH XOAUTH2 $token")
+            if (firstResp.code == 334) {
+                // Acknowledge XOAUTH2 error challenge to receive final 535/454 status
+                sendCommand(stream, "")
+            } else {
+                firstResp
+            }
         } else {
             val password = credentials.password
                 ?: return SendOutcome.Failed("缺少 SMTP 密码/授权码或 OAuth 令牌", retryable = false)
@@ -213,6 +223,11 @@ class SmtpClient(
 
     private fun dotStuffedEndsWithCrlf(bytes: ByteArray): Boolean =
         bytes.size >= 2 && bytes[bytes.size - 2] == '\r'.code.toByte() && bytes[bytes.size - 1] == '\n'.code.toByte()
+
+    private fun isLoopbackHost(host: String): Boolean {
+        val h = host.trim().lowercase()
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
 
     private data class SmtpReply(val code: Int, val lines: List<String>) {
         val raw: String get() = lines.lastOrNull().orEmpty()

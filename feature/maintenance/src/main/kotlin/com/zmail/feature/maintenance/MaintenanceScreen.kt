@@ -552,7 +552,7 @@ private fun OutboxAndWritebackTab(
                             color = colors.inkPrimary
                         )
                         Text(
-                            text = "已读、星标、回收站（5 秒撤销后写回）",
+                            text = "已读 · 星标 · 回收站（5秒后写回）",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary
                         )

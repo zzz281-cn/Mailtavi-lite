@@ -6,6 +6,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import androidx.room.withTransaction
 import com.zmail.core.model.AccountCredentials
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.ConnectionTestResult
@@ -31,6 +32,7 @@ import com.zmail.core.sync.BatchSyncProgress
 import com.zmail.core.sync.TieredSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -146,9 +148,11 @@ class AccountsViewModel @Inject constructor(
         if (ids.isEmpty()) return
         viewModelScope.launch {
             val tagDao = database.tagDao()
-            for (accId in ids) {
-                if (add) tagDao.addAccountTag(AccountTagCrossRef(accId, tagId))
-                else tagDao.removeAccountTag(accId, tagId)
+            database.withTransaction {
+                for (accId in ids) {
+                    if (add) tagDao.addAccountTag(AccountTagCrossRef(accId, tagId))
+                    else tagDao.removeAccountTag(accId, tagId)
+                }
             }
             _message.value = if (add) "已为 ${ids.size} 个账号添加标签" else "已移除 ${ids.size} 个账号的标签"
             clearSelection()
@@ -213,7 +217,9 @@ class AccountsViewModel @Inject constructor(
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            database.accountDao().batchUpdateTier(ids, tier.name)
+            ids.chunked(500).forEach { chunk ->
+                database.accountDao().batchUpdateTier(chunk, tier.name)
+            }
             _message.value = "已将 ${ids.size} 个账号切换为 ${tier.displayName}"
             clearSelection()
         }
@@ -223,7 +229,9 @@ class AccountsViewModel @Inject constructor(
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            database.accountDao().batchUpdateGroup(ids, groupId)
+            ids.chunked(500).forEach { chunk ->
+                database.accountDao().batchUpdateGroup(chunk, groupId)
+            }
             _message.value = "已移动 ${ids.size} 个账号"
             clearSelection()
         }
@@ -234,7 +242,9 @@ class AccountsViewModel @Inject constructor(
         if (ids.isEmpty()) return
         viewModelScope.launch {
             val normalized = proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
-            database.accountDao().batchUpdateProxy(ids, normalized)
+            ids.chunked(500).forEach { chunk ->
+                database.accountDao().batchUpdateProxy(chunk, normalized)
+            }
             _message.value = if (normalized == null) {
                 "已清除 ${ids.size} 个账号的独立代理"
             } else {
@@ -248,7 +258,9 @@ class AccountsViewModel @Inject constructor(
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            database.accountDao().batchUpdateStatus(ids, status.name)
+            ids.chunked(500).forEach { chunk ->
+                database.accountDao().batchUpdateStatus(chunk, status.name)
+            }
             _message.value = "已更新 ${ids.size} 个账号状态为 ${status.displayName}"
             clearSelection()
         }
@@ -258,17 +270,22 @@ class AccountsViewModel @Inject constructor(
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            database.accountDao().deleteByIds(ids)
+            ids.chunked(500).forEach { chunk ->
+                database.accountDao().deleteByIds(chunk)
+            }
             _message.value = "已删除 ${ids.size} 个账号"
             clearSelection()
         }
     }
 
+    private var batchSyncJob: Job? = null
+
     fun batchSyncSelected() {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         clearSelection()
-        viewModelScope.launch {
+        batchSyncJob?.cancel()
+        batchSyncJob = viewModelScope.launch {
             syncCoordinator.syncAccountsBatch(ids).collect { progress ->
                 _batchProgress.value = progress
                 if (progress.completed >= progress.total) {
@@ -276,6 +293,13 @@ class AccountsViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun cancelBatchSync() {
+        batchSyncJob?.cancel()
+        batchSyncJob = null
+        _batchProgress.value = null
+        _message.value = "已取消批量拉信"
     }
 
     fun syncSingleAccount(accountId: Long) {
