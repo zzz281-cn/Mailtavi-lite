@@ -31,7 +31,10 @@ class BlobStore(private val rootDir: File) {
         if (key.isNullOrBlank()) return null
         val file = safeFile(key) ?: return null
         if (!file.exists()) return null
-        file.setLastModified(System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        if (now - file.lastModified() > LAST_MODIFIED_TOUCH_INTERVAL_MS) {
+            file.setLastModified(now)
+        }
         return file.readBytes()
     }
 
@@ -91,5 +94,9 @@ class BlobStore(private val rootDir: File) {
     private fun safeFile(key: String): File? {
         if ('/' in key || '\\' in key || ".." in key) return null
         return File(rootDir, key)
+    }
+
+    companion object {
+        private const val LAST_MODIFIED_TOUCH_INTERVAL_MS = 5L * 60L * 1000L
     }
 }

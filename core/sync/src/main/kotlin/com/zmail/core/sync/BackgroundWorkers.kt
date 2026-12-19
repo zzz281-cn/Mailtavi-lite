@@ -9,6 +9,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.widget.Toast
@@ -17,6 +18,7 @@ import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.OutOfQuotaPolicy
@@ -29,6 +31,7 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -191,14 +194,36 @@ class P0SyncWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
+    override suspend fun getForegroundInfo(): ForegroundInfo {
+        ZmailNotifications.ensureChannels(applicationContext)
+        val notification = NotificationCompat.Builder(applicationContext, ZmailNotifications.CHANNEL_MAINTENANCE)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("zmail 后台同步")
+            .setContentText("正在处理邮件队列与主力收件箱")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ForegroundInfo(FOREGROUND_NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            ForegroundInfo(FOREGROUND_NOTIF_ID, notification)
+        }
+    }
+
     override suspend fun doWork(): Result {
         val entry = EntryPointAccessors.fromApplication(applicationContext, SyncWorkerEntryPoint::class.java)
         // Strict 25-second budget for lightweight background execution
         var shouldRetry = false
         withTimeoutOrNull(25_000L) {
-            runCatching { entry.outboxCoordinator().drainOutbox() }
-            runCatching { entry.writebackCoordinator().drainDueWritebacks() }
-            val reports = runCatching { entry.syncCoordinator().syncPinnedAccounts() }.getOrDefault(emptyList())
+            try { entry.outboxCoordinator().drainOutbox() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            try { entry.writebackCoordinator().drainDueWritebacks() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+            val reports = try {
+                entry.syncCoordinator().syncPinnedAccounts()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
             if (reports.isNotEmpty() && reports.all { !it.success } && runAttemptCount < 3) {
                 shouldRetry = true
             }
@@ -209,6 +234,10 @@ class P0SyncWorker(
             }
         }
         return if (shouldRetry) Result.retry() else Result.success()
+    }
+
+    companion object {
+        private const val FOREGROUND_NOTIF_ID = 4200
     }
 }
 
@@ -304,11 +333,7 @@ class TokenRefreshForegroundService : Service() {
                 action = ACTION_START
                 if (accountIds != null) putExtra(EXTRA_ACCOUNT_IDS, accountIds)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
     }
 }

@@ -81,6 +81,12 @@ class ImapClient(
             throw ImapAuthException("IMAP 登录失败: ${result.text}")
         }
 
+        // Refresh post-auth capabilities (many servers hide MOVE / UIDPLUS / ID before LOGIN)
+        parseCapabilityResponseCode(result.text)
+        runCatching {
+            parseCapabilities(sendCommand("CAPABILITY", DEFAULT_BUDGET_BYTES))
+        }
+
         // NetEase 163/126/yeah.net require IMAP ID immediately after login
         if (preset.requiresImapId || "ID" in capabilities) {
             runCatching {
@@ -94,7 +100,7 @@ class ImapClient(
         if (!resp.isOk) {
             throw IOException("LIST 失败: ${resp.text}")
         }
-        return resp.untagged.mapNotNull { ImapResponseParser.parseListLine(it.text) }
+        return resp.untagged.mapNotNull { ImapResponseParser.parseListLine(it) }
     }
 
     fun status(folderRemoteName: String): ImapStatusInfo? {
@@ -237,6 +243,14 @@ class ImapClient(
     override fun close() {
         stream?.closeQuietly()
         stream = null
+    }
+
+    private fun parseCapabilityResponseCode(text: String) {
+        val match = Regex("\\[CAPABILITY\\s+([^\\]]+)\\]", RegexOption.IGNORE_CASE).find(text) ?: return
+        val tokens = match.groupValues[1].split(Regex("\\s+")).filter { it.isNotBlank() }.map { it.uppercase() }
+        if (tokens.isNotEmpty()) {
+            capabilities = capabilities + tokens
+        }
     }
 
     private fun parseCapabilities(resp: ImapTaggedResult) {

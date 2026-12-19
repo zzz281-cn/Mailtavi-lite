@@ -4,6 +4,7 @@ import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.ProxyType
 import com.zmail.core.network.RoutedSocketFactory
 import okhttp3.Credentials
+import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.io.InputStream
@@ -28,10 +29,19 @@ import javax.net.SocketFactory
  */
 object RoutedOkHttpFactory {
     private const val MAX_POOLED_CLIENTS = 32
+    private val sharedDispatcher = Dispatcher().apply {
+        maxRequests = 64
+        maxRequestsPerHost = 16
+    }
     private val clientPoolLock = Any()
     private val clientPool = object : LinkedHashMap<ProxyConfig, OkHttpClient>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ProxyConfig, OkHttpClient>): Boolean =
-            size > MAX_POOLED_CLIENTS
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ProxyConfig, OkHttpClient>): Boolean {
+            if (size > MAX_POOLED_CLIENTS) {
+                runCatching { eldest.value.connectionPool.evictAll() }
+                return true
+            }
+            return false
+        }
     }
 
     /**
@@ -62,6 +72,7 @@ object RoutedOkHttpFactory {
         socketFactory: RoutedSocketFactory = RoutedSocketFactory()
     ): OkHttpClient {
         val builder = OkHttpClient.Builder()
+            .dispatcher(sharedDispatcher)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
@@ -127,6 +138,8 @@ object RoutedOkHttpFactory {
         private val routedFactory: RoutedSocketFactory
     ) : Socket() {
         private var delegate: Socket? = null
+        private var pendingSoTimeout: Int? = null
+        private var pendingTcpNoDelay: Boolean? = null
 
         override fun connect(endpoint: SocketAddress) = connect(endpoint, 15_000)
 
@@ -134,8 +147,17 @@ object RoutedOkHttpFactory {
             val inet = endpoint as? InetSocketAddress
                 ?: throw IOException("不支持的 SocketAddress 类型: $endpoint")
             val host = inet.hostString ?: inet.address.hostName
-            val stream = routedFactory.openTcp(host, inet.port, proxy, useImplicitTls = false)
-            delegate = stream.socket
+            val stream = routedFactory.openTcp(
+                targetHost = host,
+                targetPort = inet.port,
+                proxy = proxy,
+                useImplicitTls = false,
+                connectTimeoutOverrideMs = timeout.takeIf { it > 0 }
+            )
+            val sock = stream.socket
+            pendingSoTimeout?.let { sock.soTimeout = it }
+            pendingTcpNoDelay?.let { sock.tcpNoDelay = it }
+            delegate = sock
         }
 
         override fun getInputStream(): InputStream = (delegate ?: throw IOException("Socket 未连接")).getInputStream()
@@ -143,10 +165,16 @@ object RoutedOkHttpFactory {
         override fun isConnected(): Boolean = delegate?.isConnected ?: false
         override fun isClosed(): Boolean = delegate?.isClosed ?: false
         override fun close() { delegate?.close() }
-        override fun setSoTimeout(timeout: Int) { delegate?.soTimeout = timeout }
-        override fun getSoTimeout(): Int = delegate?.soTimeout ?: 0
-        override fun setTcpNoDelay(on: Boolean) { delegate?.tcpNoDelay = on }
-        override fun getTcpNoDelay(): Boolean = delegate?.tcpNoDelay ?: false
+        override fun setSoTimeout(timeout: Int) {
+            pendingSoTimeout = timeout
+            delegate?.soTimeout = timeout
+        }
+        override fun getSoTimeout(): Int = delegate?.soTimeout ?: pendingSoTimeout ?: 0
+        override fun setTcpNoDelay(on: Boolean) {
+            pendingTcpNoDelay = on
+            delegate?.tcpNoDelay = on
+        }
+        override fun getTcpNoDelay(): Boolean = delegate?.tcpNoDelay ?: pendingTcpNoDelay ?: false
         override fun getInetAddress(): InetAddress? = delegate?.inetAddress
         override fun getPort(): Int = delegate?.port ?: 0
         override fun getLocalAddress(): InetAddress? = delegate?.localAddress

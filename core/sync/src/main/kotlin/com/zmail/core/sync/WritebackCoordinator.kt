@@ -3,11 +3,19 @@ package com.zmail.core.sync
 import com.zmail.core.imap.UidValidityMismatchException
 import com.zmail.core.model.FolderRole
 import com.zmail.core.model.WritebackAction
+import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.WritebackQueueEntity
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,10 +31,35 @@ class WritebackCoordinator @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository,
     private val hybridBackend: HybridMailBackend,
-    private val proxyResolver: ProxyResolverHelper
+    private val proxyResolver: ProxyResolverHelper,
+    private val blobStore: BlobStore
 ) {
+    private val drainMutex = Mutex()
+    private val writebackScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var delayedDrainJob: Job? = null
+
+    private suspend fun refreshLocalUnread(accountId: Long) {
+        val unread = database.messageDao().countLocalInboxUnread(accountId)
+        database.accountDao().updateUnreadCount(accountId, unread)
+    }
+
+    private fun triggerImmediateDrain() {
+        writebackScope.launch {
+            runCatching { drainDueWritebacks() }
+        }
+    }
+
+    private fun scheduleDelayedDeleteDrain() {
+        delayedDrainJob?.cancel()
+        delayedDrainJob = writebackScope.launch {
+            delay(UNDO_WINDOW_MS + 300L)
+            runCatching { drainDueWritebacks() }
+        }
+    }
+
     suspend fun enqueueSetSeen(accountId: Long, messageId: Long, seen: Boolean) = withContext(Dispatchers.IO) {
         database.messageDao().setSeen(messageId, seen)
+        refreshLocalUnread(accountId)
         database.writebackDao().cancelForMessage(messageId, WritebackAction.SET_SEEN.name)
         database.writebackDao().insert(
             WritebackQueueEntity(
@@ -37,6 +70,7 @@ class WritebackCoordinator @Inject constructor(
                 executeAfterUtc = System.currentTimeMillis()
             )
         )
+        triggerImmediateDrain()
     }
 
     suspend fun enqueueSetStarred(accountId: Long, messageId: Long, starred: Boolean) = withContext(Dispatchers.IO) {
@@ -51,10 +85,12 @@ class WritebackCoordinator @Inject constructor(
                 executeAfterUtc = System.currentTimeMillis()
             )
         )
+        triggerImmediateDrain()
     }
 
     suspend fun enqueueDelete(accountId: Long, messageId: Long) = withContext(Dispatchers.IO) {
         database.messageDao().softDeleteLocal(messageId)
+        refreshLocalUnread(accountId)
         database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
         database.writebackDao().insert(
             WritebackQueueEntity(
@@ -65,14 +101,17 @@ class WritebackCoordinator @Inject constructor(
                 executeAfterUtc = System.currentTimeMillis() + UNDO_WINDOW_MS
             )
         )
+        scheduleDelayedDeleteDrain()
     }
 
     suspend fun cancelUndoableDelete(messageId: Long) = withContext(Dispatchers.IO) {
         database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
         database.messageDao().undoDeleteLocal(messageId)
+        database.messageDao().getById(messageId)?.let { refreshLocalUnread(it.accountId) }
     }
 
     suspend fun drainDueWritebacks(): Int = withContext(Dispatchers.IO) {
+        drainMutex.withLock {
         val now = System.currentTimeMillis()
         val due = database.writebackDao().getDue(now)
         var processed = 0
@@ -90,7 +129,8 @@ class WritebackCoordinator @Inject constructor(
                 val creds = secretRepository.loadCredentials(account)
                 val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
                 val domainAccount = account.toDomainAccount()
-                when (runCatching { WritebackAction.valueOf(item.action) }.getOrNull()) {
+                val action = runCatching { WritebackAction.valueOf(item.action) }.getOrNull()
+                when (action) {
                     WritebackAction.SET_SEEN -> hybridBackend.setMessageFlags(
                         domainAccount, creds, proxy, folder.remoteName, msg.uid, msg.uidValidity,
                         seen = item.payloadJson == "true", remoteId = msg.remoteId
@@ -114,6 +154,13 @@ class WritebackCoordinator @Inject constructor(
                     null -> Unit
                 }
                 database.writebackDao().deleteById(item.id)
+                if (action == WritebackAction.DELETE) {
+                    val attBlobs = database.attachmentDao().getForMessage(msg.id).mapNotNull { it.blobKey }
+                    database.messageDao().deleteById(msg.id)
+                    msg.bodyHtmlBlob?.let { blobStore.delete(it) }
+                    msg.bodyPlainBlob?.let { blobStore.delete(it) }
+                    attBlobs.forEach { blobStore.delete(it) }
+                }
                 processed++
             } catch (_: UidValidityMismatchException) {
                 // Never retry stale UID mutations
@@ -130,6 +177,7 @@ class WritebackCoordinator @Inject constructor(
             }
         }
         processed
+        }
     }
 
     companion object {

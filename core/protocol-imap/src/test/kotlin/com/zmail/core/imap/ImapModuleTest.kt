@@ -15,6 +15,14 @@ import kotlin.concurrent.thread
 
 class ImapModuleTest {
     @Test
+    fun fullRefreshRequiredAfterTenMinutesOrClockRollback() {
+        assertTrue(!ImapMailBackend.hasRecentFullSync(0, 100))
+        assertTrue(ImapMailBackend.hasRecentFullSync(1000, 600999))
+        assertTrue(!ImapMailBackend.hasRecentFullSync(1000, 601000))
+        assertTrue(!ImapMailBackend.hasRecentFullSync(1000, 999))
+    }
+
+    @Test
     fun `modified utf7 roundtrips Chinese folder names`() {
         val original = "我的账单&通知"
         val encoded = ModifiedUtf7.encode(original)
@@ -201,5 +209,112 @@ class ImapModuleTest {
         assertTrue(commands.any { it.contains("UID STORE 7 +FLAGS.SILENT (\\Seen)") })
         assertTrue(commands.any { it.contains("UID MOVE 7 \"Trash\"") })
         assertTrue(commands.none { it.trim().equals("EXPUNGE", ignoreCase = true) })
+    }
+
+    @Test
+    fun `handles malformed modified utf7 and literal list mailbox name`() {
+        assertEquals("Bad&*!-Folder", ModifiedUtf7.decode("Bad&*!-Folder"))
+
+        val literalLine = ImapLine(
+            text = """* LIST (\HasNoChildren) "/" {12} """,
+            literals = listOf("中文目录".toByteArray(Charsets.UTF_8))
+        )
+        val info = ImapResponseParser.parseListLine(literalLine)!!
+        assertEquals("中文目录", info.remoteName)
+        assertEquals("中文目录", info.displayName)
+    }
+
+    @Test
+    fun `refreshes capabilities after login so hidden MOVE is used`() {
+        val server = ServerSocket(0)
+        val commands = mutableListOf<String>()
+        var loggedIn = false
+
+        val t = thread {
+            server.accept().use { socket ->
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = OutputStreamWriter(socket.getOutputStream())
+                fun send(s: String) { writer.write("$s\r\n"); writer.flush() }
+
+                send("* OK Post-auth CAPABILITY test")
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val tag = line.substringBefore(' ')
+                    val cmd = line.substringAfter(' ')
+                    commands += cmd
+                    when {
+                        cmd.startsWith("CAPABILITY") -> {
+                            if (loggedIn) send("* CAPABILITY IMAP4rev1 MOVE UIDPLUS")
+                            else send("* CAPABILITY IMAP4rev1 AUTH=PLAIN")
+                            send("$tag OK CAPABILITY completed")
+                        }
+                        cmd.startsWith("LOGIN") -> {
+                            loggedIn = true
+                            send("$tag OK LOGIN completed")
+                        }
+                        cmd.startsWith("SELECT") -> {
+                            send("* 1 EXISTS")
+                            send("* OK [UIDVALIDITY 9] valid")
+                            send("$tag OK SELECT completed")
+                        }
+                        cmd.startsWith("UID MOVE") -> send("$tag OK MOVE completed")
+                        cmd.startsWith("LOGOUT") -> {
+                            send("* BYE")
+                            send("$tag OK LOGOUT completed")
+                            break
+                        }
+                        else -> send("$tag OK done")
+                    }
+                }
+            }
+        }
+
+        ImapClient().use { client ->
+            client.connect("127.0.0.1", server.localPort, useImplicitTls = false, proxy = ProxyConfig.DIRECT)
+            client.login(AccountCredentials("u@example.com", password = "pw"), ProviderPreset.CUSTOM_IMAP)
+            client.select("INBOX")
+            client.uidMoveOrDelete(3L, "Trash")
+            client.logoutQuietly()
+        }
+
+        t.join(2000)
+        server.close()
+
+        assertTrue("Expected UID MOVE using post-login capability", commands.any { it.contains("UID MOVE 3 \"Trash\"") })
+    }
+
+    @Test
+    fun `mime parser preserves image attachment with content-id and joins multiple html parts`() {
+        val raw = """
+            From: Alice <alice@example.com>
+            To: Bob <bob@example.com>
+            Subject: Multi HTML and Image Attachment
+            MIME-Version: 1.0
+            Content-Type: multipart/mixed; boundary="b1"
+
+            --b1
+            Content-Type: text/html; charset=UTF-8
+
+            <p>Part 1</p>
+            --b1
+            Content-Type: text/html; charset=UTF-8
+
+            <p>Part 2</p>
+            --b1
+            Content-Type: image/png; name="photo.png"
+            Content-Disposition: attachment; filename="photo.png"
+            Content-ID: <IMG-123@example.com>
+            Content-Transfer-Encoding: base64
+
+            iVBORw0KGgo=
+            --b1--
+        """.trimIndent().replace("\n", "\r\n")
+
+        val body = MimeParser.parseFullBody(raw.toByteArray())
+        assertTrue(body.htmlBody!!.contains("Part 1"))
+        assertTrue(body.htmlBody!!.contains("Part 2"))
+        assertEquals(1, body.attachments.size)
+        assertEquals("photo.png", body.attachments[0].filename)
+        assertTrue(!body.attachments[0].isInline)
     }
 }

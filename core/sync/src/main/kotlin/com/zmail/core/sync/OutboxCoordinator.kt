@@ -10,11 +10,19 @@ import com.zmail.core.model.SendOutcome
 import com.zmail.core.smtp.MimeBuilder
 import com.zmail.core.smtp.SmtpClient
 import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.DraftAttachmentRefs
 import com.zmail.core.storage.OutboxQueueEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -61,6 +69,23 @@ class OutboxCoordinator @Inject constructor(
     private val proxyResolver: ProxyResolverHelper
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val drainMutex = Mutex()
+    private val outboxScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var retryJob: Job? = null
+
+    fun triggerDrainAsync() {
+        outboxScope.launch {
+            runCatching { drainOutbox() }
+        }
+    }
+
+    private fun scheduleRetryDrain(delayMs: Long) {
+        retryJob?.cancel()
+        retryJob = outboxScope.launch {
+            delay(delayMs)
+            runCatching { drainOutbox() }
+        }
+    }
 
     suspend fun enqueueSend(
         accountId: Long,
@@ -69,8 +94,10 @@ class OutboxCoordinator @Inject constructor(
     ): Long = withContext(Dispatchers.IO) {
         val account = database.accountDao().getById(accountId) ?: error("发送账号不存在")
         val allRecipients = (outgoing.to + outgoing.cc).map { it.address }.filter { it.isNotBlank() }.distinct()
-        val isGraph = account.protocol == MailProtocol.OUTLOOK_GRAPH.name
-        val channel = if (isGraph) "GRAPH" else "SMTP"
+        val policy = AttachmentPolicy.forAccount(account)
+        policy.validate(outgoing.attachments.sumOf { it.bytes.size.toLong() })
+        val isGraph = policy == AttachmentPolicy.GRAPH
+        val channel = policy.name
 
         val payloadBytes = if (isGraph) {
             val payload = GraphOutboxPayload(
@@ -107,8 +134,14 @@ class OutboxCoordinator @Inject constructor(
                 draftId = draftId
             )
         )
-        draftId?.let { database.draftDao().deleteById(it) }
-        drainOutbox()
+        if (draftId != null) {
+            val draft = database.draftDao().getById(draftId)
+            database.draftDao().deleteById(draftId)
+            if (draft != null) {
+                DraftAttachmentRefs.extractBlobKeys(draft.attachmentsJson).forEach { blobStore.delete(it) }
+            }
+        }
+        triggerDrainAsync()
         id
     }
 
@@ -117,8 +150,10 @@ class OutboxCoordinator @Inject constructor(
     }
 
     suspend fun drainOutbox(): Int = withContext(Dispatchers.IO) {
+        val (acceptedCount, retryDelayMs) = drainMutex.withLock {
         val due = database.outboxDao().getDueQueued()
         var acceptedCount = 0
+        var nextRetryDelayMs: Long? = null
 
         for (item in due) {
             val account = database.accountDao().getById(item.accountId)
@@ -167,7 +202,7 @@ class OutboxCoordinator @Inject constructor(
                     smtpClient.send(domainAccount, effectiveCreds, proxy, recipients, payloadBytes)
                 }
             } catch (e: CancellationException) {
-                database.outboxDao().updateState(item.id, OutboxState.QUEUED.name, item.retryCount, null)
+                database.outboxDao().updateState(item.id, OutboxState.UNKNOWN.name, item.retryCount, "发送过程中任务被取消，状态未知，请确认已发送后再决定是否重发")
                 throw e
             } catch (e: Exception) {
                 SendOutcome.Failed(e.message ?: "发送异常", retryable = false)
@@ -186,6 +221,8 @@ class OutboxCoordinator @Inject constructor(
                 is SendOutcome.Failed -> {
                     val nextRetry = item.retryCount + 1
                     val nextState = if (outcome.retryable && nextRetry < MAX_SEND_RETRIES) {
+                        val backoff = (15_000L shl item.retryCount).coerceAtMost(5 * 60 * 1000L)
+                        nextRetryDelayMs = minOf(nextRetryDelayMs ?: backoff, backoff)
                         OutboxState.QUEUED
                     } else {
                         OutboxState.FAILED
@@ -194,18 +231,25 @@ class OutboxCoordinator @Inject constructor(
                 }
             }
         }
+        acceptedCount to nextRetryDelayMs
+        }
+        retryDelayMs?.let { scheduleRetryDrain(it) }
         acceptedCount
     }
 
     suspend fun retryManually(outboxId: Long) = withContext(Dispatchers.IO) {
         database.outboxDao().updateState(outboxId, OutboxState.QUEUED.name, 0, null)
-        drainOutbox()
+        triggerDrainAsync()
     }
 
     suspend fun markResolvedOrRemove(outboxId: Long) = withContext(Dispatchers.IO) {
         val item = database.outboxDao().getById(outboxId)
         item?.let { blobStore.delete(it.mimeBlobKey) }
         database.outboxDao().deleteById(outboxId)
+    }
+
+    suspend fun clearAccepted(): Int = withContext(Dispatchers.IO) {
+        database.outboxDao().clearAccepted()
     }
 
     companion object {

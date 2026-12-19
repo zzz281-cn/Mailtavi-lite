@@ -9,6 +9,7 @@ import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.ConnectionTestResult
 import com.zmail.core.model.FetchedMessageBody
 import com.zmail.core.model.FolderSyncOutcome
+import com.zmail.core.model.SyncWindow
 import com.zmail.core.model.MailAccount
 import com.zmail.core.model.MailBackend
 import com.zmail.core.model.MailProtocol
@@ -18,6 +19,10 @@ import com.zmail.core.model.RemoteFolderInfo
 import com.zmail.core.model.SecretType
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -36,6 +41,13 @@ class HybridMailBackend @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository
 ) : MailBackend {
+    private val tokenLocks = ConcurrentHashMap<Long, Mutex>()
+
+    internal suspend fun <T> withAccountTokenLock(accountId: Long, block: suspend () -> T): T {
+        if (accountId <= 0L) return block()
+        val mutex = tokenLocks.computeIfAbsent(accountId) { Mutex() }
+        return mutex.withLock { block() }
+    }
 
     override suspend fun testConnection(
         account: MailAccount,
@@ -55,11 +67,15 @@ class HybridMailBackend @Inject constructor(
                 folderCount = folders.size,
                 latencyMs = System.currentTimeMillis() - start
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            runCatching {
+            try {
                 val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
                 imapBackend.testConnection(account, credentials.copy(accessToken = imapToken), effectiveProxy)
-            }.getOrElse {
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
                 ConnectionTestResult(
                     success = false,
                     message = e.message ?: "Outlook 连接失败",
@@ -78,22 +94,32 @@ class HybridMailBackend @Inject constructor(
             return imapBackend.listFolders(account, credentials, effectiveProxy)
         }
         val preferred = preferredChannelOf(account.id)
+        var graphAuthError: OAuthInvalidGrantException? = null
         if (preferred != PreferredChannel.IMAP) {
             try {
                 val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
                 val folders = graphClient.listFolders(token, effectiveProxy)
                 database.accountDao().updatePreferredChannel(account.id, PreferredChannel.GRAPH.name)
                 return folders
-            } catch (_: OAuthInvalidGrantException) {
-                throw OAuthInvalidGrantException("Outlook 授权已失效，请重新登录")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OAuthInvalidGrantException) {
+                if (preferred == PreferredChannel.GRAPH) throw e
+                graphAuthError = e
             } catch (_: Exception) {
                 // Fall through to IMAP XOAUTH2
             }
         }
-        val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
-        val folders = imapBackend.listFolders(account, credentials.copy(accessToken = imapToken), effectiveProxy)
-        database.accountDao().updatePreferredChannel(account.id, PreferredChannel.IMAP.name)
-        return folders
+        return try {
+            val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
+            val folders = imapBackend.listFolders(account, credentials.copy(accessToken = imapToken), effectiveProxy)
+            database.accountDao().updatePreferredChannel(account.id, PreferredChannel.IMAP.name)
+            folders
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw graphAuthError ?: e
+        }
     }
 
     override suspend fun syncFolderHeaders(
@@ -117,34 +143,46 @@ class HybridMailBackend @Inject constructor(
         }
 
         val preferred = preferredChannelOf(account.id)
+        var graphAuthError: OAuthInvalidGrantException? = null
         if (preferred != PreferredChannel.IMAP) {
             try {
                 val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
                 val (headers, unread) = graphClient.syncFolderHeaders(token, effectiveProxy, folderRemoteName, maxMessages)
                 database.accountDao().updatePreferredChannel(account.id, PreferredChannel.GRAPH.name)
                 return FolderSyncOutcome(
+                    window = SyncWindow.GRAPH_PAGE,
                     folderRemoteName = folderRemoteName,
                     uidValidity = 1L,
-                    uidNext = cachedUidNext,
+                    uidNext = 0L,
                     totalCount = headers.size,
                     unreadCount = unread,
                     headers = headers
                 )
-            } catch (e: OAuthInvalidGrantException) {
+            } catch (e: CancellationException) {
                 throw e
+            } catch (e: OAuthInvalidGrantException) {
+                if (preferred == PreferredChannel.GRAPH) throw e
+                graphAuthError = e
             } catch (_: Exception) {
                 // Fall back to IMAP XOAUTH2
             }
         }
 
-        val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
-        val outcome = imapBackend.syncFolderHeaders(
-            account, credentials.copy(accessToken = imapToken), effectiveProxy, folderRemoteName,
-            cachedUidValidity, cachedUidNext, cachedTotalCount, cachedUnreadCount,
-            lastFullSyncAt, maxMessages
-        )
-        database.accountDao().updatePreferredChannel(account.id, PreferredChannel.IMAP.name)
-        return outcome
+        return try {
+            val imapFolderName = mapGraphFolderToImap(folderRemoteName)
+            val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
+            val outcome = imapBackend.syncFolderHeaders(
+                account, credentials.copy(accessToken = imapToken), effectiveProxy, imapFolderName,
+                cachedUidValidity, cachedUidNext, cachedTotalCount, cachedUnreadCount,
+                lastFullSyncAt, maxMessages
+            )
+            database.accountDao().updatePreferredChannel(account.id, PreferredChannel.IMAP.name)
+            outcome
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw graphAuthError ?: e
+        }
     }
 
     override suspend fun fetchPreviews(
@@ -168,8 +206,9 @@ class HybridMailBackend @Inject constructor(
         if (account.protocol != MailProtocol.OUTLOOK_GRAPH) {
             return imapBackend.fetchMessageBody(account, credentials, effectiveProxy, folderRemoteName, uid)
         }
+        val imapFolderName = mapGraphFolderToImap(folderRemoteName)
         val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
-        return imapBackend.fetchMessageBody(account, credentials.copy(accessToken = imapToken), effectiveProxy, folderRemoteName, uid)
+        return imapBackend.fetchMessageBody(account, credentials.copy(accessToken = imapToken), effectiveProxy, imapFolderName, uid)
     }
 
     suspend fun fetchMessageBodyWithRemoteId(
@@ -213,7 +252,8 @@ class HybridMailBackend @Inject constructor(
         } else {
             credentials
         }
-        imapBackend.setMessageFlags(account, effectiveCreds, effectiveProxy, folderRemoteName, uid, uidValidity, seen, starred, remoteId)
+        val effectiveFolder = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) mapGraphFolderToImap(folderRemoteName) else folderRemoteName
+        imapBackend.setMessageFlags(account, effectiveCreds, effectiveProxy, effectiveFolder, uid, uidValidity, seen, starred, remoteId)
     }
 
     override suspend fun deleteMessage(
@@ -228,7 +268,7 @@ class HybridMailBackend @Inject constructor(
     ) {
         if (account.protocol == MailProtocol.OUTLOOK_GRAPH && !remoteId.isNullOrBlank()) {
             val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
-            graphClient.deleteMessage(token, effectiveProxy, remoteId)
+            graphClient.deleteMessage(token, effectiveProxy, remoteId, permanent = trashFolderRemoteName == null)
             return
         }
         val effectiveCreds = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) {
@@ -236,7 +276,9 @@ class HybridMailBackend @Inject constructor(
         } else {
             credentials
         }
-        imapBackend.deleteMessage(account, effectiveCreds, effectiveProxy, folderRemoteName, uid, uidValidity, trashFolderRemoteName, remoteId)
+        val effectiveFolder = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) mapGraphFolderToImap(folderRemoteName) else folderRemoteName
+        val effectiveTrash = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) trashFolderRemoteName?.let { mapGraphFolderToImap(it) } else trashFolderRemoteName
+        imapBackend.deleteMessage(account, effectiveCreds, effectiveProxy, effectiveFolder, uid, uidValidity, effectiveTrash, remoteId)
     }
 
     override suspend fun moveMessage(
@@ -259,7 +301,9 @@ class HybridMailBackend @Inject constructor(
         } else {
             credentials
         }
-        imapBackend.moveMessage(account, effectiveCreds, effectiveProxy, folderRemoteName, uid, uidValidity, targetFolderRemoteName, remoteId)
+        val effectiveFolder = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) mapGraphFolderToImap(folderRemoteName) else folderRemoteName
+        val effectiveTarget = if (account.protocol == MailProtocol.OUTLOOK_GRAPH) mapGraphFolderToImap(targetFolderRemoteName) else targetFolderRemoteName
+        imapBackend.moveMessage(account, effectiveCreds, effectiveProxy, effectiveFolder, uid, uidValidity, effectiveTarget, remoteId)
     }
 
     suspend fun ensureAccessToken(
@@ -267,55 +311,68 @@ class HybridMailBackend @Inject constructor(
         credentials: AccountCredentials,
         effectiveProxy: ProxyConfig,
         imapScopeMode: Boolean
-    ): String {
+    ): String = withAccountTokenLock(account.id) {
         val now = System.currentTimeMillis()
-        val existingEntity = database.accountDao().getById(account.id)
-        val cachedToken = credentials.accessToken?.takeIf { it.isNotBlank() }
+        val desiredScope = if (imapScopeMode) "IMAP" else "GRAPH"
+        val existingEntity = if (account.id > 0L) database.accountDao().getById(account.id) else null
+        val cachedToken = (if (account.id > 0L) secretRepository.getSecret(account.id, SecretType.ACCESS_TOKEN) else null)
+            ?.takeIf { it.isNotBlank() }
+            ?: credentials.accessToken?.takeIf { it.isNotBlank() }
         val cachedExpiresAt = existingEntity?.accessTokenExpiresAt ?: 0L
-        val matchesPreferredScope = if (imapScopeMode) {
-            existingEntity?.preferredChannel == PreferredChannel.IMAP.name
-        } else {
-            existingEntity?.preferredChannel != PreferredChannel.IMAP.name
-        }
-        if (cachedToken != null && matchesPreferredScope && cachedExpiresAt > now + TOKEN_EXPIRY_BUFFER_MS) {
-            return cachedToken
+        val matchesScope = existingEntity?.tokenScopePref == desiredScope
+        if (cachedToken != null && matchesScope && cachedExpiresAt > now + TOKEN_EXPIRY_BUFFER_MS) {
+            return@withAccountTokenLock cachedToken
         }
 
-        val refreshToken = credentials.refreshToken?.takeIf { it.isNotBlank() }
-            ?: return cachedToken
+        val refreshToken = (if (account.id > 0L) secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN) else null)
+            ?.takeIf { it.isNotBlank() }
+            ?: credentials.refreshToken?.takeIf { it.isNotBlank() }
+            ?: return@withAccountTokenLock cachedToken
                 ?: throw OAuthInvalidGrantException("缺少 Refresh Token")
 
         val outcome = oauthClient.refreshToken(
-            clientId = account.clientId ?: credentials.clientId,
+            clientId = existingEntity?.clientId ?: account.clientId ?: credentials.clientId,
             refreshToken = refreshToken,
             imapScopeMode = imapScopeMode,
             proxy = effectiveProxy
         )
         val refreshTime = System.currentTimeMillis()
-        secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
-        val expiresAt = refreshTime + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L
-        database.accountDao().updateAccessTokenCache(account.id, expiresAt, refreshTime)
-        if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
-            secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
-            database.accountDao().updateTokenRefreshResult(
-                accountId = account.id,
-                rtExpiresAt = refreshTime + DEFAULT_RT_LIFETIME_MS,
-                lastRefreshAt = refreshTime,
-                lastRotatedAt = refreshTime,
-                status = AccountStatus.ACTIVE.name,
-                error = null
-            )
-        } else {
-            database.accountDao().updateTokenRefreshResult(
-                accountId = account.id,
-                rtExpiresAt = account.rtExpiresAt,
-                lastRefreshAt = refreshTime,
-                lastRotatedAt = existingEntity?.lastRotatedAt,
-                status = AccountStatus.ACTIVE.name,
-                error = null
-            )
+        if (account.id > 0L) {
+            secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
+            val expiresAt = refreshTime + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L
+            database.accountDao().updateAccessTokenCache(account.id, expiresAt, desiredScope, refreshTime)
+            if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
+                secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
+                database.accountDao().updateTokenRefreshResult(
+                    accountId = account.id,
+                    rtExpiresAt = refreshTime + DEFAULT_RT_LIFETIME_MS,
+                    lastRefreshAt = refreshTime,
+                    lastRotatedAt = refreshTime,
+                    status = AccountStatus.ACTIVE.name,
+                    error = null
+                )
+            } else {
+                database.accountDao().updateTokenRefreshResult(
+                    accountId = account.id,
+                    rtExpiresAt = existingEntity?.rtExpiresAt ?: account.rtExpiresAt,
+                    lastRefreshAt = refreshTime,
+                    lastRotatedAt = existingEntity?.lastRotatedAt,
+                    status = AccountStatus.ACTIVE.name,
+                    error = null
+                )
+            }
         }
-        return outcome.accessToken
+        outcome.accessToken
+    }
+
+    private fun mapGraphFolderToImap(folderRemoteName: String): String = when (folderRemoteName.lowercase()) {
+        "inbox" -> "INBOX"
+        "sentitems" -> "Sent"
+        "deleteditems" -> "Deleted"
+        "junkemail" -> "Junk"
+        "drafts" -> "Drafts"
+        "archive" -> "Archive"
+        else -> folderRemoteName
     }
 
     private suspend fun preferredChannelOf(accountId: Long): PreferredChannel {

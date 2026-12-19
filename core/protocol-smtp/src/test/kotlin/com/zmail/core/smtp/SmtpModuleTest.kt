@@ -190,6 +190,24 @@ class SmtpModuleTest {
         assertEquals(SendOutcome.Unknown::class, outcome::class)
     }
 
+    @Test
+    fun `mime builder strips crlf and escapes quotes in attachment filename`() {
+        val msg = OutgoingMessage(
+            from = MailAddress("Alice", "alice@example.com\r\nBcc: evil@example.com"),
+            to = listOf(MailAddress("", "bob@example.com")),
+            subject = "Line1\r\nLine2",
+            plainBody = "body",
+            inReplyTo = "id-1@example.com\r\nX-Injected: 1",
+            attachments = listOf(
+                OutgoingAttachment("a\"b\\c.txt", "text/plain", "hi".toByteArray())
+            )
+        )
+        val mime = String(MimeBuilder.build(msg))
+        assertFalse(mime.contains("\r\nBcc:"))
+        assertFalse(mime.contains("\r\nX-Injected:"))
+        assertTrue(mime.contains("filename=\"a\\\"b\\\\c.txt\""))
+    }
+
     private fun fakeAccount(port: Int) = MailAccount(
         id = 1L,
         groupId = 1L,

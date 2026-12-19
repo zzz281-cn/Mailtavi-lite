@@ -132,4 +132,9 @@ class NetworkModuleTest {
 
         assertEquals("* OK IMAP ready", greeting)
     }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `rejects out of range explicit proxy port`() {
+        ProxyConfig.parse("socks5h://127.0.0.1:99999")
+    }
 }

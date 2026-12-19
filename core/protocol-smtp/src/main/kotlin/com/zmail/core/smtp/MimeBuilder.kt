@@ -27,7 +27,7 @@ object MimeBuilder {
             "至少需要一个收件人"
         }
 
-        val domain = message.from.address.substringAfter('@', "zmail.local").ifBlank { "zmail.local" }
+        val domain = stripCrlf(message.from.address).substringAfter('@', "zmail.local").trim().ifBlank { "zmail.local" }
         val messageId = "<${UUID.randomUUID()}@$domain>"
         val dateStr = formatRfc2822Date(Date())
 
@@ -43,11 +43,12 @@ object MimeBuilder {
         sb.append("Date: ").append(dateStr).append("\r\n")
         sb.append("Message-ID: ").append(messageId).append("\r\n")
         if (!message.inReplyTo.isNullOrBlank()) {
-            val normalized = if (message.inReplyTo!!.startsWith("<")) message.inReplyTo else "<${message.inReplyTo}>"
+            val cleanReply = stripCrlf(message.inReplyTo!!.trim())
+            val normalized = if (cleanReply.startsWith("<")) cleanReply else "<$cleanReply>"
             sb.append("In-Reply-To: ").append(normalized).append("\r\n")
         }
         if (!message.references.isNullOrBlank()) {
-            sb.append("References: ").append(message.references).append("\r\n")
+            sb.append("References: ").append(stripCrlf(message.references!!.trim())).append("\r\n")
         }
         sb.append("MIME-Version: 1.0\r\n")
 
@@ -85,8 +86,8 @@ object MimeBuilder {
                 }
 
                 for (att in message.attachments) {
-                    val safeMime = att.mimeType.ifBlank { "application/octet-stream" }
-                    val encodedFilename = encodeHeaderValue(att.filename)
+                    val safeMime = stripCrlf(att.mimeType.ifBlank { "application/octet-stream" })
+                    val encodedFilename = encodeParamValue(att.filename)
                     sb.append("--").append(mixedBoundary).append("\r\n")
                     sb.append("Content-Type: ").append(safeMime).append("; name=\"").append(encodedFilename).append("\"\r\n")
                     sb.append("Content-Disposition: attachment; filename=\"").append(encodedFilename).append("\"\r\n")
@@ -108,18 +109,25 @@ object MimeBuilder {
     }
 
     private fun formatAddress(addr: MailAddress): String {
+        val cleanAddr = stripCrlf(addr.address.trim())
         return if (addr.name.isBlank()) {
-            addr.address
+            cleanAddr
         } else {
-            "${encodeHeaderValue(addr.name)} <${addr.address}>"
+            "${encodeHeaderValue(addr.name)} <$cleanAddr>"
         }
     }
 
+    private fun stripCrlf(value: String): String = value.replace("\r", "").replace("\n", "")
+
+    private fun encodeParamValue(raw: String): String =
+        encodeHeaderValue(stripCrlf(raw)).replace("\\", "\\\\").replace("\"", "\\\"")
+
     internal fun encodeHeaderValue(raw: String): String {
-        if (raw.all { it.code in 32..126 && it != '\r' && it != '\n' }) {
-            return raw
+        val clean = stripCrlf(raw)
+        if (clean.all { it.code in 32..126 }) {
+            return clean
         }
-        val b64 = Base64.getEncoder().encodeToString(raw.toByteArray(StandardCharsets.UTF_8))
+        val b64 = Base64.getEncoder().encodeToString(clean.toByteArray(StandardCharsets.UTF_8))
         return "=?UTF-8?B?$b64?="
     }
 

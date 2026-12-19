@@ -10,6 +10,24 @@ import androidx.room.Update
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+object DraftAttachmentRefs {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun extractBlobKeys(rawJson: String): List<String> {
+        if (rawJson.isBlank() || rawJson == "[]") return emptyList()
+        return runCatching {
+            json.parseToJsonElement(rawJson).jsonArray.mapNotNull { el ->
+                el.jsonObject["blobKey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            }
+        }.getOrDefault(emptyList())
+    }
+}
 
 @Dao
 interface GroupDao {
@@ -39,6 +57,9 @@ interface GroupDao {
 
     @Query("DELETE FROM groups WHERE id = :id AND id != 1")
     suspend fun deleteNonDefault(id: Long)
+
+    @Query("UPDATE groups SET parent_id = NULL WHERE parent_id = :deletedParentId")
+    suspend fun detachChildren(deletedParentId: Long)
 }
 
 @Dao
@@ -50,21 +71,81 @@ interface AccountDao {
                a.last_sync_at, a.last_sync_error, a.rt_expires_at
         FROM accounts a
         INNER JOIN groups g ON g.id = a.group_id
-        WHERE (:groupId IS NULL OR a.group_id = :groupId)
+        WHERE (:hasGroupFilter = 0 OR a.group_id IN (:groupIds))
           AND (:syncTier IS NULL OR a.sync_tier = :syncTier)
-          AND (:status IS NULL OR a.status = :status)
+          AND (
+              :statusMode IS NULL
+              OR (:statusMode = 'ISSUES' AND a.status IN ('AUTH_EXPIRED', 'ERROR'))
+              OR (:statusMode = 'EXPIRING' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND a.rt_expires_at IS NOT NULL AND a.rt_expires_at <= :expiringBeforeUtc)
+              OR a.status = :statusMode
+          )
+          AND (:providerPreset IS NULL OR a.provider_preset = :providerPreset)
+          AND (
+              :proxyFilter IS NULL
+              OR (:proxyFilter = 'CUSTOM' AND a.proxy_url_override IS NOT NULL AND TRIM(a.proxy_url_override) != '')
+              OR (:proxyFilter = 'DEFAULT' AND (a.proxy_url_override IS NULL OR TRIM(a.proxy_url_override) = ''))
+          )
           AND (:tagId IS NULL OR EXISTS (SELECT 1 FROM account_tags at WHERE at.account_id = a.id AND at.tag_id = :tagId))
           AND (:search = '' OR a.email LIKE '%' || :search || '%' OR a.display_name LIKE '%' || :search || '%' OR a.remarks LIKE '%' || :search || '%' OR EXISTS (SELECT 1 FROM account_aliases al WHERE al.account_id = a.id AND al.alias_email LIKE '%' || :search || '%'))
-        ORDER BY CASE a.sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END, a.email ASC
+        ORDER BY
+          CASE WHEN :sortMode = 'TIER' THEN CASE a.sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END ELSE 0 END ASC,
+          CASE WHEN :sortMode = 'UNREAD' THEN a.unread_count ELSE 0 END DESC,
+          CASE WHEN :sortMode = 'LAST_SYNC' THEN COALESCE(a.last_sync_at, 0) ELSE 0 END DESC,
+          CASE WHEN :sortMode = 'EXPIRING' THEN CASE WHEN a.protocol = 'OUTLOOK_GRAPH' AND a.rt_expires_at IS NOT NULL THEN 0 ELSE 1 END ELSE 0 END ASC,
+          CASE WHEN :sortMode = 'EXPIRING' THEN COALESCE(a.rt_expires_at, 9223372036854775807) ELSE 0 END ASC,
+          a.email ASC
         """
     )
     fun pagingAccounts(
-        groupId: Long?,
+        hasGroupFilter: Boolean,
+        groupIds: List<Long>,
         syncTier: String?,
-        status: String?,
+        statusMode: String?,
+        expiringBeforeUtc: Long = 0L,
+        providerPreset: String? = null,
+        proxyFilter: String? = null,
         tagId: Long? = null,
-        search: String
+        search: String,
+        sortMode: String = "TIER"
     ): PagingSource<Int, AccountListItem>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN sync_tier = 'P0_PINNED' THEN 1 ELSE 0 END), 0) AS p0Count,
+            COALESCE(SUM(CASE WHEN sync_tier = 'P1_ACTIVE' THEN 1 ELSE 0 END), 0) AS p1Count,
+            COALESCE(SUM(CASE WHEN sync_tier = 'P2_DORMANT' THEN 1 ELSE 0 END), 0) AS p2Count,
+            COALESCE(SUM(CASE WHEN status = 'ACTIVE' THEN 1 ELSE 0 END), 0) AS activeCount,
+            COALESCE(SUM(CASE WHEN status = 'AUTH_EXPIRED' THEN 1 ELSE 0 END), 0) AS authExpiredCount,
+            COALESCE(SUM(CASE WHEN status = 'ERROR' THEN 1 ELSE 0 END), 0) AS errorCount,
+            COALESCE(SUM(CASE WHEN status = 'DISABLED' THEN 1 ELSE 0 END), 0) AS disabledCount,
+            COALESCE(SUM(CASE WHEN proxy_url_override IS NOT NULL AND TRIM(proxy_url_override) != '' THEN 1 ELSE 0 END), 0) AS customProxyCount
+        FROM accounts
+        """
+    )
+    fun observeCategoryCounts(): Flow<AccountCategoryCounts>
+
+    @Query(
+        """
+        SELECT provider_preset, COUNT(*) AS count
+        FROM accounts
+        GROUP BY provider_preset
+        ORDER BY count DESC, provider_preset ASC
+        """
+    )
+    fun observeProviderCounts(): Flow<List<ProviderCountItem>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM accounts
+        WHERE protocol = 'OUTLOOK_GRAPH'
+          AND status != 'DISABLED'
+          AND rt_expires_at IS NOT NULL
+          AND rt_expires_at <= :beforeUtc
+        """
+    )
+    fun observeExpiringOutlookCount(beforeUtc: Long): Flow<Int>
 
     @Query("SELECT * FROM accounts ORDER BY id ASC")
     suspend fun getAll(): List<AccountEntity>
@@ -105,8 +186,14 @@ interface AccountDao {
     @Query("UPDATE accounts SET preferred_channel = :channel, updated_at = :now WHERE id = :accountId")
     suspend fun updatePreferredChannel(accountId: Long, channel: String, now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE accounts SET access_token_expires_at = :expiresAt, updated_at = :now WHERE id = :accountId")
-    suspend fun updateAccessTokenCache(accountId: Long, expiresAt: Long, now: Long = System.currentTimeMillis())
+    @Query("UPDATE accounts SET access_token_expires_at = :expiresAt, token_scope_pref = :tokenScope, updated_at = :now WHERE id = :accountId")
+    suspend fun updateAccessTokenCache(accountId: Long, expiresAt: Long, tokenScope: String, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE accounts SET unread_count = :unread, updated_at = :now WHERE id = :accountId")
+    suspend fun updateUnreadCount(accountId: Long, unread: Int, now: Long = System.currentTimeMillis())
+
+    @Query("UPDATE accounts SET last_sync_at = :syncAt, last_sync_error = :error, status = :status, updated_at = :syncAt WHERE id = :accountId")
+    suspend fun updateSyncStatusOnly(accountId: Long, syncAt: Long, error: String?, status: String)
 
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): AccountEntity?
@@ -147,6 +234,9 @@ interface AccountDao {
 
 @Dao
 interface AccountSecretDao {
+    @Query("SELECT * FROM account_secrets")
+    suspend fun getAll(): List<AccountSecretEntity>
+
     @Query("SELECT * FROM account_secrets WHERE account_id = :accountId AND secret_type = :secretType LIMIT 1")
     suspend fun get(accountId: Long, secretType: String): AccountSecretEntity?
 
@@ -176,6 +266,9 @@ interface FolderDao {
 
     @Query("SELECT * FROM folders WHERE account_id = :accountId AND remote_name = :remoteName LIMIT 1")
     suspend fun getByRemoteName(accountId: Long, remoteName: String): FolderEntity?
+
+    @Query("SELECT COUNT(*) FROM folders WHERE account_id = :accountId")
+    suspend fun countForAccount(accountId: Long): Int
 
     @Update
     suspend fun update(folder: FolderEntity)
@@ -257,11 +350,11 @@ interface MessageDao {
         INNER JOIN folders f ON f.id = m.folder_id
         WHERE m.is_local_deleted = 0
           AND f.role = 'INBOX'
-          AND a.group_id = :groupId
+          AND a.group_id IN (:groupIds)
         ORDER BY m.date_utc DESC
         """
     )
-    fun pagingGroupInbox(groupId: Long): PagingSource<Int, MessageListItem>
+    fun pagingGroupInbox(groupIds: List<Long>): PagingSource<Int, MessageListItem>
 
     @Query(
         """
@@ -351,6 +444,30 @@ interface MessageDao {
 
     @Query("UPDATE messages SET body_state = 'NONE', body_html_blob = NULL, body_plain_blob = NULL WHERE body_html_blob IN (:keys) OR body_plain_blob IN (:keys)")
     suspend fun clearBodyReferencesForKeys(keys: List<String>)
+
+    @Query("DELETE FROM messages WHERE account_id = :accountId AND folder_id = :folderId")
+    suspend fun deleteForFolder(accountId: Long, folderId: Long)
+
+    @Query("DELETE FROM messages WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM messages WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND is_local_deleted = 0")
+    suspend fun getSyncRefsForFolder(accountId: Long, folderId: Long): List<MessageSyncRef>
+
+    @Query("SELECT body_html_blob FROM messages WHERE body_html_blob IS NOT NULL AND account_id IN (:accountIds)")
+    suspend fun getHtmlBlobKeysForAccounts(accountIds: List<Long>): List<String>
+
+    @Query("SELECT body_plain_blob FROM messages WHERE body_plain_blob IS NOT NULL AND account_id IN (:accountIds)")
+    suspend fun getPlainBlobKeysForAccounts(accountIds: List<Long>): List<String>
+
+    @Query("SELECT COUNT(*) FROM messages m INNER JOIN folders f ON f.id = m.folder_id WHERE m.account_id = :accountId AND f.role = 'INBOX' AND m.is_local_deleted = 0 AND m.is_local_archived = 0 AND m.is_seen = 0")
+    suspend fun countLocalInboxUnread(accountId: Long): Int
+
+    @Query("UPDATE messages SET body_state = 'NONE' WHERE id IN (:messageIds)")
+    suspend fun resetBodyStateForIds(messageIds: List<Long>)
 }
 
 @Dao
@@ -366,6 +483,15 @@ interface AttachmentDao {
 
     @Query("SELECT blob_key FROM attachments WHERE blob_key IS NOT NULL AND message_id IN (SELECT m.id FROM messages m INNER JOIN accounts a ON a.id = m.account_id WHERE a.sync_tier = 'P0_PINNED')")
     suspend fun getP0AttachmentBlobKeys(): List<String>
+
+    @Query("SELECT message_id FROM attachments WHERE blob_key IN (:keys)")
+    suspend fun getMessageIdsForBlobKeys(keys: List<String>): List<Long>
+
+    @Query("UPDATE attachments SET blob_key = NULL WHERE blob_key IN (:keys)")
+    suspend fun clearBlobKeys(keys: List<String>)
+
+    @Query("SELECT blob_key FROM attachments WHERE blob_key IS NOT NULL AND message_id IN (SELECT id FROM messages WHERE account_id IN (:accountIds))")
+    suspend fun getAttachmentBlobKeysForAccounts(accountIds: List<Long>): List<String>
 }
 
 @Dao
@@ -381,6 +507,15 @@ interface DraftDao {
 
     @Query("DELETE FROM drafts WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM drafts WHERE account_id IN (:accountIds)")
+    suspend fun deleteForAccounts(accountIds: List<Long>)
+
+    @Query("SELECT attachments_json FROM drafts")
+    suspend fun getAllAttachmentJsons(): List<String>
+
+    @Query("SELECT attachments_json FROM drafts WHERE account_id IN (:accountIds)")
+    suspend fun getAttachmentJsonsForAccounts(accountIds: List<Long>): List<String>
 }
 
 @Dao
@@ -419,6 +554,15 @@ interface OutboxDao {
 
     @Query("DELETE FROM outbox_queue WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("SELECT mime_blob_key FROM outbox_queue WHERE account_id IN (:accountIds)")
+    suspend fun getBlobKeysForAccounts(accountIds: List<Long>): List<String>
+
+    @Query("DELETE FROM outbox_queue WHERE account_id IN (:accountIds)")
+    suspend fun deleteForAccounts(accountIds: List<Long>)
+
+    @Query("DELETE FROM outbox_queue WHERE state = 'ACCEPTED'")
+    suspend fun clearAccepted(): Int
 }
 
 @Dao
@@ -443,6 +587,9 @@ interface WritebackDao {
 
     @Query("UPDATE writeback_queue SET retry_count = retry_count + 1, execute_after_utc = :nextRunUtc WHERE id = :id")
     suspend fun incrementRetry(id: Long, nextRunUtc: Long)
+
+    @Query("DELETE FROM writeback_queue WHERE account_id IN (:accountIds)")
+    suspend fun deleteForAccounts(accountIds: List<Long>)
 }
 
 @Dao
@@ -470,6 +617,17 @@ interface AliasDao {
 interface TagDao {
     @Query("SELECT * FROM tags ORDER BY name ASC")
     fun observeAll(): Flow<List<TagEntity>>
+
+    @Query(
+        """
+        SELECT t.id, t.name, t.color_hex, COUNT(at.account_id) AS account_count
+        FROM tags t
+        LEFT JOIN account_tags at ON at.tag_id = t.id
+        GROUP BY t.id
+        ORDER BY account_count DESC, t.name ASC
+        """
+    )
+    fun observeAllWithCounts(): Flow<List<TagWithCount>>
 
     @Query("SELECT * FROM tags ORDER BY name ASC")
     suspend fun getAll(): List<TagEntity>

@@ -102,7 +102,7 @@ object MimeParser {
         )
 
         val plain = plainParts.joinToString("\n\n").trim()
-        val html = htmlParts.firstOrNull()?.takeIf { it.isNotBlank() }
+        val html = htmlParts.filter { it.isNotBlank() }.joinToString("\n").ifBlank { null }
 
         return FetchedMessageBody(
             plainText = plain,
@@ -147,7 +147,7 @@ object MimeParser {
 
         val isAttachment = disposition == "attachment" ||
             (filename != null && mimeType != "text/plain" && mimeType != "text/html")
-        val isInlineImage = (disposition == "inline" || cid != null) && mimeType.startsWith("image/")
+        val isInlineImage = disposition != "attachment" && (disposition == "inline" || cid != null) && mimeType.startsWith("image/")
 
         if (isAttachment || isInlineImage) {
             val bytes = readEntityBytes(body)

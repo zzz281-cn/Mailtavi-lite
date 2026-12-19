@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
+import androidx.compose.material.icons.filled.MarkEmailRead
+import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -71,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.zmail.core.designsystem.SenderAvatar
@@ -93,10 +97,12 @@ import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.designsystem.avatarAccentColor
+import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.MessageListItem
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -105,6 +111,8 @@ fun InboxScreen(
     onOpenMessage: (Long) -> Unit,
     onNavigateToAccounts: () -> Unit,
     onCompose: () -> Unit = {},
+    pendingOpenAccount: Pair<Long, String>? = null,
+    onConsumeOpenAccount: () -> Unit = {},
     viewModel: InboxViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
@@ -124,6 +132,12 @@ fun InboxScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     var searchExpanded by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingOpenAccount) {
+        val target = pendingOpenAccount ?: return@LaunchedEffect
+        viewModel.selectAccount(target.first, target.second)
+        onConsumeOpenAccount()
+    }
 
     LaunchedEffect(syncMessage) {
         val msg = syncMessage ?: return@LaunchedEffect
@@ -212,9 +226,24 @@ fun InboxScreen(
                     color = colors.inkMuted,
                     modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
                 )
-                groups.forEach { g ->
+                val orderedGroupsWithDepth = remember(groups) {
+                    val childrenByParent = groups.groupBy { it.parentId }
+                    val byId = groups.associateBy { it.id }
+                    val result = mutableListOf<Pair<GroupWithCount, Int>>()
+                    val visited = mutableSetOf<Long>()
+                    fun visit(g: GroupWithCount, depth: Int) {
+                        if (!visited.add(g.id)) return
+                        result += g to depth
+                        childrenByParent[g.id].orEmpty().forEach { child -> visit(child, depth + 1) }
+                    }
+                    groups.filter { it.parentId == null || it.parentId !in byId }.forEach { visit(it, 0) }
+                    groups.forEach { visit(it, 0) }
+                    result
+                }
+                orderedGroupsWithDepth.forEach { (g, depth) ->
+                    val prefix = "  ".repeat(depth) + if (g.parentId != null) "└ " else ""
                     NavigationDrawerItem(
-                        label = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = { Text("$prefix${g.name}", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         badge = {
                             Text(
                                 "${g.accountCount}",
@@ -296,7 +325,7 @@ fun InboxScreen(
                             text = when (val s = scope) {
                                 InboxScope.UnifiedP0 -> "仅聚合置顶主力账号"
                                 is InboxScope.Group -> "分组收件箱视图"
-                                is InboxScope.Account -> s.email
+                                is InboxScope.Account -> "${s.email} · ${s.folderName}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.inkSecondary,
@@ -388,7 +417,21 @@ fun InboxScreen(
                     onRefresh = { viewModel.refresh() },
                     modifier = Modifier.fillMaxSize()
                 ) {
-                if (pagingItems.itemCount == 0 && !isSyncing) {
+                val refreshState = pagingItems.loadState.refresh
+                if (refreshState is LoadState.Error && pagingItems.itemCount == 0) {
+                    ZmailEmptyState(
+                        icon = Icons.Default.Inbox,
+                        title = "加载邮件列表失败",
+                        subtitle = refreshState.error.message ?: "请检查搜索关键词或重试",
+                        actions = {
+                            Button(
+                                onClick = { pagingItems.retry() },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                            ) { Text("重试") }
+                        }
+                    )
+                } else if (pagingItems.itemCount == 0 && !isSyncing && refreshState !is LoadState.Loading) {
                     ZmailEmptyState(
                         icon = Icons.Default.Inbox,
                         title = if (searchQuery.isNotBlank()) "未找到匹配邮件" else "收件箱干干净净",
@@ -421,48 +464,72 @@ fun InboxScreen(
                             key = pagingItems.itemKey { it.id }
                         ) { idx ->
                             val item = pagingItems[idx] ?: return@items
+                            val currentItem by rememberUpdatedState(item)
                             val dismissState = rememberSwipeToDismissBoxState(
                                 confirmValueChange = { value ->
-                                    if (value == SwipeToDismissBoxValue.EndToStart) {
-                                        val delAccountId = item.accountId
-                                        val delMsgId = item.id
-                                        viewModel.deleteMessage(delAccountId, delMsgId)
-                                        // Launch snackbar in parent coroutineScope so removing the item never cancels Undo
-                                        coroutineScope.launch {
-                                            snackbarHostState.currentSnackbarData?.dismiss()
-                                            val result = snackbarHostState.showSnackbar(
-                                                message = "已移出收件箱",
-                                                actionLabel = "撤销",
-                                                duration = SnackbarDuration.Short
-                                            )
-                                            if (result == SnackbarResult.ActionPerformed) {
-                                                viewModel.undoDelete(delMsgId)
+                                    when (value) {
+                                        SwipeToDismissBoxValue.StartToEnd -> {
+                                            val target = currentItem
+                                            viewModel.toggleSeen(target.accountId, target.id, target.isSeen)
+                                            coroutineScope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar(
+                                                    message = if (target.isSeen) "已标为未读" else "已标为已读",
+                                                    duration = SnackbarDuration.Short
+                                                )
                                             }
+                                            false
                                         }
-                                        true
-                                    } else {
-                                        false
+                                        SwipeToDismissBoxValue.EndToStart -> {
+                                            val target = currentItem
+                                            val delAccountId = target.accountId
+                                            val delMsgId = target.id
+                                            viewModel.deleteMessage(delAccountId, delMsgId)
+                                            // Launch snackbar in parent coroutineScope so removing the item never cancels Undo
+                                            coroutineScope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                val result = snackbarHostState.showSnackbar(
+                                                    message = "已移出收件箱",
+                                                    actionLabel = "撤销",
+                                                    duration = SnackbarDuration.Short
+                                                )
+                                                if (result == SnackbarResult.ActionPerformed) {
+                                                    viewModel.undoDelete(delMsgId)
+                                                }
+                                            }
+                                            true
+                                        }
+                                        else -> false
                                     }
                                 }
                             )
 
                             SwipeToDismissBox(
                                 state = dismissState,
-                                enableDismissFromStartToEnd = false,
+                                enableDismissFromStartToEnd = true,
                                 backgroundContent = {
+                                    val isStartToEnd = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .clip(RoundedCornerShape(18.dp))
-                                            .background(colors.roseSoft)
+                                            .background(if (isStartToEnd) colors.primarySoft else colors.roseSoft)
                                             .padding(horizontal = 22.dp),
-                                        contentAlignment = Alignment.CenterEnd
+                                        contentAlignment = if (isStartToEnd) Alignment.CenterStart else Alignment.CenterEnd
                                     ) {
-                                        Icon(
-                                            Icons.Default.DeleteOutline,
-                                            contentDescription = "删除",
-                                            tint = colors.rose
-                                        )
+                                        if (isStartToEnd) {
+                                            Icon(
+                                                imageVector = if (currentItem.isSeen) Icons.Default.MarkEmailUnread else Icons.Default.MarkEmailRead,
+                                                contentDescription = if (currentItem.isSeen) "标为未读" else "标为已读",
+                                                tint = colors.primary
+                                            )
+                                        } else {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = "删除",
+                                                tint = colors.rose
+                                            )
+                                        }
                                     }
                                 }
                             ) {
@@ -610,13 +677,12 @@ private fun MessageCard(
     }
 }
 
+private val SHORT_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
+private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("MM/dd", Locale.ROOT)
+
 private fun formatShortTime(epochMs: Long): String {
     val now = System.currentTimeMillis()
     val diff = now - epochMs
-    val format = if (diff in 0..(24 * 60 * 60 * 1000L)) {
-        SimpleDateFormat("HH:mm", Locale.getDefault())
-    } else {
-        SimpleDateFormat("MM/dd", Locale.getDefault())
-    }
-    return format.format(Date(epochMs))
+    val zdt = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault())
+    return (if (diff in 0..(24 * 60 * 60 * 1000L)) SHORT_TIME_FMT else SHORT_DATE_FMT).format(zdt)
 }

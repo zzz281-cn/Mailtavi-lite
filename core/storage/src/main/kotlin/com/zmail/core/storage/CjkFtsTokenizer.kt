@@ -1,7 +1,7 @@
 package com.zmail.core.storage
 
 /**
- * Mixed CJK/ASCII tokenizer for SQLite FTS5 (`unicode61`).
+ * Mixed CJK/ASCII tokenizer for SQLite FTS4 (`unicode61`).
  * Generates overlapping CJK bigrams alongside normalized ASCII tokens so both
  * Chinese phrases (`验证码`) and English identifiers (`GitHub`) match in milliseconds.
  */
@@ -42,7 +42,7 @@ object CjkFtsTokenizer {
     }
 
     /**
-     * Converts a user search string into an FTS5 MATCH expression, or returns null
+     * Converts a user search string into an FTS4 MATCH expression, or returns null
      * when the query contains a lone CJK character or punctuation where LIKE fallback is safer.
      */
     fun buildFtsQuery(query: String): String? {
@@ -51,7 +51,7 @@ object CjkFtsTokenizer {
         val terms = tokenizeForIndex(trimmed).split(' ').filter { it.isNotBlank() }
         if (terms.isEmpty()) return null
         if (terms.any { it.length == 1 && isCjk(it[0]) }) return null
-        return terms.joinToString(" AND ") { "\"${it.replace("\"", "")}\"*" }
+        return terms.joinToString(" ") { "\"${it.replace("\"", "")}*\"" }
     }
 
     private fun isCjk(ch: Char): Boolean {

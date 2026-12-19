@@ -128,15 +128,17 @@ data class RemoteFolderInfo(
     val selectable: Boolean
 )
 
+enum class SyncWindow { STATUS_ONLY, IMAP_INCREMENTAL, IMAP_FULL, GRAPH_PAGE }
+
 data class FolderSyncOutcome(
+    val window: SyncWindow,
     val folderRemoteName: String,
     val uidValidity: Long,
     val uidNext: Long,
     val totalCount: Int,
     val unreadCount: Int,
     val headers: List<MessageHeader>,
-    val vanishedUids: Set<Long> = emptySet(),
-    val skippedByStatus: Boolean = false
+    val vanishedUids: Set<Long> = emptySet()
 )
 
 data class OutgoingAttachment(

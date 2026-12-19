@@ -1,7 +1,11 @@
 package com.zmail.feature.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -45,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -84,6 +89,19 @@ fun SettingsScreen(
     var webDavUrl by remember(settings.webDavUrl) { mutableStateOf(settings.webDavUrl) }
     var webDavUser by remember(settings.webDavUsername) { mutableStateOf(settings.webDavUsername) }
     var webDavPass by remember { mutableStateOf("") }
+    var globalConcurrencyDraft by remember(settings.maxGlobalConcurrency) { mutableFloatStateOf(settings.maxGlobalConcurrency.toFloat()) }
+    var perBucketConcurrencyDraft by remember(settings.maxPerBucketConcurrency) { mutableFloatStateOf(settings.maxPerBucketConcurrency.toFloat()) }
+    var quotaMbDraft by remember(settings.blobCacheQuotaMb) { mutableFloatStateOf(settings.blobCacheQuotaMb.toFloat()) }
+    var pendingSyncInterval by remember { mutableStateOf<Int?>(null) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingSyncInterval?.let { interval ->
+            viewModel.updateBackgroundSync(context, true, interval)
+        }
+        pendingSyncInterval = null
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -198,14 +216,17 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         ZmailPillBadge(
-                            text = "${settings.maxGlobalConcurrency}",
+                            text = "${globalConcurrencyDraft.toInt()}",
                             containerColor = colors.primarySoft,
                             contentColor = colors.primary
                         )
                     }
                     Slider(
-                        value = settings.maxGlobalConcurrency.toFloat(),
-                        onValueChange = { viewModel.saveConcurrency(it.toInt(), settings.maxPerBucketConcurrency) },
+                        value = globalConcurrencyDraft,
+                        onValueChange = { globalConcurrencyDraft = it },
+                        onValueChangeFinished = {
+                            viewModel.saveConcurrency(globalConcurrencyDraft.toInt(), perBucketConcurrencyDraft.toInt())
+                        },
                         valueRange = 2f..24f,
                         colors = SliderDefaults.colors(
                             thumbColor = colors.primary,
@@ -229,14 +250,17 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         ZmailPillBadge(
-                            text = "${settings.maxPerBucketConcurrency}",
+                            text = "${perBucketConcurrencyDraft.toInt()}",
                             containerColor = colors.primarySoft,
                             contentColor = colors.primary
                         )
                     }
                     Slider(
-                        value = settings.maxPerBucketConcurrency.toFloat(),
-                        onValueChange = { viewModel.saveConcurrency(settings.maxGlobalConcurrency, it.toInt()) },
+                        value = perBucketConcurrencyDraft,
+                        onValueChange = { perBucketConcurrencyDraft = it },
+                        onValueChangeFinished = {
+                            viewModel.saveConcurrency(globalConcurrencyDraft.toInt(), perBucketConcurrencyDraft.toInt())
+                        },
                         valueRange = 1f..6f,
                         colors = SliderDefaults.colors(
                             thumbColor = colors.primary,
@@ -286,15 +310,18 @@ fun SettingsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "${settings.blobCacheQuotaMb} MB",
+                            text = "${((quotaMbDraft.toInt() / 50) * 50).coerceAtLeast(100)} MB",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = colors.inkPrimary,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Slider(
-                        value = settings.blobCacheQuotaMb.toFloat(),
-                        onValueChange = { viewModel.saveQuotaMb((it.toInt() / 50) * 50) },
+                        value = quotaMbDraft,
+                        onValueChange = { quotaMbDraft = it },
+                        onValueChangeFinished = {
+                            viewModel.saveQuotaMb(((quotaMbDraft.toInt() / 50) * 50).coerceAtLeast(100))
+                        },
                         valueRange = 100f..2000f,
                         colors = SliderDefaults.colors(
                             thumbColor = colors.primary,
@@ -370,7 +397,15 @@ fun SettingsScreen(
                     Switch(
                         checked = settings.backgroundSyncEnabled,
                         onCheckedChange = { enabled ->
-                            viewModel.updateBackgroundSync(context, enabled, settings.backgroundSyncIntervalMinutes)
+                            if (enabled &&
+                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                pendingSyncInterval = settings.backgroundSyncIntervalMinutes
+                                notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.updateBackgroundSync(context, enabled, settings.backgroundSyncIntervalMinutes)
+                            }
                         },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = colors.onPrimary,

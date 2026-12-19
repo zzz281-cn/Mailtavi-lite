@@ -120,7 +120,11 @@ data class AccountSecretEntity(
             onDelete = ForeignKey.CASCADE
         )
     ],
-    indices = [Index("account_id"), Index("alias_email")]
+    indices = [
+        Index("account_id"),
+        Index("alias_email"),
+        Index(value = ["account_id", "alias_email"], unique = true)
+    ]
 )
 data class AccountAliasEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -179,6 +183,7 @@ data class FolderEntity(
     @ColumnInfo(name = "total_count") val totalCount: Int = 0,
     @ColumnInfo(name = "unread_count") val unreadCount: Int = 0,
     @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long = 0L,
+    @ColumnInfo(name = "last_full_sync_at", defaultValue = "0") val lastFullSyncAt: Long = 0L,
     @ColumnInfo(name = "delta_link") val deltaLink: String? = null
 )
 
@@ -356,5 +361,37 @@ data class GroupWithCount(
     @ColumnInfo(name = "sort_order") val sortOrder: Int,
     @ColumnInfo(name = "proxy_url") val proxyUrl: String?,
     @ColumnInfo(name = "default_sync_tier") val defaultSyncTier: String,
+    @ColumnInfo(name = "account_count") val accountCount: Int
+)
+
+data class MessageSyncRef(
+    val id: Long,
+    val uid: Long,
+    @ColumnInfo(name = "date_utc") val dateUtc: Long
+)
+
+data class AccountCategoryCounts(
+    val total: Int = 0,
+    val p0Count: Int = 0,
+    val p1Count: Int = 0,
+    val p2Count: Int = 0,
+    val activeCount: Int = 0,
+    val authExpiredCount: Int = 0,
+    val errorCount: Int = 0,
+    val disabledCount: Int = 0,
+    val customProxyCount: Int = 0
+) {
+    val issueCount: Int get() = authExpiredCount + errorCount
+}
+
+data class ProviderCountItem(
+    @ColumnInfo(name = "provider_preset") val providerPreset: String,
+    val count: Int
+)
+
+data class TagWithCount(
+    val id: Long,
+    val name: String,
+    @ColumnInfo(name = "color_hex") val colorHex: String,
     @ColumnInfo(name = "account_count") val accountCount: Int
 )

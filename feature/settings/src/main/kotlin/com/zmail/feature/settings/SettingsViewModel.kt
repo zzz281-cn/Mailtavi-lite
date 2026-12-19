@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
 import com.zmail.core.storage.AppPreferences
@@ -13,6 +14,7 @@ import com.zmail.core.sync.BackgroundScheduler
 import com.zmail.core.sync.BackupCoordinator
 import com.zmail.core.sync.TieredSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,7 +54,17 @@ class SettingsViewModel @Inject constructor(
 
     fun saveGlobalProxy(url: String) {
         viewModelScope.launch {
-            preferences.setGlobalProxyUrl(url)
+            val trimmed = url.trim()
+            if (trimmed.isNotEmpty()) {
+                val err = runCatching {
+                    ProxyConfig.parse(trimmed.replace("{mail}", "test"))
+                }.exceptionOrNull()
+                if (err != null) {
+                    _message.value = "全局代理格式无效：${err.message}"
+                    return@launch
+                }
+            }
+            preferences.setGlobalProxyUrl(trimmed)
             _message.value = "全局代理已保存"
         }
     }
@@ -143,8 +155,14 @@ class SettingsViewModel @Inject constructor(
 
     fun testWebDav(url: String, username: String, password: String) {
         viewModelScope.launch {
-            val res = backupCoordinator.testWebDav(url, username, password.ifEmpty { null })
-            _message.value = (if (res.success) "✅ " else "❌ ") + res.message
+            try {
+                val res = backupCoordinator.testWebDav(url, username, password.ifEmpty { null })
+                _message.value = (if (res.success) "✅ " else "❌ ") + res.message
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _message.value = "❌ 测试失败：${e.message ?: "请检查 WebDAV 地址或代理配置"}"
+            }
         }
     }
 

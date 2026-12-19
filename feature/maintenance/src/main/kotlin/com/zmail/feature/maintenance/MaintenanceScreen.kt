@@ -1,7 +1,13 @@
 package com.zmail.feature.maintenance
 
-import android.net.Uri
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +56,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,8 +81,10 @@ import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.model.OutboxState
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.OutboxItemView
-import java.text.SimpleDateFormat
-import java.util.Date
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @Composable
@@ -91,9 +100,16 @@ fun MaintenanceScreen(
     val message by viewModel.message.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showOAuthDialog by remember { mutableStateOf(false) }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.startExpiringRefreshService(context)
+    }
 
     LaunchedEffect(pendingOAuthCallbackUrl) {
         if (!pendingOAuthCallbackUrl.isNullOrBlank()) {
@@ -162,7 +178,15 @@ fun MaintenanceScreen(
             if (selectedTab == 0) {
                 TokenHealthTab(
                     accounts = outlookAccounts,
-                    onStartBatchRefresh = { viewModel.startExpiringRefreshService(context) },
+                    onStartBatchRefresh = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.startExpiringRefreshService(context)
+                        }
+                    },
                     onStartOAuth = { showOAuthDialog = true },
                     onRefreshSingle = { viewModel.refreshSingleToken(it) }
                 )
@@ -171,6 +195,7 @@ fun MaintenanceScreen(
                     outboxItems = outboxItems,
                     pendingWritebacks = pendingWritebacks,
                     onDrainOutbox = { viewModel.drainOutboxNow() },
+                    onClearAccepted = { viewModel.clearAcceptedOutbox() },
                     onDrainWritebacks = { viewModel.drainWritebacksNow() },
                     onRetry = { viewModel.retryOutboxItem(it) },
                     onResolve = { viewModel.resolveOutboxItem(it) }
@@ -248,7 +273,11 @@ fun MaintenanceScreen(
                         onClick = {
                             val url = viewModel.prepareOAuthAuthorizeUrl(emailHint, clientId, imapMode)
                             runCatching {
-                                CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+                                CustomTabsIntent.Builder().build().launchUrl(context, url.toUri())
+                            }.onFailure {
+                                coroutineScope.launch {
+                                    snackbarHostState.showSnackbar("无法打开浏览器，请手动复制授权链接")
+                                }
                             }
                         },
                         enabled = '@' in emailHint,
@@ -511,11 +540,13 @@ private fun OutboxAndWritebackTab(
     outboxItems: List<OutboxItemView>,
     pendingWritebacks: Int,
     onDrainOutbox: () -> Unit,
+    onClearAccepted: () -> Unit,
     onDrainWritebacks: () -> Unit,
     onRetry: (Long) -> Unit,
     onResolve: (Long) -> Unit
 ) {
     val colors = ZmailTheme.colors
+    val hasAccepted = remember(outboxItems) { outboxItems.any { it.state == OutboxState.ACCEPTED.name } }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -585,6 +616,21 @@ private fun OutboxAndWritebackTab(
                     color = colors.inkPrimary,
                     modifier = Modifier.weight(1f)
                 )
+                if (hasAccepted) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.emeraldSoft,
+                        onClick = onClearAccepted,
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        Text(
+                            text = "清空已送达",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.emerald,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = colors.surfaceSoft,
@@ -616,6 +662,7 @@ private fun OutboxAndWritebackTab(
                 val isFailed = state == OutboxState.FAILED
                 val (badgeBg, badgeFg) = when {
                     isUnknown || isFailed -> colors.roseSoft to colors.rose
+                    state == OutboxState.ACCEPTED -> colors.emeraldSoft to colors.emerald
                     state == OutboxState.SENDING -> colors.amberSoft to colors.amber
                     else -> colors.primarySoft to colors.primary
                 }
@@ -771,5 +818,7 @@ private fun BentoStatCard(
     }
 }
 
+private val MAINT_DATE_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+
 private fun formatDate(epochMs: Long): String =
-    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+    MAINT_DATE_FMT.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))

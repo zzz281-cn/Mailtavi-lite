@@ -131,4 +131,50 @@ class GraphModuleTest {
         assertEquals(45_000L, graph.parseRetryAfterMs(45L))
         assertEquals(300_000L, graph.parseRetryAfterMs(999L))
     }
+
+    @Test
+    fun `graph permanent delete uses DELETE verb and rejects over 3MiB attachments`() = runTest {
+        val server = ServerSocket(0)
+        var capturedRequestLine = ""
+        val t = thread {
+            server.accept().use { sock ->
+                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                capturedRequestLine = r.readLine().orEmpty()
+                while (true) {
+                    val line = r.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val w = OutputStreamWriter(sock.getOutputStream())
+                w.write("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                w.flush()
+            }
+        }
+
+        val graph = OutlookGraphClient(graphBaseUrl = "http://127.0.0.1:${server.localPort}")
+        graph.deleteMessage("tok", ProxyConfig.DIRECT, "msg-123", permanent = true)
+        t.join(2000)
+        server.close()
+
+        assertTrue("Expected DELETE request, got: $capturedRequestLine", capturedRequestLine.startsWith("DELETE /me/messages/msg-123"))
+
+        val bigOutcome = graph.sendMail(
+            accessToken = "tok",
+            proxy = ProxyConfig.DIRECT,
+            outgoing = OutgoingMessage(
+                from = MailAddress("", "a@outlook.com"),
+                to = listOf(MailAddress("", "b@example.com")),
+                subject = "Too big",
+                plainBody = "test",
+                attachments = listOf(
+                    com.zmail.core.model.OutgoingAttachment(
+                        "big.bin",
+                        "application/octet-stream",
+                        ByteArray((OutlookGraphClient.MAX_GRAPH_INLINE_ATTACHMENT_BYTES + 1).toInt())
+                    )
+                )
+            )
+        )
+        assertTrue(bigOutcome is SendOutcome.Failed)
+        assertFalse((bigOutcome as SendOutcome.Failed).retryable)
+    }
 }

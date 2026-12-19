@@ -5,11 +5,14 @@ import android.content.ClipboardManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -30,14 +34,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -65,6 +73,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -79,6 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.paging.LoadState
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
 import com.zmail.core.designsystem.SenderAvatar
@@ -88,16 +99,21 @@ import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
+import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.SyncTier
+import com.zmail.core.storage.AccountCategoryCounts
 import com.zmail.core.storage.AccountListItem
 import com.zmail.core.storage.GroupWithCount
+import com.zmail.core.storage.ProviderCountItem
+import com.zmail.core.storage.TagWithCount
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun AccountsScreen(
+    onOpenAccount: (Long, String) -> Unit = { _, _ -> },
     viewModel: AccountsViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
@@ -106,6 +122,10 @@ fun AccountsScreen(
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val tags by viewModel.tags.collectAsStateWithLifecycle()
+    val tagsWithCounts by viewModel.tagsWithCounts.collectAsStateWithLifecycle()
+    val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
+    val providerCounts by viewModel.providerCounts.collectAsStateWithLifecycle()
+    val expiringCount by viewModel.expiringCount.collectAsStateWithLifecycle()
     val totalCount by viewModel.totalCount.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
@@ -126,6 +146,10 @@ fun AccountsScreen(
     var showBatchExportDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountListItem?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDirectorySheet by remember { mutableStateOf(false) }
+    var directoryInitialTab by remember { mutableIntStateOf(0) }
+    var showFilterSheet by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(message) {
         val msg = message ?: return@LaunchedEffect
@@ -249,6 +273,19 @@ fun AccountsScreen(
                         color = colors.inkPrimary,
                         modifier = Modifier.weight(1f).padding(start = 4.dp)
                     )
+                    ZmailCircleIconButton(
+                        icon = Icons.Default.SelectAll,
+                        contentDescription = "全选/取消全选",
+                        onClick = {
+                            val loadedIds = pagingItems.itemSnapshotList.items.map { it.id }
+                            if (loadedIds.isNotEmpty() && loadedIds.all { it in selectedIds }) {
+                                viewModel.clearSelection()
+                            } else {
+                                viewModel.selectAll(loadedIds)
+                            }
+                        },
+                        containerColor = colors.card
+                    )
                 } else {
                     Row(
                         modifier = Modifier.weight(1f),
@@ -311,114 +348,276 @@ fun AccountsScreen(
                 }
             }
 
-            // Capsule Search bar
-            ZmailSearchPill(
-                value = filter.search,
-                onValueChange = viewModel::setSearch,
-                placeholder = "搜索邮箱、别名、备注…",
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp)
-            )
-
-            // Tier & Status pills
+            // Row 1: Capsule Search + Multi-Filter Trigger
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ZmailFilterPill(
+                ZmailSearchPill(
+                    value = filter.search,
+                    onValueChange = viewModel::setSearch,
+                    placeholder = "搜索邮箱、别名、备注…",
+                    modifier = Modifier.weight(1f)
+                )
+                val advCount = filter.advancedFilterCount
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (advCount > 0) colors.primary else colors.card,
+                        border = BorderStroke(1.dp, if (advCount > 0) colors.primary else colors.cardBorder),
+                        onClick = { showFilterSheet = true },
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Tune,
+                                contentDescription = "多维筛选",
+                                tint = if (advCount > 0) colors.onPrimary else colors.inkPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    if (advCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 4.dp, y = (-4).dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(colors.canvas)
+                                .padding(1.5.dp)
+                                .clip(CircleShape)
+                                .background(colors.rose),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$advCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Row 2: Fixed 4-slot Primary Category Bar (zero clipping, single-select)
+            val isAllQuick = filter.tier == null && filter.statusFilter == AccountStatusFilter.ALL
+            val isP0Quick = filter.tier == SyncTier.P0_PINNED && filter.statusFilter == AccountStatusFilter.ALL
+            val isP1Quick = filter.tier == SyncTier.P1_ACTIVE && filter.statusFilter == AccountStatusFilter.ALL
+            val isIssueQuick = filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                QuickCategorySlot(
                     label = "全部",
-                    selected = filter.tier == null && filter.status == null,
-                    onClick = {
-                        viewModel.setTierFilter(null)
-                        viewModel.setStatusFilter(null)
-                    }
+                    count = categoryCounts.total,
+                    selected = isAllQuick,
+                    accentColor = colors.primary,
+                    softColor = colors.primarySoft,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.selectQuickViewAll() }
                 )
-                SyncTier.entries.forEach { tier ->
-                    ZmailFilterPill(
-                        label = tier.displayName,
-                        selected = filter.tier == tier,
-                        onClick = { viewModel.setTierFilter(if (filter.tier == tier) null else tier) }
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(colors.cardBorder)
+                QuickCategorySlot(
+                    label = "主力 P0",
+                    count = categoryCounts.p0Count,
+                    selected = isP0Quick,
+                    accentColor = colors.primary,
+                    softColor = colors.primarySoft,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.selectQuickViewTier(SyncTier.P0_PINNED) }
                 )
-                ZmailFilterPill(
+                QuickCategorySlot(
+                    label = "活跃 P1",
+                    count = categoryCounts.p1Count,
+                    selected = isP1Quick,
+                    accentColor = colors.indigo,
+                    softColor = colors.indigoSoft,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE) }
+                )
+                QuickCategorySlot(
                     label = "异常",
-                    selected = filter.status == AccountStatus.ERROR,
-                    selectedContainerColor = colors.rose,
-                    selectedContentColor = Color.White,
-                    onClick = { viewModel.setStatusFilter(if (filter.status == AccountStatus.ERROR) null else AccountStatus.ERROR) }
-                )
-                ZmailFilterPill(
-                    label = "已停用",
-                    selected = filter.status == AccountStatus.DISABLED,
-                    selectedContainerColor = colors.inkSecondary,
-                    selectedContentColor = colors.card,
-                    onClick = { viewModel.setStatusFilter(if (filter.status == AccountStatus.DISABLED) null else AccountStatus.DISABLED) }
+                    count = categoryCounts.issueCount,
+                    selected = isIssueQuick,
+                    accentColor = colors.rose,
+                    softColor = colors.roseSoft,
+                    alertWhenNonZero = true,
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.selectQuickViewIssues() }
                 )
             }
 
-            // Group pills
-            if (groups.size > 1) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ZmailFilterPill(
-                        label = "全部分组",
-                        selected = filter.groupId == null,
-                        onClick = { viewModel.setGroupFilter(null) }
-                    )
-                    groups.forEach { g ->
-                        ZmailFilterPill(
-                            label = "${g.name} (${g.accountCount})",
-                            selected = filter.groupId == g.id,
-                            onClick = { viewModel.setGroupFilter(if (filter.groupId == g.id) null else g.id) }
-                        )
+            // Row 3: Compact Directory & Sort Utility Row
+            val selectedGroupName = groups.firstOrNull { it.id == filter.groupId }?.name
+            val selectedProviderName = filter.providerPreset?.let { ProviderPreset.fromId(it).displayName }
+            val selectedTagName = tagsWithCounts.firstOrNull { it.id == filter.tagId }?.name
+            val directoryLabel = buildList {
+                if (selectedGroupName != null) add(selectedGroupName)
+                if (selectedProviderName != null) add(selectedProviderName)
+                if (selectedTagName != null) add("#$selectedTagName")
+            }.joinToString(" · ").ifBlank { "分类目录" }
+            val hasDirectoryFilter = selectedGroupName != null || selectedProviderName != null || selectedTagName != null
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (hasDirectoryFilter) colors.primarySoft else colors.card,
+                        border = BorderStroke(1.dp, if (hasDirectoryFilter) colors.primary.copy(alpha = 0.45f) else colors.cardBorder),
+                        onClick = {
+                            directoryInitialTab = when {
+                                selectedTagName != null -> 2
+                                selectedProviderName != null -> 1
+                                else -> 0
+                            }
+                            showDirectorySheet = true
+                        },
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = if (hasDirectoryFilter) colors.primary else colors.inkSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = directoryLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (hasDirectoryFilter) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (hasDirectoryFilter) colors.primary else colors.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = if (hasDirectoryFilter) colors.primary else colors.inkMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+                Box {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        onClick = { showSortMenu = true },
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                contentDescription = "排序",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = filter.sortMode.displayName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.inkSecondary,
+                                maxLines = 1
+                            )
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                        AccountSortMode.entries.forEach { mode ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = mode.displayName,
+                                        color = if (filter.sortMode == mode) colors.primary else colors.inkPrimary,
+                                        fontWeight = if (filter.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    viewModel.setSortMode(mode)
+                                    showSortMenu = false
+                                }
+                            )
+                        }
                     }
                 }
             }
 
-            // Tag pills
-            if (tags.isNotEmpty()) {
+            // Row 4: Removable Active Filter Chips (shown only when secondary/advanced filters are active)
+            val activeChips = buildList<Triple<String, Color, () -> Unit>> {
+                if (filter.tier == SyncTier.P2_DORMANT) {
+                    add(Triple("冷备 P2", colors.inkSecondary) { viewModel.setTierFilter(null) })
+                }
+                if (filter.statusFilter != AccountStatusFilter.ALL && filter.statusFilter != AccountStatusFilter.ISSUES) {
+                    val accent = when (filter.statusFilter) {
+                        AccountStatusFilter.AUTH_EXPIRED, AccountStatusFilter.EXPIRING -> colors.amber
+                        AccountStatusFilter.ERROR -> colors.rose
+                        AccountStatusFilter.ACTIVE -> colors.emerald
+                        else -> colors.inkSecondary
+                    }
+                    add(Triple(filter.statusFilter.displayName, accent) { viewModel.setStatusFilter(AccountStatusFilter.ALL) })
+                }
+                if (selectedGroupName != null) {
+                    add(Triple("分组: $selectedGroupName", colors.primary) { viewModel.setGroupFilter(null) })
+                }
+                if (selectedProviderName != null) {
+                    add(Triple("服务商: $selectedProviderName", colors.indigo) { viewModel.setProviderFilter(null) })
+                }
+                if (selectedTagName != null) {
+                    add(Triple("#$selectedTagName", colors.primary) { viewModel.setTagFilter(null) })
+                }
+                if (filter.proxyFilter != ProxyFilter.ALL) {
+                    add(Triple(filter.proxyFilter.displayName, colors.emerald) { viewModel.setProxyFilter(ProxyFilter.ALL) })
+                }
+            }
+            if (activeChips.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 14.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    ZmailFilterPill(
-                        label = "全部标签",
-                        selected = filter.tagId == null,
-                        onClick = { viewModel.setTagFilter(null) }
-                    )
-                    tags.forEach { t ->
-                        ZmailFilterPill(
-                            label = "#${t.name}",
-                            selected = filter.tagId == t.id,
-                            onClick = { viewModel.setTagFilter(if (filter.tagId == t.id) null else t.id) }
-                        )
+                    activeChips.forEach { (label, accent, onRemove) ->
+                        RemovableFilterChip(label = label, accentColor = accent, onRemove = onRemove)
+                    }
+                    TextButton(
+                        onClick = { viewModel.resetAllFilters() },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.height(28.dp)
+                    ) {
+                        Text("重置", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
                     }
                 }
             }
 
-            if (pagingItems.itemCount == 0) {
-                val hasActiveFilter = filter.search.isNotBlank() ||
-                    filter.tier != null ||
-                    filter.status != null ||
-                    filter.groupId != null ||
-                    filter.tagId != null
+            if (pagingItems.itemCount == 0 && pagingItems.loadState.refresh !is LoadState.Loading) {
+                val hasActiveFilter = filter.hasAnyFilter
                 if (totalCount > 0 && hasActiveFilter) {
                     ZmailEmptyState(
                         icon = Icons.Default.ManageAccounts,
@@ -426,13 +625,7 @@ fun AccountsScreen(
                         subtitle = "账号库共有 $totalCount 个账号，可清除筛选条件查看全部",
                         actions = {
                             Button(
-                                onClick = {
-                                    viewModel.setSearch("")
-                                    viewModel.setTierFilter(null)
-                                    viewModel.setStatusFilter(null)
-                                    viewModel.setGroupFilter(null)
-                                    viewModel.setTagFilter(null)
-                                },
+                                onClick = { viewModel.resetAllFilters() },
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
                             ) { Text("重置筛选") }
@@ -477,9 +670,10 @@ fun AccountsScreen(
                             checked = checked,
                             onClick = {
                                 if (selectionMode) viewModel.toggleSelect(item.id)
-                                else viewModel.syncSingleAccount(item.id)
+                                else onOpenAccount(item.id, item.email)
                             },
                             onLongClick = { viewModel.toggleSelect(item.id) },
+                            onSync = { viewModel.syncSingleAccount(item.id) },
                             onEditMeta = { editingAccount = item }
                         )
                     }
@@ -500,8 +694,8 @@ fun AccountsScreen(
                 onTest = { email, pw, preset, host, port, tls, gId, proxy ->
                     viewModel.testSingleConnection(email, pw, preset, host, port, tls, gId, proxy)
                 },
-                onSave = { email, pw, preset, host, port, tls, gId, tier, proxy ->
-                    viewModel.addSingleAccount(email, pw, preset, host, port, tls, gId, tier, proxy)
+                onSave = { email, pw, preset, host, port, tls, gId, tier, proxy, smtpHost, smtpPort, smtpTls ->
+                    viewModel.addSingleAccount(email, pw, preset, host, port, tls, gId, tier, proxy, smtpHost, smtpPort, smtpTls)
                     showAddSheet = false
                 }
             )
@@ -530,6 +724,7 @@ fun AccountsScreen(
             groups = groups,
             onDismiss = { showGroupDialog = false },
             onCreate = { name, parentId, proxy -> viewModel.createGroup(name, parentId, proxy) },
+            onUpdateProxy = { id, proxy -> viewModel.updateGroupProxy(id, proxy) },
             onDelete = { id -> viewModel.deleteGroup(id) }
         )
     }
@@ -772,6 +967,560 @@ fun AccountsScreen(
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") } }
         )
     }
+
+    if (showDirectorySheet) {
+        CategoryDirectorySheet(
+            initialTab = directoryInitialTab,
+            groups = groups,
+            providerCounts = providerCounts,
+            tags = tagsWithCounts,
+            totalCount = totalCount,
+            selectedGroupId = filter.groupId,
+            selectedProvider = filter.providerPreset,
+            selectedTagId = filter.tagId,
+            onSelectGroup = {
+                viewModel.setGroupFilter(it)
+                showDirectorySheet = false
+            },
+            onSelectProvider = {
+                viewModel.setProviderFilter(it)
+                showDirectorySheet = false
+            },
+            onSelectTag = {
+                viewModel.setTagFilter(it)
+                showDirectorySheet = false
+            },
+            onManageGroups = {
+                showDirectorySheet = false
+                showGroupDialog = true
+            },
+            onManageTags = {
+                showDirectorySheet = false
+                showTagDialog = true
+            },
+            onDismiss = { showDirectorySheet = false }
+        )
+    }
+
+    if (showFilterSheet) {
+        MultiFilterSheet(
+            filter = filter,
+            counts = categoryCounts,
+            expiringCount = expiringCount,
+            providerCounts = providerCounts,
+            onSelectTier = { viewModel.setTierFilter(it) },
+            onSelectStatus = { viewModel.setStatusFilter(it) },
+            onSelectProvider = { viewModel.setProviderFilter(it) },
+            onSelectProxy = { viewModel.setProxyFilter(it) },
+            onSelectSort = { viewModel.setSortMode(it) },
+            onResetAll = { viewModel.resetAllFilters() },
+            onDismiss = { showFilterSheet = false }
+        )
+    }
+}
+
+@Composable
+private fun QuickCategorySlot(
+    label: String,
+    count: Int,
+    selected: Boolean,
+    accentColor: Color,
+    softColor: Color,
+    modifier: Modifier = Modifier,
+    alertWhenNonZero: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    val showAlertTint = alertWhenNonZero && count > 0 && !selected
+    val bg = when {
+        selected -> accentColor
+        showAlertTint -> colors.roseSoft
+        else -> colors.card
+    }
+    val border = when {
+        selected -> accentColor
+        showAlertTint -> colors.rose.copy(alpha = 0.45f)
+        else -> colors.cardBorder
+    }
+    val countColor = when {
+        selected -> Color.White
+        showAlertTint -> colors.rose
+        else -> colors.inkPrimary
+    }
+    val labelColor = when {
+        selected -> Color.White.copy(alpha = 0.92f)
+        showAlertTint -> colors.rose
+        else -> colors.inkSecondary
+    }
+
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        onClick = onClick
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = countColor,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = labelColor,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemovableFilterChip(
+    label: String,
+    accentColor: Color,
+    onRemove: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = accentColor.copy(alpha = 0.12f),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.35f)),
+        onClick = onRemove,
+        modifier = Modifier.height(28.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = accentColor,
+                maxLines = 1
+            )
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "移除筛选",
+                tint = accentColor,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CategoryDirectorySheet(
+    initialTab: Int,
+    groups: List<GroupWithCount>,
+    providerCounts: List<ProviderCountItem>,
+    tags: List<TagWithCount>,
+    totalCount: Int,
+    selectedGroupId: Long?,
+    selectedProvider: String?,
+    selectedTagId: Long?,
+    onSelectGroup: (Long?) -> Unit,
+    onSelectProvider: (String?) -> Unit,
+    onSelectTag: (Long?) -> Unit,
+    onManageGroups: () -> Unit,
+    onManageTags: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    var selectedTab by remember { mutableIntStateOf(initialTab) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.card
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "分类目录",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.inkPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedTab == 0) {
+                    TextButton(onClick = onManageGroups) { Text("管理分组") }
+                } else if (selectedTab == 2) {
+                    TextButton(onClick = onManageTags) { Text("管理标签") }
+                }
+            }
+
+            ZmailSegmentedTabs(
+                tabs = listOf("分组树 (${groups.size})", "服务商 (${providerCounts.size})", "标签 (${tags.size})"),
+                selectedIndex = selectedTab,
+                onSelect = { selectedTab = it }
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                when (selectedTab) {
+                    0 -> {
+                        DirectoryOptionRow(
+                            title = "全部分组",
+                            count = totalCount,
+                            selected = selectedGroupId == null,
+                            onClick = { onSelectGroup(null) }
+                        )
+                        val orderedTree = remember(groups) { flattenGroupTree(groups) }
+                        orderedTree.forEach { (g, depth) ->
+                            DirectoryOptionRow(
+                                title = if (depth > 0) "${"└ ".repeat(1)}${g.name}" else g.name,
+                                count = g.accountCount,
+                                selected = selectedGroupId == g.id,
+                                indentDp = (depth * 18).dp,
+                                badge = if (!g.proxyUrl.isNullOrBlank()) "代理" else null,
+                                onClick = { onSelectGroup(g.id) }
+                            )
+                        }
+                    }
+                    1 -> {
+                        DirectoryOptionRow(
+                            title = "全部服务商",
+                            count = totalCount,
+                            selected = selectedProvider == null,
+                            onClick = { onSelectProvider(null) }
+                        )
+                        providerCounts.forEach { item ->
+                            val preset = ProviderPreset.fromId(item.providerPreset)
+                            DirectoryOptionRow(
+                                title = preset.displayName,
+                                count = item.count,
+                                selected = selectedProvider == item.providerPreset,
+                                onClick = { onSelectProvider(item.providerPreset) }
+                            )
+                        }
+                    }
+                    else -> {
+                        DirectoryOptionRow(
+                            title = "全部标签",
+                            count = totalCount,
+                            selected = selectedTagId == null,
+                            onClick = { onSelectTag(null) }
+                        )
+                        if (tags.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("暂无标签，点击右上角「管理标签」新建", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+                            }
+                        } else {
+                            tags.forEach { t ->
+                                val dotColor = runCatching { Color(android.graphics.Color.parseColor(t.colorHex)) }
+                                    .getOrDefault(colors.primary)
+                                DirectoryOptionRow(
+                                    title = "#${t.name}",
+                                    count = t.accountCount,
+                                    selected = selectedTagId == t.id,
+                                    dotColor = dotColor,
+                                    onClick = { onSelectTag(t.id) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectoryOptionRow(
+    title: String,
+    count: Int,
+    selected: Boolean,
+    indentDp: androidx.compose.ui.unit.Dp = 0.dp,
+    badge: String? = null,
+    dotColor: Color? = null,
+    onClick: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) colors.primarySoft else colors.surfaceSoft,
+        border = BorderStroke(1.dp, if (selected) colors.primary.copy(alpha = 0.4f) else Color.Transparent),
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indentDp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (dotColor != null) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) colors.primary else colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (badge != null) {
+                ZmailPillBadge(badge, colors.emeraldSoft, colors.emerald)
+            }
+            ZmailPillBadge(
+                text = "$count",
+                containerColor = if (selected) colors.primary else colors.card,
+                contentColor = if (selected) colors.onPrimary else colors.inkSecondary
+            )
+        }
+    }
+}
+
+private fun flattenGroupTree(groups: List<GroupWithCount>): List<Pair<GroupWithCount, Int>> {
+    val byParent = groups.groupBy { it.parentId }
+    val out = mutableListOf<Pair<GroupWithCount, Int>>()
+    val visited = mutableSetOf<Long>()
+    fun walk(parentId: Long?, depth: Int) {
+        if (depth > 4) return
+        byParent[parentId].orEmpty().forEach { g ->
+            if (visited.add(g.id)) {
+                out += g to depth
+                walk(g.id, depth + 1)
+            }
+        }
+    }
+    walk(null, 0)
+    // Include any orphaned children cleanly at root level
+    groups.filter { it.id !in visited }.forEach { out += it to 0 }
+    return out
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun MultiFilterSheet(
+    filter: AccountsFilter,
+    counts: AccountCategoryCounts,
+    expiringCount: Int,
+    providerCounts: List<ProviderCountItem>,
+    onSelectTier: (SyncTier?) -> Unit,
+    onSelectStatus: (AccountStatusFilter) -> Unit,
+    onSelectProvider: (String?) -> Unit,
+    onSelectProxy: (ProxyFilter) -> Unit,
+    onSelectSort: (AccountSortMode) -> Unit,
+    onResetAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.card
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text("多维筛选与排序", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+
+            // 1. Sync Tier
+            FilterSectionTitle("同步层级")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ZmailFilterPill(
+                    label = "全部 (${counts.total})",
+                    selected = filter.tier == null,
+                    onClick = { onSelectTier(null) }
+                )
+                ZmailFilterPill(
+                    label = "P0 主力 (${counts.p0Count})",
+                    selected = filter.tier == SyncTier.P0_PINNED,
+                    onClick = { onSelectTier(if (filter.tier == SyncTier.P0_PINNED) null else SyncTier.P0_PINNED) }
+                )
+                ZmailFilterPill(
+                    label = "P1 活跃 (${counts.p1Count})",
+                    selected = filter.tier == SyncTier.P1_ACTIVE,
+                    onClick = { onSelectTier(if (filter.tier == SyncTier.P1_ACTIVE) null else SyncTier.P1_ACTIVE) }
+                )
+                ZmailFilterPill(
+                    label = "P2 冷备 (${counts.p2Count})",
+                    selected = filter.tier == SyncTier.P2_DORMANT,
+                    onClick = { onSelectTier(if (filter.tier == SyncTier.P2_DORMANT) null else SyncTier.P2_DORMANT) }
+                )
+            }
+
+            // 2. Health Status
+            FilterSectionTitle("健康状态")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val statusItems = listOf(
+                    Triple(AccountStatusFilter.ALL, "全部", counts.total),
+                    Triple(AccountStatusFilter.ACTIVE, "正常", counts.activeCount),
+                    Triple(AccountStatusFilter.ISSUES, "全部异常", counts.issueCount),
+                    Triple(AccountStatusFilter.AUTH_EXPIRED, "授权失效", counts.authExpiredCount),
+                    Triple(AccountStatusFilter.ERROR, "连接异常", counts.errorCount),
+                    Triple(AccountStatusFilter.EXPIRING, "Token 临期≤7天", expiringCount),
+                    Triple(AccountStatusFilter.DISABLED, "已停用", counts.disabledCount)
+                )
+                statusItems.forEach { (mode, label, c) ->
+                    val (selBg, selFg) = when (mode) {
+                        AccountStatusFilter.ISSUES, AccountStatusFilter.ERROR -> colors.rose to Color.White
+                        AccountStatusFilter.AUTH_EXPIRED, AccountStatusFilter.EXPIRING -> colors.amber to Color.White
+                        AccountStatusFilter.ACTIVE -> colors.emerald to Color.White
+                        AccountStatusFilter.DISABLED -> colors.inkSecondary to colors.card
+                        AccountStatusFilter.ALL -> colors.primary to colors.onPrimary
+                    }
+                    ZmailFilterPill(
+                        label = "$label ($c)",
+                        selected = filter.statusFilter == mode,
+                        selectedContainerColor = selBg,
+                        selectedContentColor = selFg,
+                        onClick = { onSelectStatus(mode) }
+                    )
+                }
+            }
+
+            // 3. Providers
+            if (providerCounts.isNotEmpty()) {
+                FilterSectionTitle("邮箱服务商")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ZmailFilterPill(
+                        label = "全部服务商",
+                        selected = filter.providerPreset == null,
+                        onClick = { onSelectProvider(null) }
+                    )
+                    providerCounts.forEach { p ->
+                        val name = ProviderPreset.fromId(p.providerPreset).displayName
+                        ZmailFilterPill(
+                            label = "$name (${p.count})",
+                            selected = filter.providerPreset == p.providerPreset,
+                            onClick = {
+                                onSelectProvider(if (filter.providerPreset == p.providerPreset) null else p.providerPreset)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // 4. Proxy Routing
+            FilterSectionTitle("代理路由")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ZmailFilterPill(
+                    label = "全部路由",
+                    selected = filter.proxyFilter == ProxyFilter.ALL,
+                    onClick = { onSelectProxy(ProxyFilter.ALL) }
+                )
+                ZmailFilterPill(
+                    label = "独立代理 (${counts.customProxyCount})",
+                    selected = filter.proxyFilter == ProxyFilter.CUSTOM,
+                    selectedContainerColor = colors.emerald,
+                    selectedContentColor = Color.White,
+                    onClick = { onSelectProxy(ProxyFilter.CUSTOM) }
+                )
+                ZmailFilterPill(
+                    label = "默认/继承 (${(counts.total - counts.customProxyCount).coerceAtLeast(0)})",
+                    selected = filter.proxyFilter == ProxyFilter.DEFAULT,
+                    onClick = { onSelectProxy(ProxyFilter.DEFAULT) }
+                )
+            }
+
+            // 5. Sort Mode
+            FilterSectionTitle("排序方式")
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AccountSortMode.entries.forEach { mode ->
+                    ZmailFilterPill(
+                        label = mode.displayName,
+                        selected = filter.sortMode == mode,
+                        onClick = { onSelectSort(mode) }
+                    )
+                }
+            }
+
+            HorizontalDivider(color = colors.cardBorder)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onResetAll,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.weight(1f).height(44.dp)
+                ) {
+                    Text("重置全部", color = colors.inkPrimary)
+                }
+                Button(
+                    onClick = onDismiss,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.weight(1f).height(44.dp)
+                ) {
+                    Text("完成")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterSectionTitle(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = ZmailTheme.colors.inkPrimary
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -782,6 +1531,7 @@ private fun AccountCard(
     checked: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onSync: () -> Unit,
     onEditMeta: () -> Unit
 ) {
     val colors = ZmailTheme.colors
@@ -878,6 +1628,9 @@ private fun AccountCard(
                 Spacer(Modifier.width(4.dp))
             }
             if (!selectionMode) {
+                IconButton(onClick = onSync, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Sync, contentDescription = "同步此账号", tint = colors.primary, modifier = Modifier.size(17.dp))
+                }
                 IconButton(onClick = onEditMeta, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Default.Edit, contentDescription = "编辑别名", tint = colors.inkMuted, modifier = Modifier.size(17.dp))
                 }
@@ -891,7 +1644,7 @@ private fun AddAccountSheetContent(
     groups: List<GroupWithCount>,
     testResultText: String?,
     onTest: (String, String, ProviderPreset, String, Int, Boolean, Long, String?) -> Unit,
-    onSave: (String, String, ProviderPreset, String, Int, Boolean, Long, SyncTier, String?) -> Unit
+    onSave: (String, String, ProviderPreset, String, Int, Boolean, Long, SyncTier, String?, String, Int, Boolean) -> Unit
 ) {
     val colors = ZmailTheme.colors
     var email by remember { mutableStateOf("") }
@@ -899,9 +1652,14 @@ private fun AddAccountSheetContent(
     var selectedPreset by remember { mutableStateOf(ProviderPreset.QQ) }
     var imapHost by remember { mutableStateOf(ProviderPreset.QQ.imapHost) }
     var imapPort by remember { mutableStateOf(ProviderPreset.QQ.imapPort.toString()) }
+    var smtpHost by remember { mutableStateOf(ProviderPreset.QQ.smtpHost) }
+    var smtpPort by remember { mutableStateOf(ProviderPreset.QQ.smtpPort.toString()) }
     var selectedTier by remember { mutableStateOf(SyncTier.P0_PINNED) }
-    val selectedGroupId = groups.firstOrNull()?.id ?: 1L
+    var selectedGroupId by remember {
+        mutableLongStateOf(groups.firstOrNull { it.id == 1L }?.id ?: groups.firstOrNull()?.id ?: 1L)
+    }
     var proxyOverride by remember { mutableStateOf("") }
+    val isOutlookEmail = ProviderPreset.detectByEmail(email) == ProviderPreset.OUTLOOK
 
     Column(
         modifier = Modifier
@@ -931,6 +1689,8 @@ private fun AddAccountSheetContent(
                         selectedPreset = preset
                         imapHost = preset.imapHost
                         imapPort = preset.imapPort.toString()
+                        smtpHost = preset.smtpHost
+                        smtpPort = preset.smtpPort.toString()
                     }
                 )
             }
@@ -947,6 +1707,8 @@ private fun AddAccountSheetContent(
                     selectedPreset = detected
                     imapHost = detected.imapHost
                     imapPort = detected.imapPort.toString()
+                    smtpHost = detected.smtpHost
+                    smtpPort = detected.smtpPort.toString()
                 }
             },
             label = "邮箱地址"
@@ -957,9 +1719,37 @@ private fun AddAccountSheetContent(
             label = "密码 / 授权码",
             visualTransformation = PasswordVisualTransformation()
         )
+        if (isOutlookEmail) {
+            Text(
+                "提示：Outlook / Hotmail 需使用 OAuth2 授权，请前往「维护」页发起浏览器授权或使用批量导入。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.amber
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ZmailCleanTextField(value = imapHost, onValueChange = { imapHost = it }, label = "IMAP 主机", modifier = Modifier.weight(1f))
             ZmailCleanTextField(value = imapPort, onValueChange = { imapPort = it }, label = "端口", modifier = Modifier.width(88.dp))
+        }
+        if (selectedPreset == ProviderPreset.CUSTOM_IMAP) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ZmailCleanTextField(value = smtpHost, onValueChange = { smtpHost = it }, label = "SMTP 主机", modifier = Modifier.weight(1f))
+                ZmailCleanTextField(value = smtpPort, onValueChange = { smtpPort = it }, label = "端口", modifier = Modifier.width(88.dp))
+            }
+        }
+        if (groups.size > 1) {
+            Text("所属分组", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                groups.forEach { g ->
+                    ZmailFilterPill(
+                        label = g.name,
+                        selected = selectedGroupId == g.id,
+                        onClick = { selectedGroupId = g.id }
+                    )
+                }
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             SyncTier.entries.forEach { t ->
@@ -987,7 +1777,8 @@ private fun AddAccountSheetContent(
             Button(
                 onClick = {
                     val p = imapPort.toIntOrNull() ?: 993
-                    onSave(email, password, selectedPreset, imapHost, p, p == 993, selectedGroupId, selectedTier, proxyOverride)
+                    val sp = smtpPort.toIntOrNull() ?: 465
+                    onSave(email, password, selectedPreset, imapHost, p, p == 993, selectedGroupId, selectedTier, proxyOverride, smtpHost, sp, sp == 465)
                 },
                 shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
@@ -1006,7 +1797,9 @@ private fun BatchImportSheetContent(
     val colors = ZmailTheme.colors
     var rawText by remember { mutableStateOf("") }
     var selectedTier by remember { mutableStateOf(SyncTier.P1_ACTIVE) }
-    val selectedGroupId = groups.firstOrNull()?.id ?: 1L
+    var selectedGroupId by remember {
+        mutableLongStateOf(groups.firstOrNull { it.id == 1L }?.id ?: groups.firstOrNull()?.id ?: 1L)
+    }
     var proxyOverride by remember { mutableStateOf("") }
 
     Column(
@@ -1033,6 +1826,21 @@ private fun BatchImportSheetContent(
             minLines = 4,
             maxLines = 8
         )
+        if (groups.size > 1) {
+            Text("导入目标分组", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                groups.forEach { g ->
+                    ZmailFilterPill(
+                        label = g.name,
+                        selected = selectedGroupId == g.id,
+                        onClick = { selectedGroupId = g.id }
+                    )
+                }
+            }
+        }
         Text("默认导入层级", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             SyncTier.entries.forEach { t ->
@@ -1060,11 +1868,26 @@ private fun GroupManagerDialog(
     groups: List<GroupWithCount>,
     onDismiss: () -> Unit,
     onCreate: (String, Long?, String?) -> Unit,
+    onUpdateProxy: (Long, String?) -> Unit,
     onDelete: (Long) -> Unit
 ) {
     val colors = ZmailTheme.colors
     var name by remember { mutableStateOf("") }
     var proxy by remember { mutableStateOf("") }
+    var parentId by remember { mutableStateOf<Long?>(null) }
+    var editingGroup by remember { mutableStateOf<GroupWithCount?>(null) }
+    var editProxyDraft by remember { mutableStateOf("") }
+
+    val parentMap = remember(groups) { groups.associateBy { it.id } }
+    fun depthOf(g: GroupWithCount): Int {
+        var d = 0
+        var cur = g.parentId?.let { parentMap[it] }
+        while (cur != null && d < 5) {
+            d++
+            cur = cur.parentId?.let { parentMap[it] }
+        }
+        return d
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1076,12 +1899,19 @@ private fun GroupManagerDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 groups.forEach { g ->
+                    val prefix = "  ".repeat(depthOf(g)) + if (g.parentId != null) "└ " else ""
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("${g.name} (${g.accountCount})", fontWeight = FontWeight.Medium, color = colors.inkPrimary)
+                            Text("$prefix${g.name} (${g.accountCount})", fontWeight = FontWeight.Medium, color = colors.inkPrimary)
                             if (!g.proxyUrl.isNullOrBlank()) {
                                 Text(g.proxyUrl!!, style = MaterialTheme.typography.labelSmall, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                        IconButton(onClick = {
+                            editingGroup = g
+                            editProxyDraft = g.proxyUrl.orEmpty()
+                        }) {
+                            Icon(Icons.Default.Edit, contentDescription = "编辑分组代理", tint = colors.inkSecondary)
                         }
                         if (g.id != 1L) {
                             IconButton(onClick = { onDelete(g.id) }) {
@@ -1092,13 +1922,31 @@ private fun GroupManagerDialog(
                 }
                 HorizontalDivider(color = colors.cardBorder)
                 ZmailCleanTextField(value = name, onValueChange = { name = it }, label = "新建分组名称")
+                val eligibleParents = groups.filter { depthOf(it) < 2 }
+                if (eligibleParents.isNotEmpty()) {
+                    Text("父分组（支持三级代理继承）", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ZmailFilterPill(label = "顶层", selected = parentId == null, onClick = { parentId = null })
+                        eligibleParents.forEach { p ->
+                            ZmailFilterPill(
+                                label = p.name,
+                                selected = parentId == p.id,
+                                onClick = { parentId = p.id }
+                            )
+                        }
+                    }
+                }
                 ZmailCleanTextField(value = proxy, onValueChange = { proxy = it }, label = "分组代理模板（支持 {mail}）")
                 OutlinedButton(
                     onClick = {
                         if (name.isNotBlank()) {
-                            onCreate(name, null, proxy)
+                            onCreate(name, parentId, proxy)
                             name = ""
                             proxy = ""
+                            parentId = null
                         }
                     },
                     shape = RoundedCornerShape(999.dp),
@@ -1108,4 +1956,29 @@ private fun GroupManagerDialog(
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("完成") } }
     )
+
+    editingGroup?.let { target ->
+        AlertDialog(
+            onDismissRequest = { editingGroup = null },
+            containerColor = colors.card,
+            title = { Text("编辑「${target.name}」代理") },
+            text = {
+                ZmailCleanTextField(
+                    value = editProxyDraft,
+                    onValueChange = { editProxyDraft = it },
+                    label = "代理模板（留空清除并继承上级/全局）"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateProxy(target.id, editProxyDraft)
+                        editingGroup = null
+                    },
+                    shape = RoundedCornerShape(999.dp)
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingGroup = null }) { Text("取消") } }
+        )
+    }
 }

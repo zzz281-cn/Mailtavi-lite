@@ -22,7 +22,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WritebackQueueEntity::class,
         OutboxQueueEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = true
 )
 abstract class ZmailDatabase : RoomDatabase() {
@@ -135,10 +135,33 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    DELETE FROM account_aliases
+                    WHERE id NOT IN (
+                        SELECT MIN(id) FROM account_aliases GROUP BY account_id, alias_email
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS index_account_aliases_account_id_alias_email ON account_aliases (account_id, alias_email)"
+                )
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Existing timestamps may be STATUS checks. Force one full refresh after upgrade.
+                db.execSQL("ALTER TABLE folders ADD COLUMN last_full_sync_at INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun create(context: Context): ZmailDatabase {
             return Room.databaseBuilder(context.applicationContext, ZmailDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

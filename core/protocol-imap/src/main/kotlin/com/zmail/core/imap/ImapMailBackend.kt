@@ -10,6 +10,7 @@ import com.zmail.core.model.MessageHeader
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteFolderInfo
+import com.zmail.core.model.SyncWindow
 import com.zmail.core.network.BucketedRateLimiter
 import com.zmail.core.network.RoutedSocketFactory
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +47,8 @@ class ImapMailBackend(
                     )
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             ConnectionTestResult(
                 success = false,
@@ -93,13 +96,14 @@ class ImapMailBackend(
                 // Fast path: STATUS skip if unchanged within 10 minutes
                 val statusInfo = client.status(folderRemoteName)
                 val now = System.currentTimeMillis()
+                val recentFullSync = hasRecentFullSync(lastFullSyncAt, now)
                 if (statusInfo != null &&
                     statusInfo.uidNext > 0L &&
                     statusInfo.uidValidity == cachedUidValidity &&
                     statusInfo.uidNext == cachedUidNext &&
                     statusInfo.messages == cachedTotalCount &&
                     statusInfo.unseen == cachedUnreadCount &&
-                    now - lastFullSyncAt < FULL_RECONCILE_INTERVAL_MS
+                    recentFullSync
                 ) {
                     client.logoutQuietly()
                     return@withPermit FolderSyncOutcome(
@@ -109,15 +113,19 @@ class ImapMailBackend(
                         totalCount = statusInfo.messages,
                         unreadCount = statusInfo.unseen,
                         headers = emptyList(),
-                        skippedByStatus = true
+                        window = SyncWindow.STATUS_ONLY
                     )
                 }
 
                 val (exists, uidValidity, uidNext) = client.examine(folderRemoteName)
-                val isIncremental = cachedUidValidity == uidValidity &&
+                val statusShowsMutation = statusInfo != null && (
+                    statusInfo.messages < cachedTotalCount ||
+                        (statusInfo.uidNext == cachedUidNext && statusInfo.unseen != cachedUnreadCount)
+                )
+                val isIncremental = !statusShowsMutation &&
+                    cachedUidValidity == uidValidity &&
                     cachedUidNext > 1L &&
-                    lastFullSyncAt > 0L &&
-                    now - lastFullSyncAt < FULL_RECONCILE_INTERVAL_MS
+                    recentFullSync
                 val targetUids = if (isIncremental) {
                     client.uidSearchFrom(cachedUidNext).sortedDescending().take(maxMessages.coerceAtLeast(1))
                 } else {
@@ -142,7 +150,11 @@ class ImapMailBackend(
                 }
 
                 client.logoutQuietly()
+                check(headers.map { it.uid }.toSet() == targetUids.toSet() && (isIncremental || exists == 0 || headers.isNotEmpty())) {
+                    "IMAP 邮件头不完整，请重新同步"
+                }
                 FolderSyncOutcome(
+                    window = if (isIncremental) SyncWindow.IMAP_INCREMENTAL else SyncWindow.IMAP_FULL,
                     folderRemoteName = folderRemoteName,
                     uidValidity = uidValidity,
                     uidNext = uidNext,
@@ -291,5 +303,8 @@ class ImapMailBackend(
         private const val HEADER_BATCH_SIZE = 50
         private const val MAX_PREVIEW_BATCH = 20
         private const val FULL_RECONCILE_INTERVAL_MS = 10 * 60 * 1000L
+
+        internal fun hasRecentFullSync(lastFullSyncAt: Long, now: Long) =
+            lastFullSyncAt > 0 && now - lastFullSyncAt in 0L until FULL_RECONCILE_INTERVAL_MS
     }
 }

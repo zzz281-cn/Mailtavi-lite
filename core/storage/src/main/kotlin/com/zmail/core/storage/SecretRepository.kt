@@ -23,6 +23,18 @@ class SecretRepository(
         return runCatching { vault.decryptString(entity.ciphertextBlob, aad) }.getOrNull()
     }
 
+    suspend fun getAllSecretsByAccount(): Map<Long, Map<SecretType, String>> {
+        val rows = secretDao.getAll()
+        val result = mutableMapOf<Long, MutableMap<SecretType, String>>()
+        for (row in rows) {
+            val type = runCatching { SecretType.valueOf(row.secretType) }.getOrNull() ?: continue
+            val aad = "${row.accountId}:${type.name}"
+            val plaintext = runCatching { vault.decryptString(row.ciphertextBlob, aad) }.getOrNull() ?: continue
+            result.getOrPut(row.accountId) { mutableMapOf() }[type] = plaintext
+        }
+        return result
+    }
+
     suspend fun loadCredentials(account: AccountEntity): AccountCredentials = AccountCredentials(
         email = account.email,
         password = getSecret(account.id, SecretType.PASSWORD),

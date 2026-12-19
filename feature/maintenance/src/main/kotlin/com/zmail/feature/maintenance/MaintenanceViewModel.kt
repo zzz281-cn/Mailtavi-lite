@@ -1,7 +1,7 @@
 package com.zmail.feature.maintenance
 
 import android.content.Context
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -138,7 +138,7 @@ class MaintenanceViewModel @Inject constructor(
             _message.value = "没有待完成的 OAuth 授权会话"
             return
         }
-        val uri = runCatching { Uri.parse(callbackUrl.trim()) }.getOrNull()
+        val uri = runCatching { callbackUrl.trim().toUri() }.getOrNull()
         val returnedState = uri?.getQueryParameter("state")
         if (returnedState.isNullOrBlank() || returnedState != session.state) {
             savePendingOAuth(null)
@@ -200,6 +200,13 @@ class MaintenanceViewModel @Inject constructor(
         viewModelScope.launch {
             outboxCoordinator.markResolvedOrRemove(outboxId)
             _message.value = "已标记完成并移除"
+        }
+    }
+
+    fun clearAcceptedOutbox() {
+        viewModelScope.launch {
+            val count = outboxCoordinator.clearAccepted()
+            _message.value = if (count > 0) "已清空 $count 条已送达记录" else "没有可清空的已送达记录"
         }
     }
 

@@ -18,7 +18,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 sealed interface ReaderUiState {
@@ -39,6 +41,7 @@ class ReaderViewModel @Inject constructor(
 
     private val messageId: Long = savedStateHandle.get<Long>("messageId") ?: -1L
     private var activeToken: String? = null
+    private val cleared = AtomicBoolean(false)
 
     private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Loading)
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
@@ -72,8 +75,14 @@ class ReaderViewModel @Inject constructor(
         withContext(Dispatchers.IO) {
             val bytes = blobStore.read(attachment.blobKey) ?: return@withContext null
             val outDir = File(cacheDir, "shared_attachments").apply { if (!exists()) mkdirs() }
-            val safeName = attachment.filename.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            val cleaned = attachment.filename
+                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
+                .trim()
+                .trimStart('.')
+            val safeName = cleaned.ifBlank { "attachment_${attachment.id}" }
             val file = File(outDir, safeName)
+            val outCanonical = outDir.canonicalPath + File.separator
+            if (!file.canonicalPath.startsWith(outCanonical)) return@withContext null
             file.writeBytes(bytes)
             file
         }
@@ -106,12 +115,17 @@ class ReaderViewModel @Inject constructor(
     }
 
     /** Called strictly from WebView's background `shouldInterceptRequest` thread. */
-    fun fetchRemoteImageBlocking(accountId: Long, url: String): Pair<String, ByteArray>? =
-        runBlocking {
-            syncCoordinator.fetchRemoteImageForAccount(accountId, url)
+    fun fetchRemoteImageBlocking(accountId: Long, url: String): Pair<String, ByteArray>? {
+        if (cleared.get()) return null
+        return runBlocking {
+            withTimeoutOrNull(15_000L) {
+                syncCoordinator.fetchRemoteImageForAccount(accountId, url)
+            }
         }
+    }
 
     override fun onCleared() {
+        cleared.set(true)
         activeToken?.let { bodyTokenStore.remove(it) }
         super.onCleared()
     }

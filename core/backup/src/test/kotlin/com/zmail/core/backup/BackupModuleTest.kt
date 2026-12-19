@@ -151,4 +151,39 @@ class BackupModuleTest {
         t.join(2000)
         server.close()
     }
+
+    @Test
+    fun `webdav rejects invalid url gracefully and parses href with xml attributes`() = runTest {
+        val client = WebDavClient()
+        val bad = client.testWritable("invalid-url", "", "", ProxyConfig.DIRECT)
+        assertTrue(!bad.success)
+
+        val server = ServerSocket(0)
+        val t = thread {
+            server.accept().use { sock ->
+                val inp = BufferedInputStream(sock.getInputStream())
+                val headerBytes = ByteArrayOutputStream()
+                var match = 0
+                while (true) {
+                    val b = inp.read()
+                    if (b < 0) break
+                    headerBytes.write(b)
+                    if (b == '\r'.code && (match == 0 || match == 2)) match++
+                    else if (b == '\n'.code && (match == 1 || match == 3)) match++
+                    else match = 0
+                    if (match == 4) break
+                }
+                val xml = """<?xml version="1.0"?><D:multistatus xmlns:D="DAV:"><D:response><D:href xmlns:D="DAV:">/dav/zmail_backup_20261219_100000.zmailbak</D:href></D:response></D:multistatus>"""
+                val xb = xml.toByteArray()
+                val out = sock.getOutputStream()
+                out.write("HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml\r\nContent-Length: ${xb.size}\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(xb)
+                out.flush()
+            }
+        }
+        val list = client.listBackupFiles("http://127.0.0.1:${server.localPort}/dav", "u", "p", ProxyConfig.DIRECT)
+        t.join(2000)
+        server.close()
+        assertEquals(listOf("zmail_backup_20261219_100000.zmailbak"), list)
+    }
 }

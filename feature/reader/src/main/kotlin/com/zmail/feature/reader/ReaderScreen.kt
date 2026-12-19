@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zmail.core.designsystem.SenderAvatar
@@ -80,9 +81,11 @@ import com.zmail.core.model.ComposeMode
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.security.HtmlSanitizer
 import kotlinx.coroutines.launch
+import org.json.JSONArray
 import java.io.ByteArrayInputStream
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -100,11 +103,13 @@ fun ReaderScreen(
 
     Scaffold(
         containerColor = colors.canvas,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .padding(bottom = padding.calculateBottomPadding())
         ) {
             // Sleek top bar
             Row(
@@ -242,17 +247,39 @@ fun ReaderScreen(
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        text = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(msg.dateUtc)),
+                                        text = READER_DATE_FMT.format(Instant.ofEpochMilli(msg.dateUtc).atZone(ZoneId.systemDefault())),
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         color = colors.inkMuted
                                     )
                                 }
+                                val toSummary = remember(msg.id, msg.toJson) { formatRecipientSummary(msg.toJson) }
+                                val ccSummary = remember(msg.id, msg.ccJson) { formatRecipientSummary(msg.ccJson) }
                                 Spacer(Modifier.height(10.dp))
                                 ZmailPillBadge(
                                     text = "收件：${payload.accountEmail}",
                                     containerColor = colors.surfaceSoft,
                                     contentColor = colors.inkSecondary
                                 )
+                                if (toSummary.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "发给：$toSummary",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (ccSummary.isNotEmpty()) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = "抄送：$ccSummary",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
 
@@ -329,7 +356,7 @@ fun ReaderScreen(
                                     .clip(RoundedCornerShape(20.dp)),
                                 onOpenExternalLink = { url ->
                                     runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
                                     }.onFailure {
                                         coroutineScope.launch { snackbarHostState.showSnackbar("无法打开链接") }
                                     }
@@ -481,6 +508,7 @@ private fun IsolatedMailWebView(
     val currentIsDark by rememberUpdatedState(isDark)
     val currentFetchRemote by rememberUpdatedState(onFetchRemoteImage)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedUrl by remember { mutableStateOf<String?>(null) }
     val targetUrl = "${HtmlSanitizer.BODY_ORIGIN}/doc/$token?theme=${if (isDark) "dark" else "light"}"
 
     DisposableEffect(Unit) {
@@ -520,11 +548,11 @@ private fun IsolatedMailWebView(
                         view: WebView,
                         request: WebResourceRequest
                     ): WebResourceResponse? {
-                        val url = request.url.toString()
-                        if (!url.startsWith(HtmlSanitizer.BODY_ORIGIN)) {
+                        val reqUri = request.url
+                        if (reqUri.scheme != "https" || reqUri.host != "zmail-body.internal") {
                             return WebResourceResponse("text/plain", "UTF-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
                         }
-                        val path = request.url.path.orEmpty()
+                        val path = reqUri.path.orEmpty()
                         val parts = path.split('/').filter { it.isNotEmpty() }
                         return when {
                             parts.size == 2 && parts[0] == "doc" -> {
@@ -542,7 +570,7 @@ private fun IsolatedMailWebView(
                                         </style>
                                     """.trimIndent()
                                     val patched = if (html.contains("</head>", ignoreCase = true)) {
-                                        html.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), "$darkCss</head>")
+                                        html.replaceFirst(Regex("</head>", RegexOption.IGNORE_CASE), Regex.escapeReplacement("$darkCss</head>"))
                                     } else {
                                         darkCss + html
                                     }
@@ -562,7 +590,7 @@ private fun IsolatedMailWebView(
                             parts.size >= 3 && parts[0] == "cid" -> {
                                 val binding = tokenStore.get(parts[1]) ?: return notFoundResponse()
                                 val cid = parts.drop(2).joinToString("/")
-                                val res = binding.cidResources[cid] ?: return notFoundResponse()
+                                val res = binding.cidResources[cid.lowercase()] ?: binding.cidResources[cid] ?: return notFoundResponse()
                                 WebResourceResponse(
                                     res.first,
                                     null,
@@ -610,11 +638,13 @@ private fun IsolatedMailWebView(
                         return true
                     }
                 }
+                lastLoadedUrl = targetUrl
                 loadUrl(targetUrl)
             }
         },
         update = { webView ->
-            if (webView.url != targetUrl) {
+            if (lastLoadedUrl != targetUrl) {
+                lastLoadedUrl = targetUrl
                 webView.loadUrl(targetUrl)
             }
         }
@@ -630,6 +660,26 @@ private val SECURITY_HEADERS = mapOf(
 
 private fun notFoundResponse(): WebResourceResponse =
     WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", SECURITY_HEADERS, ByteArrayInputStream(ByteArray(0)))
+
+private val READER_DATE_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+
+private fun formatRecipientSummary(rawJson: String): String {
+    if (rawJson.isBlank() || rawJson == "[]") return ""
+    return runCatching {
+        val arr = JSONArray(rawJson)
+        buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i)
+                val label = if (obj != null) {
+                    obj.optString("name").ifBlank { obj.optString("address") }
+                } else {
+                    arr.optString(i)
+                }
+                if (label.isNotBlank()) add(label)
+            }
+        }.joinToString(", ")
+    }.getOrDefault("")
+}
 
 private fun formatSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024.0))

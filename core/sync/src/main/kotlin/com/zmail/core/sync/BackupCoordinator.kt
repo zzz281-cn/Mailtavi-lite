@@ -56,8 +56,10 @@ class BackupCoordinator @Inject constructor(
         val aliasesByAccount = database.aliasDao().getAll().groupBy { it.accountId }
         val tagIdsByAccount = database.tagDao().getAllCrossRefs().groupBy({ it.accountId }, { it.tagId })
         val accounts = database.accountDao().getAll()
+        val secretsByAccount = if (includeSecrets) secretRepository.getAllSecretsByAccount() else emptyMap()
 
         val backupAccounts = accounts.map { acc ->
+            val secrets = secretsByAccount[acc.id]
             BackupAccount(
                 email = acc.email,
                 displayName = acc.displayName,
@@ -78,8 +80,8 @@ class BackupCoordinator @Inject constructor(
                 remarks = acc.remarks,
                 aliases = aliasesByAccount[acc.id].orEmpty().map { it.aliasEmail },
                 tagNames = tagIdsByAccount[acc.id].orEmpty().mapNotNull { tagNameById[it] },
-                password = if (includeSecrets) secretRepository.getSecret(acc.id, SecretType.PASSWORD) else null,
-                refreshToken = if (includeSecrets) secretRepository.getSecret(acc.id, SecretType.REFRESH_TOKEN) else null
+                password = secrets?.get(SecretType.PASSWORD),
+                refreshToken = secrets?.get(SecretType.REFRESH_TOKEN)
             )
         }
 
@@ -115,21 +117,43 @@ class BackupCoordinator @Inject constructor(
 
         database.withTransaction {
             val groupDao = database.groupDao()
-            val existingGroups = groupDao.getAll().associateBy { it.name }.toMutableMap()
+            val existingGroups = groupDao.getAll().associateBy { it.parentId to it.name }.toMutableMap()
             val oldToNewGroupId = mutableMapOf<Long, Long>(1L to 1L)
 
-            // Restore groups root-first
-            val sortedGroups = payload.groups.sortedWith(compareBy({ it.oldParentId != null }, { it.oldId }))
-            for (bg in sortedGroups) {
-                if (bg.oldId == 1L) {
-                    oldToNewGroupId[1L] = 1L
-                    continue
+            val backupDefault = payload.groups.firstOrNull { it.oldId == 1L }
+            if (backupDefault != null && !backupDefault.proxyUrl.isNullOrBlank()) {
+                val curDefault = groupDao.getById(1L)
+                if (curDefault != null && curDefault.proxyUrl.isNullOrBlank()) {
+                    groupDao.update(curDefault.copy(proxyUrl = backupDefault.proxyUrl))
                 }
-                val existing = existingGroups[bg.name]
+            }
+
+            // Topologically sort groups so parents are restored before children (up to 3+ levels)
+            val pending = payload.groups.filter { it.oldId != 1L }.toMutableList()
+            val sortedGroups = mutableListOf<BackupGroup>()
+            val resolvedOldIds = mutableSetOf(1L)
+            var progressed = true
+            while (pending.isNotEmpty() && progressed) {
+                progressed = false
+                val iter = pending.iterator()
+                while (iter.hasNext()) {
+                    val g = iter.next()
+                    if (g.oldParentId == null || g.oldParentId in resolvedOldIds) {
+                        sortedGroups += g
+                        resolvedOldIds += g.oldId
+                        iter.remove()
+                        progressed = true
+                    }
+                }
+            }
+            sortedGroups += pending
+
+            for (bg in sortedGroups) {
+                val mappedParent = bg.oldParentId?.let { oldToNewGroupId[it] }
+                val existing = existingGroups[mappedParent to bg.name]
                 if (existing != null) {
                     oldToNewGroupId[bg.oldId] = existing.id
                 } else {
-                    val mappedParent = bg.oldParentId?.let { oldToNewGroupId[it] }
                     val newId = groupDao.insert(
                         GroupEntity(
                             parentId = mappedParent,
@@ -140,7 +164,7 @@ class BackupCoordinator @Inject constructor(
                         )
                     )
                     oldToNewGroupId[bg.oldId] = newId
-                    existingGroups[bg.name] = GroupEntity(id = newId, name = bg.name)
+                    existingGroups[mappedParent to bg.name] = GroupEntity(id = newId, parentId = mappedParent, name = bg.name)
                     groupsRestored++
                 }
             }
@@ -165,38 +189,37 @@ class BackupCoordinator @Inject constructor(
             for (ba in payload.accounts) {
                 val targetGroupId = oldToNewGroupId[ba.oldGroupId] ?: 1L
                 val existing = accountDao.getByEmail(ba.email.lowercase())
-                val accountId = if (existing != null) {
+                if (existing != null) {
                     skippedDuplicates++
-                    existing.id
-                } else {
-                    val newAccId = accountDao.insertIgnore(
-                        AccountEntity(
-                            groupId = targetGroupId,
-                            email = ba.email.lowercase(),
-                            displayName = ba.displayName,
-                            providerPreset = ba.providerPreset,
-                            protocol = ba.protocol,
-                            syncTier = ba.syncTier,
-                            status = ba.status,
-                            proxyUrlOverride = ba.proxyUrlOverride,
-                            preferredChannel = ba.preferredChannel,
-                            imapHost = ba.imapHost,
-                            imapPort = ba.imapPort,
-                            imapUseTls = ba.imapUseTls,
-                            smtpHost = ba.smtpHost,
-                            smtpPort = ba.smtpPort,
-                            smtpUseTls = ba.smtpUseTls,
-                            clientId = ba.clientId,
-                            remarks = ba.remarks
-                        )
-                    )
-                    if (newAccId <= 0L) continue
-                    folderDao.insertIgnore(
-                        FolderEntity(accountId = newAccId, remoteName = "INBOX", displayName = "收件箱", role = FolderRole.INBOX.name)
-                    )
-                    accountsRestored++
-                    newAccId
+                    continue
                 }
+                val newAccId = accountDao.insertIgnore(
+                    AccountEntity(
+                        groupId = targetGroupId,
+                        email = ba.email.lowercase(),
+                        displayName = ba.displayName,
+                        providerPreset = ba.providerPreset,
+                        protocol = ba.protocol,
+                        syncTier = ba.syncTier,
+                        status = ba.status,
+                        proxyUrlOverride = ba.proxyUrlOverride,
+                        preferredChannel = ba.preferredChannel,
+                        imapHost = ba.imapHost,
+                        imapPort = ba.imapPort,
+                        imapUseTls = ba.imapUseTls,
+                        smtpHost = ba.smtpHost,
+                        smtpPort = ba.smtpPort,
+                        smtpUseTls = ba.smtpUseTls,
+                        clientId = ba.clientId,
+                        remarks = ba.remarks
+                    )
+                )
+                if (newAccId <= 0L) continue
+                folderDao.insertIgnore(
+                    FolderEntity(accountId = newAccId, remoteName = "INBOX", displayName = "收件箱", role = FolderRole.INBOX.name)
+                )
+                accountsRestored++
+                val accountId = newAccId
 
                 ba.password?.takeIf { it.isNotBlank() }?.let {
                     secretRepository.putSecret(accountId, SecretType.PASSWORD, it)
@@ -231,7 +254,7 @@ class BackupCoordinator @Inject constructor(
         accountIds: List<Long>,
         includeSecrets: Boolean
     ): String = withContext(Dispatchers.IO) {
-        val accounts = database.accountDao().getByIds(accountIds)
+        val accounts = accountIds.chunked(500).flatMap { database.accountDao().getByIds(it) }
         val aliasesByAcc = database.aliasDao().getAll().groupBy { it.accountId }
         buildString {
             for (acc in accounts) {

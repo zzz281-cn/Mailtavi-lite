@@ -7,10 +7,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zmail.core.model.ComposeMode
+import com.zmail.core.model.EmailAliasResolver
 import com.zmail.core.model.MailAddress
 import com.zmail.core.model.OutgoingAttachment
 import com.zmail.core.model.OutgoingMessage
-import com.zmail.core.smtp.MimeBuilder
+import com.zmail.core.sync.AttachmentPolicy
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.DraftEntity
@@ -23,16 +24,24 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 
 data class ComposerAttachmentItem(
     val filename: String,
     val mimeType: String,
-    val bytes: ByteArray
+    val bytes: ByteArray,
+    val blobKey: String? = null
 )
 
 @HiltViewModel
@@ -82,15 +91,16 @@ class ComposerViewModel @Inject constructor(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    private val _sending = MutableStateFlow(false)
-    val sending: StateFlow<Boolean> = _sending.asStateFlow()
+    private val tasks = ComposerTasks(viewModelScope) { _statusMessage.value = it.message ?: "操作失败" }
+    val busy = tasks.busy
 
     init {
-        viewModelScope.launch {
+        tasks.start {
             if (replyMessageId > 0L) {
                 prefillFromMessage(replyMessageId)
             } else {
                 val first = database.accountDao().getActiveByTier("P0_PINNED").firstOrNull()
+                    ?: database.accountDao().getAll().firstOrNull { it.status == "ACTIVE" }
                 if (first != null) _selectedAccountId.value = first.id
             }
         }
@@ -115,12 +125,17 @@ class ComposerViewModel @Inject constructor(
             }
             ComposeMode.REPLY_ALL -> {
                 val ownEmail = database.accountDao().getById(msg.accountId)?.email?.lowercase().orEmpty()
+                val ownAliases = database.aliasDao().getForAccount(msg.accountId).map { it.aliasEmail }
                 val senderLower = msg.fromAddr.lowercase()
                 val parsedTo = runCatching { json.decodeFromString<List<MailAddress>>(msg.toJson) }.getOrDefault(emptyList())
                 val parsedCc = runCatching { json.decodeFromString<List<MailAddress>>(msg.ccJson) }.getOrDefault(emptyList())
                 val ccRecipients = (parsedTo + parsedCc)
                     .map { it.address.trim() }
-                    .filter { it.isNotBlank() && it.lowercase() != ownEmail && it.lowercase() != senderLower }
+                    .filter {
+                        it.isNotBlank() &&
+                            !EmailAliasResolver.matchesAddress(it, ownEmail, ownAliases) &&
+                            it.lowercase() != senderLower
+                    }
                     .distinctBy { it.lowercase() }
                 _toInput.value = msg.fromAddr
                 _ccInput.value = ccRecipients.joinToString(", ")
@@ -142,7 +157,9 @@ class ComposerViewModel @Inject constructor(
     fun updateBody(value: String) { _body.value = value }
 
     fun addAttachmentsFromUris(resolver: ContentResolver, uris: List<Uri>) {
-        viewModelScope.launch {
+        val account = activeAccounts.value.firstOrNull { it.id == selectedAccountId.value }
+        val policy = account?.let { AttachmentPolicy.forAccount(it) } ?: AttachmentPolicy.SMTP
+        tasks.start {
             val currentTotal = _attachments.value.sumOf { it.bytes.size.toLong() }
             var runningTotal = currentTotal
             val added = mutableListOf<ComposerAttachmentItem>()
@@ -150,14 +167,19 @@ class ComposerViewModel @Inject constructor(
                 for (uri in uris) {
                     val name = queryDisplayName(resolver, uri) ?: "attachment"
                     val reportedSize = queryDisplaySize(resolver, uri)
-                    if (reportedSize > 0L && runningTotal + reportedSize > MimeBuilder.MAX_TOTAL_ATTACHMENTS_BYTES) {
-                        _statusMessage.value = "附件总大小不能超过 20 MB，已跳过 $name"
+                    if (reportedSize > 0L && runningTotal + reportedSize > policy.maxBytes) {
+                        _statusMessage.value = "${policy.limitMessage}，已跳过 $name"
                         continue
                     }
                     val mime = resolver.getType(uri) ?: "application/octet-stream"
-                    val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: continue
-                    if (runningTotal + bytes.size > MimeBuilder.MAX_TOTAL_ATTACHMENTS_BYTES) {
-                        _statusMessage.value = "附件总大小不能超过 20 MB，已跳过 $name"
+                    val remaining = (policy.maxBytes - runningTotal).coerceAtLeast(0L)
+                    if (remaining <= 0L) {
+                        _statusMessage.value = "${policy.limitMessage}，已跳过 $name"
+                        continue
+                    }
+                    val bytes = readBytesCapped(resolver, uri, remaining)
+                    if (bytes == null) {
+                        _statusMessage.value = "${policy.limitMessage} 或无法读取，已跳过 $name"
                         continue
                     }
                     runningTotal += bytes.size
@@ -171,6 +193,7 @@ class ComposerViewModel @Inject constructor(
     }
 
     fun removeAttachment(index: Int) {
+        if (busy.value) return
         val list = _attachments.value.toMutableList()
         if (index in list.indices) {
             list.removeAt(index)
@@ -179,26 +202,77 @@ class ComposerViewModel @Inject constructor(
     }
 
     fun loadDraft(draft: DraftEntity) {
-        draftId = draft.id
-        _selectedAccountId.value = draft.accountId
-        _toInput.value = draft.toJson
-        _ccInput.value = draft.ccJson
-        _subject.value = draft.subject
-        _body.value = draft.bodyText
-        _statusMessage.value = "已载入草稿"
+        tasks.load(read = {
+            withContext(Dispatchers.IO) {
+                parseDraftAttachmentRefs(draft.attachmentsJson).map { (name, mime, key) ->
+                    val bytes = blobStore.read(key) ?: error("无法载入草稿附件：$name")
+                    ComposerAttachmentItem(name, mime, bytes, blobKey = key)
+                }
+            }
+        }) { restored ->
+            draftId = draft.id
+            inReplyTo = null
+            references = null
+            _selectedAccountId.value = draft.accountId
+            _toInput.value = draft.toJson
+            _ccInput.value = draft.ccJson
+            _subject.value = draft.subject
+            _body.value = draft.bodyText
+            _attachments.value = restored
+            _statusMessage.value = "已载入草稿"
+        }
     }
 
     fun deleteDraft(id: Long) {
-        viewModelScope.launch {
+        tasks.start {
+            val draft = database.draftDao().getById(id)
             database.draftDao().deleteById(id)
-            if (draftId == id) draftId = null
+            if (draft != null) {
+                withContext(Dispatchers.IO) {
+                    parseDraftAttachmentRefs(draft.attachmentsJson).forEach { (_, _, key) ->
+                        blobStore.delete(key)
+                    }
+                }
+            }
+            if (draftId == id) {
+                draftId = null
+                _attachments.value = _attachments.value.map { it.copy(blobKey = null) }
+            }
         }
     }
 
     fun saveDraft() {
         val accId = _selectedAccountId.value ?: return
-        viewModelScope.launch {
+        tasks.start {
+            val updatedAttachments = withContext(Dispatchers.IO) {
+                _attachments.value.map { att ->
+                    if (!att.blobKey.isNullOrBlank()) att
+                    else att.copy(blobKey = blobStore.write(att.bytes, "draft_att"))
+                }
+            }
+            _attachments.value = updatedAttachments
+            val attachmentsJson = buildJsonArray {
+                updatedAttachments.forEach { att ->
+                    val key = att.blobKey ?: return@forEach
+                    add(buildJsonObject {
+                        put("filename", att.filename)
+                        put("mimeType", att.mimeType)
+                        put("blobKey", key)
+                    })
+                }
+            }.toString()
+
             val existing = draftId?.let { database.draftDao().getById(it) }
+            val newKeys = updatedAttachments.mapNotNull { it.blobKey }.toSet()
+            if (existing != null) {
+                val oldKeys = com.zmail.core.storage.DraftAttachmentRefs.extractBlobKeys(existing.attachmentsJson)
+                val obsoleteKeys = oldKeys.filter { it !in newKeys }
+                if (obsoleteKeys.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        obsoleteKeys.forEach { blobStore.delete(it) }
+                    }
+                }
+            }
             val nextRev = (existing?.revision ?: 0) + 1
             draftId = database.draftDao().upsert(
                 DraftEntity(
@@ -210,6 +284,7 @@ class ComposerViewModel @Inject constructor(
                     ccJson = _ccInput.value,
                     subject = _subject.value,
                     bodyText = _body.value,
+                    attachmentsJson = attachmentsJson,
                     revision = nextRev
                 )
             )
@@ -218,6 +293,7 @@ class ComposerViewModel @Inject constructor(
     }
 
     fun send(onQueued: () -> Unit) {
+        if (busy.value) return
         val accId = _selectedAccountId.value
         val account = activeAccounts.value.firstOrNull { it.id == accId }
         if (account == null) {
@@ -231,8 +307,7 @@ class ComposerViewModel @Inject constructor(
             return
         }
 
-        _sending.value = true
-        viewModelScope.launch {
+        tasks.start {
             try {
                 val outgoing = OutgoingMessage(
                     from = MailAddress(account.displayName, account.email),
@@ -248,8 +323,6 @@ class ComposerViewModel @Inject constructor(
                 onQueued()
             } catch (e: Exception) {
                 _statusMessage.value = "加入发件队列失败：${e.message}"
-            } finally {
-                _sending.value = false
             }
         }
     }
@@ -266,6 +339,35 @@ class ComposerViewModel @Inject constructor(
         return runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    private fun parseDraftAttachmentRefs(rawJson: String): List<Triple<String, String, String>> {
+        if (rawJson.isBlank() || rawJson == "[]") return emptyList()
+        return json.parseToJsonElement(rawJson).jsonArray.map { el ->
+            val obj = el.jsonObject
+            val name = obj["filename"]?.jsonPrimitive?.contentOrNull ?: "attachment"
+            val mime = obj["mimeType"]?.jsonPrimitive?.contentOrNull ?: "application/octet-stream"
+            val key = obj["blobKey"]?.jsonPrimitive?.contentOrNull ?: error("草稿附件信息不完整")
+            Triple(name, mime, key)
+        }
+    }
+
+    private fun readBytesCapped(resolver: ContentResolver, uri: Uri, maxBytes: Long): ByteArray? {
+        return runCatching {
+            resolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    total += read
+                    if (total > maxBytes) return@use null
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
             }
         }.getOrNull()
     }

@@ -6,6 +6,7 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import com.zmail.core.model.FolderRole
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.CjkFtsTokenizer
 import com.zmail.core.storage.FolderEntity
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -88,9 +90,16 @@ class InboxViewModel @Inject constructor(
     val messages: Flow<PagingData<MessageListItem>> = combine(
         _scope,
         _p0Filter,
-        _searchQuery.debounce(300L).distinctUntilChanged()
-    ) { currentScope, quickFilter, query -> Triple(currentScope, quickFilter, query) }
-        .flatMapLatest { (currentScope, quickFilter, query) ->
+        _searchQuery.debounce(300L).distinctUntilChanged(),
+        groups
+    ) { currentScope, quickFilter, query, allGroups ->
+        val expandedGroupIds = if (currentScope is InboxScope.Group) {
+            expandDescendantGroupIds(currentScope.groupId, allGroups)
+        } else emptyList()
+        Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, Unit)
+    }
+        .flatMapLatest { (triple, expandedGroupIds, _) ->
+            val (currentScope, quickFilter, query) = triple
             Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
                 val trimmed = query.trim()
                 if (trimmed.isNotEmpty()) {
@@ -104,7 +113,9 @@ class InboxViewModel @Inject constructor(
                             P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadP0Inbox()
                             P0QuickFilter.STARRED -> database.messageDao().pagingStarredMessages()
                         }
-                        is InboxScope.Group -> database.messageDao().pagingGroupInbox(currentScope.groupId)
+                        is InboxScope.Group -> database.messageDao().pagingGroupInbox(
+                            expandedGroupIds.ifEmpty { listOf(currentScope.groupId) }
+                        )
                         is InboxScope.Account -> database.messageDao().pagingAccountFolder(
                             currentScope.accountId,
                             currentScope.folderId
@@ -114,6 +125,23 @@ class InboxViewModel @Inject constructor(
             }.flow
         }
         .cachedIn(viewModelScope)
+
+    private fun expandDescendantGroupIds(rootId: Long, allGroups: List<GroupWithCount>): List<Long> {
+        val childrenByParent = allGroups.groupBy { it.parentId }
+        val result = mutableListOf<Long>()
+        val visited = mutableSetOf<Long>()
+        val queue = ArrayDeque<Long>()
+        queue.add(rootId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current)) continue
+            result += current
+            childrenByParent[current]?.forEach { child ->
+                if (child.id !in visited) queue.add(child.id)
+            }
+        }
+        return result
+    }
 
     fun selectP0Filter(filter: P0QuickFilter) {
         _p0Filter.value = filter
@@ -125,16 +153,33 @@ class InboxViewModel @Inject constructor(
     }
 
     fun selectUnifiedP0() {
+        _searchQuery.value = ""
         _scope.value = InboxScope.UnifiedP0
     }
 
     fun selectGroup(groupId: Long, groupName: String) {
+        _searchQuery.value = ""
         _scope.value = InboxScope.Group(groupId, groupName)
     }
 
     fun selectAccount(accountId: Long, email: String) {
+        _searchQuery.value = ""
         viewModelScope.launch {
-            val inbox = database.folderDao().getInboxForAccount(accountId) ?: return@launch
+            val folderDao = database.folderDao()
+            val inbox = folderDao.getInboxForAccount(accountId)
+                ?: folderDao.observeForAccount(accountId).first().firstOrNull()
+                ?: run {
+                    val id = folderDao.insertIgnore(
+                        FolderEntity(
+                            accountId = accountId,
+                            remoteName = "INBOX",
+                            displayName = "收件箱",
+                            role = FolderRole.INBOX.name
+                        )
+                    )
+                    if (id > 0L) folderDao.getById(id) else folderDao.getByRemoteName(accountId, "INBOX")
+                }
+                ?: return@launch
             _scope.value = InboxScope.Account(accountId, email, inbox.id, inbox.displayName)
         }
     }
@@ -168,6 +213,12 @@ class InboxViewModel @Inject constructor(
                     _syncMessage.value = "请在账号库中勾选该分组账号并批量拉信"
                 }
             }
+        }
+    }
+
+    fun toggleSeen(accountId: Long, messageId: Long, currentlySeen: Boolean) {
+        viewModelScope.launch {
+            writebackCoordinator.enqueueSetSeen(accountId, messageId, !currentlySeen)
         }
     }
 

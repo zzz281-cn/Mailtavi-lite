@@ -40,8 +40,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -122,16 +122,17 @@ class MainActivity : ComponentActivity() {
             }
             val view = LocalView.current
             if (!view.isInEditMode) {
-                SideEffect {
+                DisposableEffect(isDark) {
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                         else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                        navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.parseColor("#FF131A26"))
-                        else SystemBarStyle.light(android.graphics.Color.parseColor("#FFFFFFFF"), android.graphics.Color.parseColor("#FFFFFFFF"))
+                        navigationBarStyle = if (isDark) SystemBarStyle.dark(0xFF131A26.toInt())
+                        else SystemBarStyle.light(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt())
                     )
                     val controller = WindowCompat.getInsetsController(window, view)
                     controller.isAppearanceLightStatusBars = !isDark
                     controller.isAppearanceLightNavigationBars = !isDark
+                    onDispose {}
                 }
             }
             ZmailDesignTheme(themeMode = settings.themeMode) {
@@ -141,6 +142,7 @@ class MainActivity : ComponentActivity() {
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route
                 val showBottomBar = TopTab.entries.any { it.route == currentRoute }
+                var pendingOpenAccount by remember { mutableStateOf<Pair<Long, String>?>(null) }
 
                 LaunchedEffect(pendingOAuthCallback) {
                     if (pendingOAuthCallback != null && currentRoute != TopTab.MAINTENANCE.route) {
@@ -205,7 +207,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onCompose = {
                                         navController.navigate("composer?mode=${ComposeMode.NEW.name}&replyMessageId=-1")
-                                    }
+                                    },
+                                    pendingOpenAccount = pendingOpenAccount,
+                                    onConsumeOpenAccount = { pendingOpenAccount = null }
                                 )
                             }
                             composable(
@@ -229,7 +233,18 @@ class MainActivity : ComponentActivity() {
                                 ComposerScreen(onClose = { navController.popBackStack() })
                             }
                             composable(TopTab.ACCOUNTS.route) {
-                                AccountsScreen()
+                                AccountsScreen(
+                                    onOpenAccount = { accountId, email ->
+                                        pendingOpenAccount = accountId to email
+                                        navController.navigate(TopTab.INBOX.route) {
+                                            popUpTo(navController.graph.findStartDestination().id) {
+                                                saveState = true
+                                            }
+                                            launchSingleTop = true
+                                            restoreState = true
+                                        }
+                                    }
+                                )
                             }
                             composable(TopTab.MAINTENANCE.route) {
                                 MaintenanceScreen(

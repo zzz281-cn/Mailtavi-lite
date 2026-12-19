@@ -18,8 +18,14 @@ class ProxyResolverHelper @Inject constructor(
     private val database: ZmailDatabase,
     private val appPreferences: AppPreferences
 ) {
-    suspend fun resolveFor(email: String, accountOverride: String?, groupId: Long): ProxyConfig {
-        val groups = database.groupDao().getAll().associateBy { it.id }
+    suspend fun resolveFor(
+        email: String,
+        accountOverride: String?,
+        groupId: Long,
+        cachedGroups: Map<Long, GroupEntity>? = null,
+        cachedGlobalProxy: String? = null
+    ): ProxyConfig {
+        val groups = cachedGroups ?: database.groupDao().getAll().associateBy { it.id }
         val chain = buildList {
             var current: GroupEntity? = groups[groupId]
             var depth = 0
@@ -29,7 +35,7 @@ class ProxyResolverHelper @Inject constructor(
                 depth++
             }
         }
-        val globalProxy = appPreferences.snapshot().globalProxyUrl
+        val globalProxy = cachedGlobalProxy ?: appPreferences.snapshot().globalProxyUrl
         return ProxyTemplateResolver.resolveProxyUrl(
             email = email,
             accountProxyOverride = accountOverride,

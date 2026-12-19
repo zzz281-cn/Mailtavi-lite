@@ -16,14 +16,18 @@ import com.zmail.core.model.MailProtocol
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.SecretType
 import com.zmail.core.model.SyncTier
+import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.storage.AccountAliasEntity
+import com.zmail.core.storage.AccountCategoryCounts
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AccountTagCrossRef
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.GroupWithCount
+import com.zmail.core.storage.ProviderCountItem
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.TagEntity
+import com.zmail.core.storage.TagWithCount
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.BackupCoordinator
 import com.zmail.core.sync.BatchAccountImporter
@@ -31,7 +35,9 @@ import com.zmail.core.sync.BatchImportSummary
 import com.zmail.core.sync.BatchSyncProgress
 import com.zmail.core.sync.TieredSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,18 +45,67 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+enum class AccountStatusFilter(val displayName: String, val sqlMode: String?) {
+    ALL("全部状态", null),
+    ACTIVE("正常", "ACTIVE"),
+    ISSUES("全部异常", "ISSUES"),
+    AUTH_EXPIRED("授权失效", "AUTH_EXPIRED"),
+    ERROR("连接异常", "ERROR"),
+    EXPIRING("Token 临期≤7天", "EXPIRING"),
+    DISABLED("已停用", "DISABLED")
+}
+
+enum class ProxyFilter(val displayName: String, val sqlMode: String?) {
+    ALL("全部路由", null),
+    CUSTOM("独立代理", "CUSTOM"),
+    DEFAULT("默认/继承", "DEFAULT")
+}
+
+enum class AccountSortMode(val displayName: String, val sqlMode: String) {
+    TIER("层级优先", "TIER"),
+    UNREAD("未读优先", "UNREAD"),
+    LAST_SYNC("最近同步", "LAST_SYNC"),
+    EXPIRING("临期优先", "EXPIRING"),
+    EMAIL("邮箱 A-Z", "EMAIL")
+}
+
 data class AccountsFilter(
     val groupId: Long? = null,
     val tier: SyncTier? = null,
-    val status: AccountStatus? = null,
+    val statusFilter: AccountStatusFilter = AccountStatusFilter.ALL,
+    val providerPreset: String? = null,
+    val proxyFilter: ProxyFilter = ProxyFilter.ALL,
     val tagId: Long? = null,
-    val search: String = ""
-)
+    val search: String = "",
+    val sortMode: AccountSortMode = AccountSortMode.TIER
+) {
+    val advancedFilterCount: Int
+        get() = listOfNotNull(
+            groupId,
+            tagId,
+            providerPreset,
+            proxyFilter.takeIf { it != ProxyFilter.ALL },
+            tier.takeIf { it == SyncTier.P2_DORMANT },
+            statusFilter.takeIf { it != AccountStatusFilter.ALL && it != AccountStatusFilter.ISSUES }
+        ).size
+
+    val hasAnyFilter: Boolean
+        get() = search.isNotBlank() ||
+            groupId != null ||
+            tier != null ||
+            statusFilter != AccountStatusFilter.ALL ||
+            providerPreset != null ||
+            proxyFilter != ProxyFilter.ALL ||
+            tagId != null
+}
 
 @HiltViewModel
 class AccountsViewModel @Inject constructor(
@@ -87,24 +142,101 @@ class AccountsViewModel @Inject constructor(
         .observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val tagsWithCounts: StateFlow<List<TagWithCount>> = database.tagDao()
+        .observeAllWithCounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val categoryCounts: StateFlow<AccountCategoryCounts> = database.accountDao()
+        .observeCategoryCounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountCategoryCounts())
+
+    val providerCounts: StateFlow<List<ProviderCountItem>> = database.accountDao()
+        .observeProviderCounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val expiringCount: StateFlow<Int> = database.accountDao()
+        .observeExpiringOutlookCount(System.currentTimeMillis() + EXPIRING_WINDOW_MS)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     val totalCount: StateFlow<Int> = database.accountDao()
         .observeTotalCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val accountsPaging: Flow<PagingData<com.zmail.core.storage.AccountListItem>> = _filter
-        .flatMapLatest { f ->
+    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
+    val accountsPaging: Flow<PagingData<com.zmail.core.storage.AccountListItem>> = combine(
+        _filter,
+        _filter.map { it.search.trim() }.debounce(250L).distinctUntilChanged(),
+        groups
+    ) { f, debouncedSearch, allGroups ->
+        val expandedIds = f.groupId?.let { expandDescendantGroupIds(it, allGroups) }.orEmpty()
+        Triple(f.copy(search = debouncedSearch), f.groupId != null, expandedIds)
+    }
+        .distinctUntilChanged()
+        .flatMapLatest { (f, hasGroupFilter, expandedIds) ->
             Pager(PagingConfig(pageSize = 40, enablePlaceholders = false)) {
                 database.accountDao().pagingAccounts(
-                    groupId = f.groupId,
+                    hasGroupFilter = hasGroupFilter,
+                    groupIds = expandedIds.ifEmpty { listOf(-1L) },
                     syncTier = f.tier?.name,
-                    status = f.status?.name,
+                    statusMode = f.statusFilter.sqlMode,
+                    expiringBeforeUtc = System.currentTimeMillis() + EXPIRING_WINDOW_MS,
+                    providerPreset = f.providerPreset,
+                    proxyFilter = f.proxyFilter.sqlMode,
                     tagId = f.tagId,
-                    search = f.search.trim()
+                    search = f.search,
+                    sortMode = f.sortMode.sqlMode
                 )
             }.flow
         }
         .cachedIn(viewModelScope)
+
+    private fun validateProxyTemplate(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return runCatching {
+            ProxyTemplateResolver.resolveProxyUrl("test@example.com", trimmed, emptyList(), null)
+        }.exceptionOrNull()?.message
+    }
+
+    private fun expandDescendantGroupIds(rootId: Long, allGroups: List<GroupWithCount>): List<Long> {
+        val childrenByParent = allGroups.groupBy { it.parentId }
+        val result = mutableListOf<Long>()
+        val visited = mutableSetOf<Long>()
+        val queue = ArrayDeque<Long>()
+        queue.add(rootId)
+        while (queue.isNotEmpty()) {
+            val current = queue.removeFirst()
+            if (!visited.add(current)) continue
+            result += current
+            childrenByParent[current]?.forEach { child ->
+                if (child.id !in visited) queue.add(child.id)
+            }
+        }
+        return result
+    }
+
+    fun selectQuickViewAll() {
+        _filter.value = _filter.value.copy(tier = null, statusFilter = AccountStatusFilter.ALL)
+        clearSelection()
+    }
+
+    fun selectQuickViewTier(tier: SyncTier) {
+        val cur = _filter.value
+        val nextTier = if (cur.tier == tier && cur.statusFilter == AccountStatusFilter.ALL) null else tier
+        _filter.value = cur.copy(tier = nextTier, statusFilter = AccountStatusFilter.ALL)
+        clearSelection()
+    }
+
+    fun selectQuickViewIssues() {
+        val cur = _filter.value
+        val nextStatus = if (cur.statusFilter == AccountStatusFilter.ISSUES && cur.tier == null) {
+            AccountStatusFilter.ALL
+        } else {
+            AccountStatusFilter.ISSUES
+        }
+        _filter.value = cur.copy(tier = null, statusFilter = nextStatus)
+        clearSelection()
+    }
 
     fun setGroupFilter(groupId: Long?) {
         _filter.value = _filter.value.copy(groupId = groupId)
@@ -116,13 +248,32 @@ class AccountsViewModel @Inject constructor(
         clearSelection()
     }
 
-    fun setStatusFilter(status: AccountStatus?) {
-        _filter.value = _filter.value.copy(status = status)
+    fun setStatusFilter(statusFilter: AccountStatusFilter) {
+        _filter.value = _filter.value.copy(statusFilter = statusFilter)
         clearSelection()
+    }
+
+    fun setProviderFilter(providerPreset: String?) {
+        _filter.value = _filter.value.copy(providerPreset = providerPreset)
+        clearSelection()
+    }
+
+    fun setProxyFilter(proxyFilter: ProxyFilter) {
+        _filter.value = _filter.value.copy(proxyFilter = proxyFilter)
+        clearSelection()
+    }
+
+    fun setSortMode(sortMode: AccountSortMode) {
+        _filter.value = _filter.value.copy(sortMode = sortMode)
     }
 
     fun setTagFilter(tagId: Long?) {
         _filter.value = _filter.value.copy(tagId = tagId)
+        clearSelection()
+    }
+
+    fun resetAllFilters() {
+        _filter.value = AccountsFilter(sortMode = _filter.value.sortMode)
         clearSelection()
     }
 
@@ -168,16 +319,18 @@ class AccountsViewModel @Inject constructor(
     fun saveAccountAliasesAndRemarks(accountId: Long, remarks: String, aliasesMultiline: String) {
         viewModelScope.launch {
             val acc = database.accountDao().getById(accountId) ?: return@launch
-            database.accountDao().update(acc.copy(remarks = remarks.trim(), updatedAt = System.currentTimeMillis()))
-            val aliasDao = database.aliasDao()
-            aliasDao.deleteForAccount(accountId)
-            aliasesMultiline.lineSequence()
-                .map { it.trim().lowercase() }
-                .filter { '@' in it }
-                .distinct()
-                .forEach { alias ->
-                    aliasDao.insertIgnore(AccountAliasEntity(accountId = accountId, aliasEmail = alias))
-                }
+            database.withTransaction {
+                database.accountDao().update(acc.copy(remarks = remarks.trim(), updatedAt = System.currentTimeMillis()))
+                val aliasDao = database.aliasDao()
+                aliasDao.deleteForAccount(accountId)
+                aliasesMultiline.lineSequence()
+                    .map { it.trim().lowercase() }
+                    .filter { '@' in it }
+                    .distinct()
+                    .forEach { alias ->
+                        aliasDao.insertIgnore(AccountAliasEntity(accountId = accountId, aliasEmail = alias))
+                    }
+            }
             _message.value = "已更新别名与备注"
         }
     }
@@ -206,6 +359,12 @@ class AccountsViewModel @Inject constructor(
         if (!cur.add(id)) cur.remove(id)
         _selectedIds.value = cur
         if (cur.isNotEmpty()) _selectionMode.value = true
+    }
+
+    fun selectAll(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        _selectedIds.value = ids.toSet()
+        _selectionMode.value = true
     }
 
     fun clearSelection() {
@@ -240,6 +399,11 @@ class AccountsViewModel @Inject constructor(
     fun batchSetProxy(proxyUrl: String?) {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
+        val err = validateProxyTemplate(proxyUrl)
+        if (err != null) {
+            _message.value = "代理格式无效：$err"
+            return
+        }
         viewModelScope.launch {
             val normalized = proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
             ids.chunked(500).forEach { chunk ->
@@ -270,9 +434,7 @@ class AccountsViewModel @Inject constructor(
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            ids.chunked(500).forEach { chunk ->
-                database.accountDao().deleteByIds(chunk)
-            }
+            syncCoordinator.deleteAccountsWithCleanup(ids)
             _message.value = "已删除 ${ids.size} 个账号"
             clearSelection()
         }
@@ -339,12 +501,18 @@ class AccountsViewModel @Inject constructor(
                 imapPort = imapPort,
                 imapUseTls = useTls
             )
-            val result = syncCoordinator.testConnection(
-                account = draftAccount,
-                credentials = AccountCredentials(email = email.trim(), password = password),
-                groupId = groupId
-            )
-            _testResult.value = result
+            try {
+                val result = syncCoordinator.testConnection(
+                    account = draftAccount,
+                    credentials = AccountCredentials(email = email.trim(), password = password),
+                    groupId = groupId
+                )
+                _testResult.value = result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _testResult.value = ConnectionTestResult(false, e.message ?: "连接测试失败")
+            }
         }
     }
 
@@ -361,13 +529,24 @@ class AccountsViewModel @Inject constructor(
         useTls: Boolean,
         groupId: Long,
         tier: SyncTier,
-        proxyOverride: String?
+        proxyOverride: String?,
+        smtpHost: String = preset.smtpHost,
+        smtpPort: Int = preset.smtpPort,
+        smtpUseTls: Boolean = preset.smtpUseTls
     ) {
         viewModelScope.launch {
             val cleanEmail = email.trim().lowercase()
             if (cleanEmail.isEmpty() || '@' !in cleanEmail) {
                 _message.value = "请输入有效邮箱地址"
                 return@launch
+            }
+            val proxyErr = validateProxyTemplate(proxyOverride)
+            if (proxyErr != null) {
+                _message.value = "代理格式无效：$proxyErr"
+                return@launch
+            }
+            val resolvedSmtpHost = smtpHost.trim().ifBlank {
+                if (imapHost.isNotBlank()) imapHost.trim().replaceFirst("imap.", "smtp.") else preset.smtpHost
             }
             val entity = AccountEntity(
                 groupId = groupId,
@@ -381,9 +560,9 @@ class AccountsViewModel @Inject constructor(
                 imapHost = imapHost.trim(),
                 imapPort = imapPort,
                 imapUseTls = useTls,
-                smtpHost = preset.smtpHost,
-                smtpPort = preset.smtpPort,
-                smtpUseTls = preset.smtpUseTls
+                smtpHost = resolvedSmtpHost,
+                smtpPort = smtpPort,
+                smtpUseTls = smtpUseTls
             )
             val id = database.accountDao().insertIgnore(entity)
             if (id <= 0L) {
@@ -420,6 +599,11 @@ class AccountsViewModel @Inject constructor(
     fun createGroup(name: String, parentId: Long?, proxyUrl: String?) {
         val clean = name.trim()
         if (clean.isEmpty()) return
+        val proxyErr = validateProxyTemplate(proxyUrl)
+        if (proxyErr != null) {
+            _message.value = "分组代理格式无效：$proxyErr"
+            return
+        }
         viewModelScope.launch {
             database.groupDao().insert(
                 GroupEntity(
@@ -432,11 +616,31 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
+    fun updateGroupProxy(groupId: Long, proxyUrl: String?) {
+        val proxyErr = validateProxyTemplate(proxyUrl)
+        if (proxyErr != null) {
+            _message.value = "分组代理格式无效：$proxyErr"
+            return
+        }
+        viewModelScope.launch {
+            val existing = database.groupDao().getById(groupId) ?: return@launch
+            val clean = proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
+            database.groupDao().update(existing.copy(proxyUrl = clean))
+            _message.value = if (clean == null) "已清除分组「${existing.name}」代理" else "已更新分组「${existing.name}」代理"
+        }
+    }
+
     fun deleteGroup(groupId: Long) {
         if (groupId == 1L) return
         viewModelScope.launch {
-            database.groupDao().deleteNonDefault(groupId)
-            _message.value = "已删除分组（所属账号移回默认分组）"
+            database.withTransaction {
+                database.groupDao().detachChildren(groupId)
+                database.groupDao().deleteNonDefault(groupId)
+            }
+            if (_filter.value.groupId == groupId) {
+                _filter.value = _filter.value.copy(groupId = null)
+            }
+            _message.value = "已删除分组（所属账号移回默认分组，子分组提升为顶层）"
         }
     }
 
@@ -446,5 +650,9 @@ class AccountsViewModel @Inject constructor(
 
     fun consumeMessage() {
         _message.value = null
+    }
+
+    companion object {
+        const val EXPIRING_WINDOW_MS = 7L * 24 * 60 * 60 * 1000L
     }
 }

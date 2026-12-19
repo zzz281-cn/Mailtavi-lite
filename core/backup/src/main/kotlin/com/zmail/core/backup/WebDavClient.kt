@@ -11,6 +11,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -23,7 +24,7 @@ class WebDavClient(
 ) {
     private val octetMedia = "application/octet-stream".toMediaType()
     private val xmlMedia = "application/xml; charset=utf-8".toMediaType()
-    private val hrefRegex = Regex("<(?:[A-Za-z0-9_]+:)?href>([^<]+)</(?:[A-Za-z0-9_]+:)?href>", RegexOption.IGNORE_CASE)
+    private val hrefRegex = Regex("<(?:[A-Za-z0-9_]+:)?href(?:\\s[^>]*)?>([^<]+)</(?:[A-Za-z0-9_]+:)?href>", RegexOption.IGNORE_CASE)
 
     suspend fun testWritable(
         dirUrl: String,
@@ -31,12 +32,12 @@ class WebDavClient(
         password: String,
         proxy: ProxyConfig = ProxyConfig.DIRECT
     ): WebDavTestResult = withContext(Dispatchers.IO) {
-        val cleanDir = normalizeDirUrl(dirUrl)
-        val probeName = ".zmail_probe_${UUID.randomUUID().toString().take(8)}.tmp"
-        val probeUrl = "$cleanDir/$probeName"
-        val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
-
         try {
+            val cleanDir = normalizeDirUrl(dirUrl)
+            val probeName = ".zmail_probe_${UUID.randomUUID().toString().take(8)}.tmp"
+            val probeUrl = "$cleanDir/$probeName"
+            val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
+
             val putReq = Request.Builder()
                 .url(probeUrl)
                 .applyAuth(username, password)
@@ -54,6 +55,8 @@ class WebDavClient(
                 .build()
             runCatching { client.newCall(delReq).execute().close() }
             WebDavTestResult(true, "WebDAV 目录可写，验证成功")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             WebDavTestResult(false, "WebDAV 连接失败: ${e.message ?: "未知错误"}")
         }
@@ -67,7 +70,9 @@ class WebDavClient(
         password: String,
         proxy: ProxyConfig = ProxyConfig.DIRECT
     ): String = withContext(Dispatchers.IO) {
-        val targetUrl = "${normalizeDirUrl(dirUrl)}/$filename"
+        val safeName = filename.substringAfterLast('/').substringAfterLast('\\')
+        val encodedName = URLEncoder.encode(safeName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val targetUrl = "${normalizeDirUrl(dirUrl)}/$encodedName"
         val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val req = Request.Builder()
             .url(targetUrl)
@@ -125,7 +130,8 @@ class WebDavClient(
         proxy: ProxyConfig = ProxyConfig.DIRECT
     ): ByteArray = withContext(Dispatchers.IO) {
         val safeName = filename.substringAfterLast('/').substringAfterLast('\\')
-        val targetUrl = "${normalizeDirUrl(dirUrl)}/$safeName"
+        val encodedName = URLEncoder.encode(safeName, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val targetUrl = "${normalizeDirUrl(dirUrl)}/$encodedName"
         val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
         val req = Request.Builder()
             .url(targetUrl)

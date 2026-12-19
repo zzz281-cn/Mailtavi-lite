@@ -83,11 +83,18 @@ object ImapResponseParser {
         return ImapLine(sb.toString(), literals)
     }
 
-    fun parseListLine(line: String): RemoteFolderInfo? {
-        val m = LIST_REGEX.find(line) ?: return null
+    fun parseListLine(line: String): RemoteFolderInfo? = parseListLine(ImapLine(line))
+
+    fun parseListLine(line: ImapLine): RemoteFolderInfo? {
+        val m = LIST_REGEX.find(line.text) ?: return null
         val flagsStr = m.groupValues[1].lowercase()
         val selectable = "\\noselect" !in flagsStr && "\\nonexistent" !in flagsStr
-        val rawName = unquoteImapString(m.groupValues[2].trim())
+        val rawTarget = m.groupValues[2].trim()
+        val rawName = if (LITERAL_REGEX.matches(rawTarget) && line.literals.isNotEmpty()) {
+            String(line.literals.last(), StandardCharsets.UTF_8)
+        } else {
+            unquoteImapString(rawTarget)
+        }
         val displayName = ModifiedUtf7.decode(rawName)
         val role = detectFolderRole(rawName, displayName, flagsStr)
         return RemoteFolderInfo(

@@ -91,22 +91,24 @@ class RoutedSocketFactory(
         targetPort: Int,
         proxy: ProxyConfig,
         useImplicitTls: Boolean = false,
-        pinnedSha256: String? = null
+        pinnedSha256: String? = null,
+        connectTimeoutOverrideMs: Int? = null
     ): RoutedStream {
+        val effectiveConnectTimeout = connectTimeoutOverrideMs?.takeIf { it > 0 } ?: connectTimeoutMs
         val tcpSocket = when (proxy.type) {
             ProxyType.DIRECT -> {
                 Socket().apply {
                     soTimeout = readTimeoutMs
-                    connect(InetSocketAddress(targetHost, targetPort), connectTimeoutMs)
+                    connect(InetSocketAddress(targetHost, targetPort), effectiveConnectTimeout)
                 }
             }
 
             ProxyType.SOCKS5, ProxyType.SOCKS5H -> {
-                connectViaSocks5(targetHost, targetPort, proxy)
+                connectViaSocks5(targetHost, targetPort, proxy, effectiveConnectTimeout)
             }
 
             ProxyType.HTTP -> {
-                connectViaHttpTunnel(targetHost, targetPort, proxy)
+                connectViaHttpTunnel(targetHost, targetPort, proxy, effectiveConnectTimeout)
             }
         }
 
@@ -137,12 +139,13 @@ class RoutedSocketFactory(
     private fun connectViaSocks5(
         targetHost: String,
         targetPort: Int,
-        proxy: ProxyConfig
+        proxy: ProxyConfig,
+        effectiveConnectTimeoutMs: Int
     ): Socket {
         val socket = Socket()
         try {
             socket.soTimeout = readTimeoutMs
-            socket.connect(InetSocketAddress(proxy.host, proxy.port), connectTimeoutMs)
+            socket.connect(InetSocketAddress(proxy.host, proxy.port), effectiveConnectTimeoutMs)
             val input = socket.inputStream
             val output = socket.outputStream
 
@@ -239,12 +242,13 @@ class RoutedSocketFactory(
     private fun connectViaHttpTunnel(
         targetHost: String,
         targetPort: Int,
-        proxy: ProxyConfig
+        proxy: ProxyConfig,
+        effectiveConnectTimeoutMs: Int
     ): Socket {
         val socket = Socket()
         try {
             socket.soTimeout = readTimeoutMs
-            socket.connect(InetSocketAddress(proxy.host, proxy.port), connectTimeoutMs)
+            socket.connect(InetSocketAddress(proxy.host, proxy.port), effectiveConnectTimeoutMs)
             val out = socket.outputStream
             val input = socket.inputStream
             val reqBuilder = StringBuilder()

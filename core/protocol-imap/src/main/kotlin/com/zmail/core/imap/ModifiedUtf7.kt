@@ -29,8 +29,11 @@ object ModifiedUtf7 {
                 val b64Modified = input.substring(i + 1, end).replace(',', '/')
                 val paddedLen = (4 - (b64Modified.length % 4)) % 4
                 val b64 = b64Modified + "=".repeat(paddedLen)
-                val bytes = Base64.getDecoder().decode(b64)
-                out.append(String(bytes, StandardCharsets.UTF_16BE))
+                val decoded = runCatching {
+                    val bytes = Base64.getDecoder().decode(b64)
+                    String(bytes, StandardCharsets.UTF_16BE)
+                }.getOrElse { input.substring(i, end + 1) }
+                out.append(decoded)
             }
             i = end + 1
         }

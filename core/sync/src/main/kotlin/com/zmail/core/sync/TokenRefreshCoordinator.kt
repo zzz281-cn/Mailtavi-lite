@@ -11,7 +11,9 @@ import com.zmail.core.model.SecretType
 import com.zmail.core.model.SyncTier
 import com.zmail.core.network.BucketedRateLimiter
 import com.zmail.core.storage.AccountEntity
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.FolderEntity
+import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.CancellationException
@@ -48,7 +50,9 @@ class TokenRefreshCoordinator @Inject constructor(
     private val secretRepository: SecretRepository,
     private val oauthClient: OutlookOAuthClient,
     private val proxyResolver: ProxyResolverHelper,
-    private val rateLimiter: BucketedRateLimiter
+    private val rateLimiter: BucketedRateLimiter,
+    private val hybridBackend: HybridMailBackend,
+    private val appPreferences: AppPreferences
 ) {
     suspend fun getExpiringCandidateIds(daysAhead: Int = 7): List<Long> = withContext(Dispatchers.IO) {
         val threshold = System.currentTimeMillis() + daysAhead * 24L * 60 * 60 * 1000L
@@ -56,74 +60,91 @@ class TokenRefreshCoordinator @Inject constructor(
     }
 
     suspend fun refreshSingleAccount(accountId: Long): TokenRefreshItemReport = withContext(Dispatchers.IO) {
-        val account = database.accountDao().getById(accountId)
-            ?: return@withContext TokenRefreshItemReport(accountId, "", false, error = "账号不存在")
-        val now = System.currentTimeMillis()
-        try {
-            val refreshToken = secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN)
-                ?: return@withContext TokenRefreshItemReport(accountId, account.email, false, error = "缺少 Refresh Token")
-            val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
-            val imapScopeMode = account.preferredChannel == PreferredChannel.IMAP.name
-            val outcome = rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
-                oauthClient.refreshToken(
-                    clientId = account.clientId,
-                    refreshToken = refreshToken,
-                    imapScopeMode = imapScopeMode,
-                    proxy = proxy
+        refreshSingleAccountInternal(accountId, cachedGroups = null, cachedGlobalProxy = null)
+    }
+
+    private suspend fun refreshSingleAccountInternal(
+        accountId: Long,
+        cachedGroups: Map<Long, GroupEntity>?,
+        cachedGlobalProxy: String?
+    ): TokenRefreshItemReport =
+        hybridBackend.withAccountTokenLock(accountId) {
+            val account = database.accountDao().getById(accountId)
+                ?: return@withAccountTokenLock TokenRefreshItemReport(accountId, "", false, error = "账号不存在")
+            val now = System.currentTimeMillis()
+            try {
+                val refreshToken = secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN)
+                    ?: return@withAccountTokenLock TokenRefreshItemReport(accountId, account.email, false, error = "缺少 Refresh Token")
+                val proxy = proxyResolver.resolveFor(
+                    email = account.email,
+                    accountOverride = account.proxyUrlOverride,
+                    groupId = account.groupId,
+                    cachedGroups = cachedGroups,
+                    cachedGlobalProxy = cachedGlobalProxy
                 )
-            }
-            secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
-            database.accountDao().updateAccessTokenCache(
-                account.id,
-                now + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L,
-                now
-            )
-            if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
-                secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
-                database.accountDao().updateTokenRefreshResult(
-                    accountId = account.id,
-                    rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
-                    lastRefreshAt = now,
-                    lastRotatedAt = now,
-                    status = AccountStatus.ACTIVE.name,
-                    error = null
+                val imapScopeMode = account.preferredChannel == PreferredChannel.IMAP.name
+                val scopeTag = if (imapScopeMode) "IMAP" else "GRAPH"
+                val outcome = rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
+                    oauthClient.refreshToken(
+                        clientId = account.clientId,
+                        refreshToken = refreshToken,
+                        imapScopeMode = imapScopeMode,
+                        proxy = proxy
+                    )
+                }
+                secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
+                database.accountDao().updateAccessTokenCache(
+                    account.id,
+                    now + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L,
+                    scopeTag,
+                    now
                 )
-            } else {
-                // Microsoft didn't rotate RT — keep existing expiry anchor so tomorrow checks it again
+                if (outcome.rotated && !outcome.newRefreshToken.isNullOrBlank()) {
+                    secretRepository.putSecret(account.id, SecretType.REFRESH_TOKEN, outcome.newRefreshToken!!)
+                    database.accountDao().updateTokenRefreshResult(
+                        accountId = account.id,
+                        rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
+                        lastRefreshAt = now,
+                        lastRotatedAt = now,
+                        status = AccountStatus.ACTIVE.name,
+                        error = null
+                    )
+                } else {
+                    // Microsoft didn't rotate RT — keep existing expiry anchor so tomorrow checks it again
+                    database.accountDao().updateTokenRefreshResult(
+                        accountId = account.id,
+                        rtExpiresAt = account.rtExpiresAt,
+                        lastRefreshAt = now,
+                        lastRotatedAt = account.lastRotatedAt,
+                        status = AccountStatus.ACTIVE.name,
+                        error = null
+                    )
+                }
+                TokenRefreshItemReport(account.id, account.email, true, rotated = outcome.rotated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OAuthInvalidGrantException) {
                 database.accountDao().updateTokenRefreshResult(
                     accountId = account.id,
                     rtExpiresAt = account.rtExpiresAt,
                     lastRefreshAt = now,
                     lastRotatedAt = account.lastRotatedAt,
-                    status = AccountStatus.ACTIVE.name,
-                    error = null
+                    status = AccountStatus.AUTH_EXPIRED.name,
+                    error = e.message?.take(180)
                 )
+                TokenRefreshItemReport(account.id, account.email, false, error = e.message)
+            } catch (e: Exception) {
+                database.accountDao().updateTokenRefreshResult(
+                    accountId = account.id,
+                    rtExpiresAt = account.rtExpiresAt,
+                    lastRefreshAt = now,
+                    lastRotatedAt = account.lastRotatedAt,
+                    status = AccountStatus.ERROR.name,
+                    error = e.message?.take(180)
+                )
+                TokenRefreshItemReport(account.id, account.email, false, error = e.message)
             }
-            TokenRefreshItemReport(account.id, account.email, true, rotated = outcome.rotated)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: OAuthInvalidGrantException) {
-            database.accountDao().updateTokenRefreshResult(
-                accountId = account.id,
-                rtExpiresAt = account.rtExpiresAt,
-                lastRefreshAt = now,
-                lastRotatedAt = account.lastRotatedAt,
-                status = AccountStatus.AUTH_EXPIRED.name,
-                error = e.message?.take(180)
-            )
-            TokenRefreshItemReport(account.id, account.email, false, error = e.message)
-        } catch (e: Exception) {
-            database.accountDao().updateTokenRefreshResult(
-                accountId = account.id,
-                rtExpiresAt = account.rtExpiresAt,
-                lastRefreshAt = now,
-                lastRotatedAt = account.lastRotatedAt,
-                status = AccountStatus.ERROR.name,
-                error = e.message?.take(180)
-            )
-            TokenRefreshItemReport(account.id, account.email, false, error = e.message)
         }
-    }
 
     fun refreshBatch(accountIds: List<Long>): Flow<TokenRefreshBatchProgress> = flow {
         val total = accountIds.size
@@ -132,10 +153,16 @@ class TokenRefreshCoordinator @Inject constructor(
         var unrotated = 0
         var failed = 0
         emit(TokenRefreshBatchProgress(total, 0, 0, 0, 0))
+        val cachedGroups = withContext(Dispatchers.IO) { database.groupDao().getAll().associateBy { it.id } }
+        val cachedGlobalProxy = withContext(Dispatchers.IO) { appPreferences.snapshot().globalProxyUrl }
 
         for (chunk in accountIds.chunked(6)) {
             val reports = coroutineScope {
-                chunk.map { id -> async(Dispatchers.IO) { refreshSingleAccount(id) } }.awaitAll()
+                chunk.map { id ->
+                    async(Dispatchers.IO) {
+                        refreshSingleAccountInternal(id, cachedGroups, cachedGlobalProxy)
+                    }
+                }.awaitAll()
             }
             for (r in reports) {
                 completed++
@@ -172,6 +199,9 @@ class TokenRefreshCoordinator @Inject constructor(
                 imapScopeMode = imapScopeMode
             )
             val now = System.currentTimeMillis()
+            val channel = if (imapScopeMode) PreferredChannel.IMAP.name else PreferredChannel.GRAPH.name
+            val scopeTag = if (imapScopeMode) "IMAP" else "GRAPH"
+            val tokenExpiresAt = now + outcome.expiresInSeconds.coerceAtLeast(60L) * 1000L
             val accountDao = database.accountDao()
             val existing = accountDao.getByEmail(email)
             val accountId = if (existing != null) {
@@ -179,6 +209,9 @@ class TokenRefreshCoordinator @Inject constructor(
                     existing.copy(
                         protocol = MailProtocol.OUTLOOK_GRAPH.name,
                         clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
+                        preferredChannel = channel,
+                        tokenScopePref = scopeTag,
+                        accessTokenExpiresAt = tokenExpiresAt,
                         rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
                         lastRefreshAt = now,
                         lastRotatedAt = now,
@@ -205,11 +238,15 @@ class TokenRefreshCoordinator @Inject constructor(
                         smtpPort = ProviderPreset.OUTLOOK.smtpPort,
                         smtpUseTls = false,
                         clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
+                        preferredChannel = channel,
+                        tokenScopePref = scopeTag,
+                        accessTokenExpiresAt = tokenExpiresAt,
                         rtExpiresAt = now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS,
                         lastRefreshAt = now,
                         lastRotatedAt = now
                     )
                 )
+                if (id <= 0L) error("保存账号失败")
                 database.folderDao().insertIgnore(
                     FolderEntity(accountId = id, remoteName = "INBOX", displayName = "收件箱", role = FolderRole.INBOX.name)
                 )

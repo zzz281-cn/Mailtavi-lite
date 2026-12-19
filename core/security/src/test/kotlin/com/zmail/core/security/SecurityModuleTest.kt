@@ -75,4 +75,18 @@ class SecurityModuleTest {
         store.remove(token)
         assertNull(store.get(token))
     }
+
+    @Test
+    fun `preserves style combinators and strips spaced url inline style`() {
+        val raw = """
+            <style>div > p { color: red; }</style>
+            <div style="background: url (https://evil.com/pixel.png)">hi</div>
+            <p style="color: blue;">ok</p>
+        """.trimIndent()
+
+        val result = HtmlSanitizer.sanitize(raw, token = "tok_css")
+        assertTrue("Expected '>' combinator to remain unescaped", result.html.contains("div > p"))
+        assertFalse(result.html.contains("evil.com"))
+        assertTrue(result.html.contains("color: blue"))
+    }
 }

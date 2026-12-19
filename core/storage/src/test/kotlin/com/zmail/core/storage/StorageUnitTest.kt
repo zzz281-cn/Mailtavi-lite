@@ -18,7 +18,7 @@ class StorageUnitTest {
         assertTrue("482910" in tokens)
 
         val fts = CjkFtsTokenizer.buildFtsQuery("验证码 GitHub")
-        assertTrue(fts != null && fts.contains("验证") && fts.contains("github"))
+        assertEquals("\"验证*\" \"证码*\" \"github*\"", fts)
         assertNull(CjkFtsTokenizer.buildFtsQuery("码"))
     }
 

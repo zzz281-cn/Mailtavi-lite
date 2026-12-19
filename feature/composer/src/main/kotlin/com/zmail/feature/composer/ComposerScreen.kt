@@ -83,7 +83,7 @@ fun ComposerScreen(
     val subject by viewModel.subject.collectAsStateWithLifecycle()
     val body by viewModel.body.collectAsStateWithLifecycle()
     val attachments by viewModel.attachments.collectAsStateWithLifecycle()
-    val sending by viewModel.sending.collectAsStateWithLifecycle()
+    val busy by viewModel.busy.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -149,7 +149,7 @@ fun ComposerScreen(
                     icon = Icons.Default.Drafts,
                     contentDescription = "草稿箱",
                     onClick = { showDraftsSheet = true },
-                    enabled = !sending,
+                    enabled = !busy,
                     containerColor = if (drafts.isNotEmpty()) colors.primarySoft else colors.card,
                     tint = if (drafts.isNotEmpty()) colors.primary else colors.inkPrimary
                 )
@@ -157,20 +157,21 @@ fun ComposerScreen(
                     icon = Icons.Default.Save,
                     contentDescription = "保存草稿",
                     onClick = { viewModel.saveDraft() },
-                    enabled = !sending,
+                    enabled = !busy,
                     containerColor = colors.card
                 )
                 ZmailCircleIconButton(
                     icon = Icons.Default.AttachFile,
                     contentDescription = "添加附件",
                     onClick = { attachPicker.launch(arrayOf("*/*")) },
-                    enabled = !sending,
+                    enabled = !busy,
                     containerColor = colors.card
                 )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (sending) colors.primary.copy(alpha = 0.6f) else colors.primary,
-                    onClick = { if (!sending) viewModel.send(onQueued = onClose) }
+                    color = if (busy) colors.primary.copy(alpha = 0.6f) else colors.primary,
+                    enabled = !busy,
+                    onClick = { viewModel.send(onQueued = onClose) }
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -192,7 +193,7 @@ fun ComposerScreen(
                 }
             }
 
-            if (sending) {
+            if (busy) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,7 +240,7 @@ fun ComposerScreen(
                                 )
                                 if (selectedAccount != null) {
                                     ZmailPillBadge(
-                                        text = if (selectedAccount.protocol == "OUTLOOK_GRAPH") "Graph" else "SMTP",
+                                        text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
                                         containerColor = colors.primarySoft,
                                         contentColor = colors.primary
                                     )

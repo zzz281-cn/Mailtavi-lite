@@ -1,7 +1,9 @@
 package com.zmail.core.sync
 
 import androidx.room.withTransaction
+import com.zmail.core.graph.OAuthInvalidGrantException
 import com.zmail.core.graph.RoutedOkHttpFactory
+import com.zmail.core.imap.ImapAuthException
 import com.zmail.core.model.AccountCredentials
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.BodyState
@@ -24,6 +26,7 @@ import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.AttachmentEntity
 import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.CjkFtsTokenizer
+import com.zmail.core.storage.DraftAttachmentRefs
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.MessageEntity
@@ -45,6 +48,7 @@ import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -82,27 +86,40 @@ class TieredSyncCoordinator @Inject constructor(
     private val rateLimiter: BucketedRateLimiter,
     private val blobStore: BlobStore,
     private val bodyTokenStore: BodyTokenStore,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val writebackCoordinator: WritebackCoordinator
 ) {
+    private val activeSyncCount = AtomicInteger(0)
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
     private val json = Json { ignoreUnknownKeys = true }
+
+    private suspend inline fun <T> withSyncIndicator(block: () -> T): T {
+        activeSyncCount.incrementAndGet()
+        _isSyncing.value = true
+        return try {
+            block()
+        } finally {
+            if (activeSyncCount.decrementAndGet() <= 0) {
+                activeSyncCount.set(0)
+                _isSyncing.value = false
+            }
+        }
+    }
 
     suspend fun syncPinnedAccounts(): List<AccountSyncReport> = withContext(Dispatchers.IO) {
         applyConcurrencySettings()
         val pinned = database.accountDao().getActiveByTier(SyncTier.P0_PINNED.name)
         if (pinned.isEmpty()) return@withContext emptyList()
         val cachedGroups = database.groupDao().getAll().associateBy { it.id }
-        _isSyncing.value = true
-        try {
+        val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
+        withSyncIndicator {
             coroutineScope {
                 pinned.map { account ->
-                    async { syncAccountInternal(account, cachedGroups = cachedGroups) }
+                    async { syncAccountInternal(account, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy) }
                 }.awaitAll()
             }
-        } finally {
-            _isSyncing.value = false
         }
     }
 
@@ -111,11 +128,8 @@ class TieredSyncCoordinator @Inject constructor(
             applyConcurrencySettings()
             val account = database.accountDao().getById(accountId)
                 ?: return@withContext AccountSyncReport(accountId, "", false, error = "账号不存在")
-            _isSyncing.value = true
-            try {
+            withSyncIndicator {
                 syncAccountInternal(account, folderId)
-            } finally {
-                _isSyncing.value = false
             }
         }
 
@@ -127,6 +141,7 @@ class TieredSyncCoordinator @Inject constructor(
         var failed = 0
         emit(BatchSyncProgress(total, 0, 0, 0))
         val cachedGroups = database.groupDao().getAll().associateBy { it.id }
+        val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
 
         for (chunk in accountIds.chunked(8)) {
             val reports = coroutineScope {
@@ -134,7 +149,7 @@ class TieredSyncCoordinator @Inject constructor(
                     async(Dispatchers.IO) {
                         val acc = database.accountDao().getById(id)
                         if (acc == null) AccountSyncReport(id, "", false, error = "账号不存在")
-                        else syncAccountInternal(acc, cachedGroups = cachedGroups)
+                        else syncAccountInternal(acc, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy)
                     }
                 }.awaitAll()
             }
@@ -256,7 +271,7 @@ class TieredSyncCoordinator @Inject constructor(
         val cidMap = mutableMapOf<String, Pair<String, ByteArray>>()
         attachments.filter { it.isInline && !it.contentId.isNullOrBlank() }.forEach { att ->
             val bytes = blobStore.read(att.blobKey) ?: return@forEach
-            cidMap[att.contentId!!.trim('<', '>')] = att.mimeType to bytes
+            cidMap[att.contentId!!.trim('<', '>').lowercase()] = att.mimeType to bytes
         }
 
         bodyTokenStore.put(
@@ -289,14 +304,43 @@ class TieredSyncCoordinator @Inject constructor(
     suspend fun enforceBlobQuota(): Long = withContext(Dispatchers.IO) {
         val quotaMb = appPreferences.snapshot().blobCacheQuotaMb
         val maxBytes = quotaMb.toLong() * 1024L * 1024L
+        if (blobStore.totalBytes() <= maxBytes) return@withContext 0L
         val protected = buildProtectedBlobKeys()
         val result = blobStore.enforceQuotaWithKeys(maxBytes, protected)
         if (result.evictedKeys.isNotEmpty()) {
             result.evictedKeys.chunked(500).forEach { chunk ->
+                val affectedMsgIds = database.attachmentDao().getMessageIdsForBlobKeys(chunk).distinct()
+                database.attachmentDao().clearBlobKeys(chunk)
                 database.messageDao().clearBodyReferencesForKeys(chunk)
+                if (affectedMsgIds.isNotEmpty()) {
+                    affectedMsgIds.chunked(500).forEach { msgChunk ->
+                        database.messageDao().resetBodyStateForIds(msgChunk)
+                    }
+                }
             }
         }
         result.freedBytes
+    }
+
+    suspend fun deleteAccountsWithCleanup(accountIds: List<Long>) = withContext(Dispatchers.IO) {
+        if (accountIds.isEmpty()) return@withContext
+        val blobsToDelete = mutableSetOf<String>()
+        database.withTransaction {
+            accountIds.chunked(500).forEach { chunk ->
+                blobsToDelete.addAll(database.messageDao().getHtmlBlobKeysForAccounts(chunk))
+                blobsToDelete.addAll(database.messageDao().getPlainBlobKeysForAccounts(chunk))
+                blobsToDelete.addAll(database.attachmentDao().getAttachmentBlobKeysForAccounts(chunk))
+                blobsToDelete.addAll(database.outboxDao().getBlobKeysForAccounts(chunk))
+                database.draftDao().getAttachmentJsonsForAccounts(chunk).forEach { rawJson ->
+                    blobsToDelete.addAll(DraftAttachmentRefs.extractBlobKeys(rawJson))
+                }
+                database.outboxDao().deleteForAccounts(chunk)
+                database.writebackDao().deleteForAccounts(chunk)
+                database.draftDao().deleteForAccounts(chunk)
+                database.accountDao().deleteByIds(chunk)
+            }
+        }
+        blobsToDelete.forEach { blobStore.delete(it) }
     }
 
     suspend fun fetchRemoteImageForAccount(accountId: Long, url: String): Pair<String, ByteArray>? =
@@ -340,17 +384,28 @@ class TieredSyncCoordinator @Inject constructor(
         addAll(database.messageDao().getP0PlainBlobKeys())
         addAll(database.attachmentDao().getP0AttachmentBlobKeys())
         addAll(database.outboxDao().getActiveBlobKeys())
+        database.draftDao().getAllAttachmentJsons().forEach { rawJson ->
+            addAll(DraftAttachmentRefs.extractBlobKeys(rawJson))
+        }
     }
 
     private suspend fun syncAccountInternal(
         account: AccountEntity,
         targetFolderId: Long? = null,
-        cachedGroups: Map<Long, GroupEntity>? = null
+        cachedGroups: Map<Long, GroupEntity>? = null,
+        cachedGlobalProxy: String? = null
     ): AccountSyncReport {
         val now = System.currentTimeMillis()
         return try {
+            // Flush due local mutations first so server pull doesn't overwrite just-changed flags
+            try {
+                writebackCoordinator.drainDueWritebacks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {}
+
             val credentials = secretRepository.loadCredentials(account)
-            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId, cachedGroups)
+            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId, cachedGroups, cachedGlobalProxy)
             val tier = runCatching { SyncTier.valueOf(account.syncTier) }.getOrDefault(SyncTier.P1_ACTIVE)
             val domainAccount = account.toDomain()
 
@@ -358,10 +413,18 @@ class TieredSyncCoordinator @Inject constructor(
             val targetFolder = if (targetFolderId != null) {
                 folderDao.getById(targetFolderId)
             } else {
-                // Sync remote folder list for P0 or first time
-                if (tier == SyncTier.P0_PINNED || folderDao.getInboxForAccount(account.id) == null) {
-                    runCatching { mailBackend.listFolders(domainAccount, credentials, proxy) }
-                        .getOrNull()
+                // Sync remote folder list when only placeholder INBOX exists, or daily for P0
+                if (folderDao.countForAccount(account.id) <= 1 ||
+                    (tier == SyncTier.P0_PINNED && now - (account.lastSyncAt ?: 0L) > 24L * 60 * 60 * 1000L)
+                ) {
+                    val discovered = try {
+                        mailBackend.listFolders(domainAccount, credentials, proxy)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                    discovered
                         ?.filter { it.selectable }
                         ?.forEach { remote ->
                             folderDao.insertIgnore(
@@ -396,24 +459,27 @@ class TieredSyncCoordinator @Inject constructor(
                 cachedUidNext = targetFolder.uidNext,
                 cachedTotalCount = targetFolder.totalCount,
                 cachedUnreadCount = targetFolder.unreadCount,
-                lastFullSyncAt = targetFolder.lastSyncAt,
+                lastFullSyncAt = targetFolder.lastFullSyncAt,
                 maxMessages = tier.defaultHeaderRetention
             )
 
             var insertedCount = 0
             val newlyArrivedUnread = mutableListOf<MessageEntity>()
+            val insertedPreviewCandidates = mutableListOf<Pair<Long, Long>>()
             val isFirstSync = targetFolder.lastSyncAt == 0L
             val msgDao = database.messageDao()
             database.withTransaction {
-                folderDao.update(
-                    targetFolder.copy(
-                        uidValidity = outcome.uidValidity,
-                        uidNext = outcome.uidNext,
-                        totalCount = outcome.totalCount,
-                        unreadCount = outcome.unreadCount,
-                        lastSyncAt = now
-                    )
-                )
+                folderDao.update(targetFolder.afterSync(outcome, now))
+                if (outcome.coversWindow()) {
+                    val validityChanged = targetFolder.uidValidity > 0L && outcome.uidValidity > 0L &&
+                        outcome.uidValidity != targetFolder.uidValidity
+                    if (validityChanged || (outcome.headers.isEmpty() && outcome.totalCount == 0)) {
+                        msgDao.deleteForFolder(account.id, targetFolder.id)
+                    } else if (outcome.headers.isNotEmpty()) {
+                        val local = msgDao.getSyncRefsForFolder(account.id, targetFolder.id)
+                        outcome.vanishedIds(local).chunked(500).forEach { msgDao.deleteByIds(it) }
+                    }
+                }
 
                 // Bulk lookup existing UIDs to eliminate N+1 queries during sync
                 val existingByUid = mutableMapOf<Long, MessageEntity>()
@@ -459,6 +525,9 @@ class TieredSyncCoordinator @Inject constructor(
                     val msgRowId = msgDao.insertIgnore(entity)
                     if (msgRowId > 0L) {
                         insertedCount++
+                        if (h.previewText.isBlank()) {
+                            insertedPreviewCandidates += msgRowId to h.uid
+                        }
                         if (!isFirstSync && !h.isSeen && targetFolder.role == FolderRole.INBOX.name) {
                             newlyArrivedUnread += entity.copy(id = msgRowId)
                         }
@@ -467,20 +536,70 @@ class TieredSyncCoordinator @Inject constructor(
                     }
                 }
 
-                database.accountDao().updateSyncResult(
-                    accountId = account.id,
-                    unread = outcome.unreadCount,
-                    syncAt = now,
-                    error = null,
-                    status = AccountStatus.ACTIVE.name
-                )
+                if (targetFolder.role == FolderRole.INBOX.name) {
+                    database.accountDao().updateSyncResult(
+                        accountId = account.id,
+                        unread = outcome.unreadCount,
+                        syncAt = now,
+                        error = null,
+                        status = AccountStatus.ACTIVE.name
+                    )
+                } else {
+                    database.accountDao().updateSyncStatusOnly(
+                        accountId = account.id,
+                        syncAt = now,
+                        error = null,
+                        status = AccountStatus.ACTIVE.name
+                    )
+                }
+            }
+
+            // Best-effort IMAP snippet preview & OTP enrichment for newly arrived messages
+            if (domainAccount.protocol == MailProtocol.IMAP_SMTP && insertedPreviewCandidates.isNotEmpty()) {
+                val targetUids = insertedPreviewCandidates.take(10).map { it.second }
+                val previews = try {
+                    mailBackend.fetchPreviews(domainAccount, credentials, proxy, targetFolder.remoteName, targetUids)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyMap()
+                }
+                if (previews.isNotEmpty()) {
+                    val rowIdByUid = insertedPreviewCandidates.toMap().entries.associate { (k, v) -> v to k }
+                    database.withTransaction {
+                        previews.forEach { (uid, preview) ->
+                            val rowId = rowIdByUid[uid] ?: return@forEach
+                            val existing = msgDao.getById(rowId) ?: return@forEach
+                            val enrichedOtp = existing.extractedOtp ?: OtpExtractor.extract(existing.subject, preview)
+                            msgDao.update(existing.copy(previewText = preview, extractedOtp = enrichedOtp))
+                            val tokens = CjkFtsTokenizer.tokenizeForIndex(existing.subject, existing.fromName, existing.fromAddr, preview)
+                            database.upsertMessageFts(rowId, tokens)
+                        }
+                    }
+                    // Refresh OTP on notification payloads
+                    for (i in newlyArrivedUnread.indices) {
+                        val m = newlyArrivedUnread[i]
+                        val pv = previews[m.uid]
+                        if (!pv.isNullOrBlank()) {
+                            newlyArrivedUnread[i] = m.copy(
+                                previewText = pv,
+                                extractedOtp = m.extractedOtp ?: OtpExtractor.extract(m.subject, pv)
+                            )
+                        }
+                    }
+                }
             }
 
             AccountSyncReport(account.id, account.email, true, newMessages = insertedCount, newlyArrivedUnread = newlyArrivedUnread)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val isAuthError = e.message?.contains("登录失败") == true || e.message?.contains("AUTH") == true
+            val isAuthError = e is OAuthInvalidGrantException ||
+                e is ImapAuthException ||
+                e.message?.contains("登录失败") == true ||
+                e.message?.contains("授权失效") == true ||
+                e.message?.contains("授权已失效") == true ||
+                e.message?.contains("AUTH") == true
             val newStatus = if (isAuthError) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name
             database.accountDao().updateSyncResult(
                 accountId = account.id,
@@ -497,7 +616,8 @@ class TieredSyncCoordinator @Inject constructor(
         email: String,
         accountOverride: String?,
         groupId: Long,
-        cachedGroups: Map<Long, GroupEntity>? = null
+        cachedGroups: Map<Long, GroupEntity>? = null,
+        cachedGlobalProxy: String? = null
     ): ProxyConfig {
         val groups = cachedGroups ?: database.groupDao().getAll().associateBy { it.id }
         val chain = buildList {
@@ -509,7 +629,7 @@ class TieredSyncCoordinator @Inject constructor(
                 depth++
             }
         }
-        val globalProxy = appPreferences.snapshot().globalProxyUrl
+        val globalProxy = cachedGlobalProxy ?: appPreferences.snapshot().globalProxyUrl
         return ProxyTemplateResolver.resolveProxyUrl(
             email = email,
             accountProxyOverride = accountOverride,

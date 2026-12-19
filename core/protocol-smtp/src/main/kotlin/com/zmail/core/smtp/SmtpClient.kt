@@ -43,6 +43,8 @@ class SmtpClient(
             rateLimiter.withPermit(effectiveProxy.bucketIdentity, account.smtpHost) {
                 sendBlocking(account, credentials, effectiveProxy, recipients, mimeBytes)
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             SendOutcome.Failed(e.message ?: "SMTP 发送失败", retryable = true)
         }

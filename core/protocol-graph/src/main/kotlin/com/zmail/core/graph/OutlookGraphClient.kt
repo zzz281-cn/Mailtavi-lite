@@ -313,16 +313,25 @@ class OutlookGraphClient(
     suspend fun deleteMessage(
         accessToken: String,
         proxy: ProxyConfig,
-        graphMessageId: String
+        graphMessageId: String,
+        permanent: Boolean = false
     ) = withContext(Dispatchers.IO) {
         rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
             val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
-            val payload = buildJsonObject { put("destinationId", "deleteditems") }.toString()
-            val req = Request.Builder()
-                .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}/move")
-                .header("Authorization", "Bearer $accessToken")
-                .post(payload.toRequestBody(jsonMediaType))
-                .build()
+            val req = if (permanent) {
+                Request.Builder()
+                    .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}")
+                    .header("Authorization", "Bearer $accessToken")
+                    .delete()
+                    .build()
+            } else {
+                val payload = buildJsonObject { put("destinationId", "deleteditems") }.toString()
+                Request.Builder()
+                    .url("$graphBaseUrl/me/messages/${enc(graphMessageId)}/move")
+                    .header("Authorization", "Bearer $accessToken")
+                    .post(payload.toRequestBody(jsonMediaType))
+                    .build()
+            }
             client.newCall(req).execute().use { resp ->
                 if (resp.code == 429) recordRateLimitCooldown(proxy, resp)
                 if (!resp.isSuccessful) throw IOException("Graph deleteMessage 失败: HTTP ${resp.code}")
@@ -335,6 +344,10 @@ class OutlookGraphClient(
         proxy: ProxyConfig,
         outgoing: OutgoingMessage
     ): SendOutcome = withContext(Dispatchers.IO) {
+        val totalAttBytes = outgoing.attachments.sumOf { it.bytes.size.toLong() }
+        if (totalAttBytes > MAX_GRAPH_INLINE_ATTACHMENT_BYTES) {
+            return@withContext SendOutcome.Failed("Outlook Graph 单封附件总大小不能超过 3 MB", retryable = false)
+        }
         val bodyJson = buildJsonObject {
             put("message", buildJsonObject {
                 put("subject", outgoing.subject)
@@ -475,5 +488,6 @@ class OutlookGraphClient(
 
     companion object {
         const val DEFAULT_GRAPH_BASE_URL = "https://graph.microsoft.com/v1.0"
+        const val MAX_GRAPH_INLINE_ATTACHMENT_BYTES = 3L * 1024 * 1024
     }
 }

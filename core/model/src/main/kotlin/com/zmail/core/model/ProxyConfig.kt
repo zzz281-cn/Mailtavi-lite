@@ -44,7 +44,10 @@ data class ProxyConfig(
 
             val host = uri.host?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("代理缺少主机地址: $trimmed")
-            val port = uri.port.takeIf { it in 1..65535 } ?: when (type) {
+            if (uri.port != -1 && uri.port !in 1..65535) {
+                throw IllegalArgumentException("代理端口无效 (1-65535): ${uri.port}")
+            }
+            val port = if (uri.port in 1..65535) uri.port else when (type) {
                 ProxyType.SOCKS5, ProxyType.SOCKS5H -> 1080
                 ProxyType.HTTP -> 8080
                 ProxyType.DIRECT -> 0

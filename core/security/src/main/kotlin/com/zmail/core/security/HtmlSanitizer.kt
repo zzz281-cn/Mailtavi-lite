@@ -40,6 +40,7 @@ object HtmlSanitizer {
     private val FORWARDED_SUBJECT_PREFIX = Regex("(?i)^\\s*(?:fwd?|转发)\\s*[:：]")
     private val FORWARDED_MARKER = Regex("(?i)(?:Forwarded message|转发邮件信息|Begin forwarded message)")
     private val QUOTE_HEADER_LINE = Regex("(?i)(?:^On\\s+.{4,120}\\s+wrote:\\s*$|^.{1,80}\\s*(?:写道|说)\\s*[:：]?\\s*$|^-{3,}\\s*(?:Original Message|原始邮件)\\s*-{3,}$)")
+    private val DANGEROUS_STYLE_REGEX = Regex("(?i)(?:expression|url)\\s*\\(|javascript:|vbscript:|@import|\\\\[0-9a-f]{1,6}")
 
     fun sanitize(
         rawHtml: String,
@@ -57,7 +58,7 @@ object HtmlSanitizer {
         }
         doc.select("style").forEach { styleEl ->
             val safeCss = sanitizeStyleSheet(styleEl.data())
-            if (safeCss.isBlank()) styleEl.remove() else styleEl.text(safeCss)
+            if (safeCss.isBlank()) styleEl.remove() else styleEl.html(safeCss.replace(Regex("(?i)</style"), ""))
         }
 
         // Remove any lingering on* attributes defensively
@@ -202,8 +203,7 @@ object HtmlSanitizer {
     }
 
     private fun sanitizeInlineStyle(style: String): String {
-        val lower = style.lowercase()
-        if ("expression(" in lower || "javascript:" in lower || "vbscript:" in lower || "url(" in lower || "@import" in lower) {
+        if (DANGEROUS_STYLE_REGEX.containsMatchIn(style)) {
             return ""
         }
         return style
