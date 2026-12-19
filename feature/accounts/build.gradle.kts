@@ -30,6 +30,7 @@ android {
 
 dependencies {
     implementation(project(":core:model"))
+    implementation(project(":core:designsystem"))
     implementation(project(":core:network"))
     implementation(project(":core:storage"))
     implementation(project(":core:sync"))

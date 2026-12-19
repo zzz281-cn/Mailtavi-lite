@@ -24,6 +24,7 @@ rootProject.name = "zmail"
 
 include(":app")
 include(":core:model")
+include(":core:designsystem")
 include(":core:otp")
 include(":core:network")
 include(":core:security")

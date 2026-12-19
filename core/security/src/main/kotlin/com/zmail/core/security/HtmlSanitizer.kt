@@ -227,42 +227,67 @@ object HtmlSanitizer {
             :root { color-scheme: light dark; }
             html, body {
               margin: 0;
-              padding: 12px 14px 32px 14px;
+              padding: 16px 18px 28px 18px;
               font-family: -apple-system, Roboto, "Noto Sans SC", sans-serif;
               font-size: 15px;
-              line-height: 1.6;
+              line-height: 1.65;
+              color: #0F172A;
               word-break: break-word;
               overflow-wrap: anywhere;
               background: transparent;
             }
-            img { max-width: 100%; height: auto; }
+            a { color: #2563EB; text-decoration: none; font-weight: 500; }
+            a:hover { text-decoration: underline; }
+            p { margin: 0 0 12px 0; }
+            img { max-width: 100%; height: auto; border-radius: 8px; }
             img[data-zmail-remote-src] {
               display: inline-block;
-              padding: 4px 8px;
-              border: 1px dashed #888;
-              border-radius: 6px;
+              padding: 7px 12px;
+              margin: 4px 0;
+              border: 1px dashed #CBD5E1;
+              background: #F8FAFC;
+              border-radius: 10px;
               font-size: 12px;
-              color: #666;
+              line-height: 1.4;
+              color: #64748B;
             }
             table { max-width: 100%; }
-            pre { white-space: pre-wrap; }
+            pre { white-space: pre-wrap; font-size: 14px; }
             blockquote {
-              margin: 8px 0;
-              padding-left: 12px;
-              border-left: 3px solid #9aa0a6;
-              color: #5f6368;
+              margin: 10px 0;
+              padding: 2px 0 2px 12px;
+              border-left: 3px solid #CBD5E1;
+              color: #64748B;
             }
             details.zmail-quote {
-              margin-top: 16px;
-              border-top: 1px solid rgba(128,128,128,0.25);
-              padding-top: 8px;
+              margin-top: 18px;
+              padding-top: 10px;
+              border-top: 1px solid #E2E8F0;
             }
             details.zmail-quote summary {
+              display: inline-block;
+              list-style: none;
               cursor: pointer;
-              font-size: 13px;
-              color: #5f6368;
+              font-size: 12px;
+              font-weight: 500;
+              color: #475569;
+              background: #EEF2F7;
+              padding: 5px 12px;
+              border-radius: 999px;
               user-select: none;
-              padding: 4px 0;
+            }
+            details.zmail-quote[open] summary { margin-bottom: 10px; }
+            @media (prefers-color-scheme: dark) {
+              html, body { color: #E2E8F0; }
+              a { color: #60A5FA; }
+              img[data-zmail-remote-src] {
+                border-color: #334155;
+                background: #1E293B;
+                color: #94A3B8;
+              }
+              blockquote { border-left-color: #334155; color: #94A3B8; }
+              details.zmail-quote { border-top-color: #1F2937; }
+              details.zmail-quote summary { color: #94A3B8; background: #1B2433; }
             }
           </style>
         </head>

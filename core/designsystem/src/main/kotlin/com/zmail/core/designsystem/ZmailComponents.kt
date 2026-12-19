@@ -1,0 +1,600 @@
+package com.zmail.core.designsystem
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.abs
+
+private val AvatarPaletteLight = listOf(
+    Color(0xFF2563EB) to Color(0xFFEAF1FF),
+    Color(0xFF059669) to Color(0xFFECFDF5),
+    Color(0xFFD97706) to Color(0xFFFFFBEB),
+    Color(0xFF7C3AED) to Color(0xFFF3E8FF),
+    Color(0xFFDB2777) to Color(0xFFFDF2F8),
+    Color(0xFF0891B2) to Color(0xFFECFEFF),
+    Color(0xFF4F46E5) to Color(0xFFEEF2FF),
+    Color(0xFFEA580C) to Color(0xFFFFF7ED)
+)
+
+private val AvatarPaletteDark = listOf(
+    Color(0xFF60A5FA) to Color(0xFF172554),
+    Color(0xFF34D399) to Color(0xFF064E3B),
+    Color(0xFFFBBF24) to Color(0xFF451A03),
+    Color(0xFFC084FC) to Color(0xFF3B0764),
+    Color(0xFFF472B6) to Color(0xFF500724),
+    Color(0xFF22D3EE) to Color(0xFF164E63),
+    Color(0xFF818CF8) to Color(0xFF1E1B4B),
+    Color(0xFFFB923C) to Color(0xFF431407)
+)
+
+fun avatarAccentColor(seed: String, isDark: Boolean): Color {
+    val list = if (isDark) AvatarPaletteDark else AvatarPaletteLight
+    return list[abs(seed.hashCode() % list.size)].first
+}
+
+@Composable
+fun ZmailBrandMark(
+    modifier: Modifier = Modifier,
+    size: Dp = 36.dp
+) {
+    Canvas(modifier = modifier.size(size)) {
+        val w = this.size.width
+        val h = this.size.height
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(Color(0xFF3B82F6), Color(0xFF1D4ED8)),
+                start = Offset.Zero,
+                end = Offset(w, h)
+            ),
+            cornerRadius = CornerRadius(w * 0.28f, h * 0.28f)
+        )
+        // Minimal envelope + Z fold
+        val padX = w * 0.23f
+        val padY = h * 0.30f
+        val env = Path().apply {
+            moveTo(padX, padY)
+            lineTo(w - padX, padY)
+            lineTo(w / 2f, h * 0.56f)
+            close()
+        }
+        drawPath(
+            path = env,
+            color = Color.White,
+            style = Stroke(width = w * 0.07f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawRoundRect(
+            color = Color.White,
+            topLeft = Offset(padX, padY),
+            size = androidx.compose.ui.geometry.Size(w - padX * 2, h - padY * 2),
+            cornerRadius = CornerRadius(w * 0.06f, h * 0.06f),
+            style = Stroke(width = w * 0.065f)
+        )
+    }
+}
+
+@Composable
+fun SenderAvatar(
+    label: String,
+    seed: String = label,
+    size: Dp = 42.dp,
+    showUnreadDot: Boolean = false
+) {
+    val colors = ZmailTheme.colors
+    val palette = if (colors.isDark) AvatarPaletteDark else AvatarPaletteLight
+    val pair = palette[abs(seed.hashCode() % palette.size)]
+    val initial = label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "@"
+
+    Box(modifier = Modifier.size(size)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
+                .background(pair.second)
+                .border(1.dp, pair.first.copy(alpha = 0.16f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = initial,
+                color = pair.first,
+                fontWeight = FontWeight.Bold,
+                fontSize = (size.value * 0.40f).sp
+            )
+        }
+        if (showUnreadDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(11.dp)
+                    .clip(CircleShape)
+                    .background(colors.card)
+                    .padding(1.8.dp)
+                    .clip(CircleShape)
+                    .background(colors.primary)
+            )
+        }
+    }
+}
+
+@Composable
+fun ZmailCircleIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = ZmailTheme.colors.inkPrimary,
+    containerColor: Color = ZmailTheme.colors.surfaceSoft
+) {
+    Surface(
+        modifier = modifier.size(38.dp),
+        shape = CircleShape,
+        color = containerColor,
+        onClick = onClick,
+        enabled = enabled
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else tint.copy(alpha = 0.4f),
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun ZmailSearchPill(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZmailTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        shape = RoundedCornerShape(22.dp),
+        color = colors.surfaceSoft,
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = colors.inkMuted,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = placeholder,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.inkPrimary),
+                    cursorBrush = SolidColor(colors.primary),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (value.isNotEmpty()) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "清除",
+                    tint = colors.inkMuted,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .clickable { onValueChange("") }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ZmailPillBadge(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = contentColor, modifier = Modifier.size(11.dp))
+            }
+            Text(
+                text = text,
+                color = contentColor,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun ZmailFilterPill(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZmailTheme.colors
+    val bg by animateColorAsState(if (selected) colors.primary else colors.card, label = "pillBg")
+    val fg by animateColorAsState(if (selected) colors.onPrimary else colors.inkSecondary, label = "pillFg")
+    val borderColor = if (selected) colors.primary else colors.cardBorder
+
+    Surface(
+        modifier = modifier.height(34.dp),
+        shape = RoundedCornerShape(999.dp),
+        color = bg,
+        border = BorderStroke(1.dp, borderColor),
+        onClick = onClick
+    ) {
+        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                color = fg,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+fun ZmailOtpCapsule(
+    code: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    prominent: Boolean = false
+) {
+    val colors = ZmailTheme.colors
+    if (prominent) {
+        Surface(
+            modifier = modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.primarySoft,
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+            onClick = onClick
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "识别到验证码",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary
+                    )
+                    Text(
+                        text = code,
+                        style = TextStyle(
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.6.sp,
+                            color = colors.inkPrimary,
+                            fontFeatureSettings = "tnum"
+                        )
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.primary
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ContentCopy,
+                            contentDescription = "复制",
+                            tint = colors.onPrimary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "复制",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.onPrimary
+                        )
+                    }
+                }
+            }
+        }
+    } else {
+        Surface(
+            modifier = modifier,
+            shape = RoundedCornerShape(999.dp),
+            color = colors.primarySoft,
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.18f)),
+            onClick = onClick
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Icon(
+                    Icons.Default.ContentCopy,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "验证码 $code",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ZmailSegmentedTabs(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZmailTheme.colors
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(42.dp),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.surfaceSoft
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize()
+                        .then(
+                            if (selected) Modifier
+                                .shadow(if (colors.isDark) 0.dp else 2.dp, RoundedCornerShape(11.dp))
+                                .border(1.dp, if (colors.isDark) colors.primary.copy(alpha = 0.45f) else Color.Transparent, RoundedCornerShape(11.dp))
+                            else Modifier
+                        )
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (selected) (if (colors.isDark) colors.primarySoft else colors.card)
+                            else Color.Transparent
+                        )
+                        .clickable { onSelect(idx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (selected) colors.inkPrimary else colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ZmailSectionCard(
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = ZmailTheme.colors
+    Column(modifier = modifier.fillMaxWidth()) {
+        if (!title.isNullOrBlank()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.inkPrimary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = colors.card,
+            border = BorderStroke(1.dp, colors.cardBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
+fun ZmailCleanTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String = "",
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    visualTransformation: VisualTransformation = VisualTransformation.None
+) {
+    val colors = ZmailTheme.colors
+    TextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        placeholder = if (placeholder.isNotEmpty()) {
+            { Text(placeholder, color = colors.inkMuted, style = MaterialTheme.typography.bodyMedium) }
+        } else null,
+        singleLine = singleLine,
+        minLines = minLines,
+        maxLines = maxLines,
+        visualTransformation = visualTransformation,
+        shape = RoundedCornerShape(14.dp),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = colors.surfaceSoft,
+            unfocusedContainerColor = colors.surfaceSoft,
+            disabledContainerColor = colors.surfaceSoft.copy(alpha = 0.6f),
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedLabelColor = colors.primary,
+            unfocusedLabelColor = colors.inkSecondary,
+            cursorColor = colors.primary
+        ),
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+fun ZmailEmptyState(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    actions: @Composable (() -> Unit)? = null
+) {
+    val colors = ZmailTheme.colors
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 32.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(76.dp)
+                    .clip(CircleShape)
+                    .background(colors.primarySoft),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.inkPrimary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center
+            )
+            if (actions != null) {
+                Spacer(Modifier.height(20.dp))
+                actions()
+            }
+        }
+    }
+}

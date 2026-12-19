@@ -2,31 +2,46 @@ package com.zmail.feature.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,20 +50,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zmail.core.designsystem.ZmailBrandMark
+import com.zmail.core.designsystem.ZmailCleanTextField
+import com.zmail.core.designsystem.ZmailFilterPill
+import com.zmail.core.designsystem.ZmailPillBadge
+import com.zmail.core.designsystem.ZmailSectionCard
+import com.zmail.core.designsystem.ZmailSegmentedTabs
+import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
+    val colors = ZmailTheme.colors
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
@@ -84,217 +107,454 @@ fun SettingsScreen(
         viewModel.consumeMessage()
     }
 
+    val cacheMb = cacheBytes / (1024.0 * 1024.0)
+    val quotaMb = settings.blobCacheQuotaMb.coerceAtLeast(1)
+    val cacheRatio = (cacheMb / quotaMb.toDouble()).toFloat().coerceIn(0f, 1f)
+
     Scaffold(
-        topBar = {
-            TopAppBar(title = { Text("设置与存储") })
-        },
+        containerColor = colors.canvas,
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(padding)
+                .background(colors.canvas)
+                .statusBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(bottom = padding.calculateBottomPadding() + 24.dp)
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
-            // Proxy section
-            Text("网络与全局代理 (Fail-Closed)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "优先级：账号独立代理 > 三级分组树 > 全局默认。支持 socks5h://user.{mail}:pass@host:port；代理失败绝不静默回退直连。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedTextField(
-                value = proxyDraft,
-                onValueChange = { proxyDraft = it },
-                label = { Text("全局默认代理") },
-                placeholder = { Text("留空表示默认直连") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Button(onClick = { viewModel.saveGlobalProxy(proxyDraft) }) {
-                Text("保存全局代理")
-            }
-
-            HorizontalDivider()
-
-            // Concurrency section
-            Text("千号并发限流", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text("全局最大并发连接：${settings.maxGlobalConcurrency}")
-            Slider(
-                value = settings.maxGlobalConcurrency.toFloat(),
-                onValueChange = { viewModel.saveConcurrency(it.toInt(), settings.maxPerBucketConcurrency) },
-                valueRange = 2f..24f
-            )
-            Text("单出口 / 单邮局并发上限：${settings.maxPerBucketConcurrency}")
-            Slider(
-                value = settings.maxPerBucketConcurrency.toFloat(),
-                onValueChange = { viewModel.saveConcurrency(settings.maxGlobalConcurrency, it.toInt()) },
-                valueRange = 1f..6f
-            )
-
-            HorizontalDivider()
-
-            // Storage & LRU section
-            Text("存储与缓存配额", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "当前正文/附件缓存占用：%.2f MB（上限 ${settings.blobCacheQuotaMb} MB）".format(cacheBytes / (1024.0 * 1024.0)),
-                style = MaterialTheme.typography.bodyMedium
-            )
-            Slider(
-                value = settings.blobCacheQuotaMb.toFloat(),
-                onValueChange = { viewModel.saveQuotaMb((it.toInt() / 50) * 50) },
-                valueRange = 100f..2000f
-            )
-            OutlinedButton(onClick = { viewModel.clearNonP0Cache() }) {
-                Text("清理非主力 (P1/P2) 正文缓存")
-            }
-
-            HorizontalDivider()
-
-            // Privacy section
-            Text("隐私与正文隔离", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text("默认外部图片策略：", style = MaterialTheme.typography.bodySmall)
+            // Custom Header
             Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                RemoteImagePolicy.entries.forEach { policy ->
-                    FilterChip(
-                        selected = settings.remoteImagePolicy == policy,
-                        onClick = { viewModel.setRemoteImagePolicy(policy) },
-                        label = { Text(policy.displayName) }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "设置与存储",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.inkPrimary
+                    )
+                    Text(
+                        text = "主题 · 代理策略 · 并发限流 · 端到端备份",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted
                     )
                 }
+                ZmailBrandMark(size = 34.dp)
             }
 
-            HorizontalDivider()
-
-            // Background sync section
-            Text("后台周期同步与通知", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("仅同步 P0 主力账号", style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        "触发本地新邮件通知及通知栏「一键复制验证码」；实际唤醒受 Android 省电调度影响。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = settings.backgroundSyncEnabled,
-                    onCheckedChange = { enabled ->
-                        viewModel.updateBackgroundSync(context, enabled, settings.backgroundSyncIntervalMinutes)
-                    }
+            // 1. Appearance
+            ZmailSectionCard(title = "外观主题") {
+                val modes = ThemeMode.entries
+                val selectedIdx = modes.indexOf(settings.themeMode).coerceAtLeast(0)
+                ZmailSegmentedTabs(
+                    tabs = modes.map { it.displayName },
+                    selectedIndex = selectedIdx,
+                    onSelect = { idx -> viewModel.setThemeMode(modes[idx]) }
                 )
             }
-            if (settings.backgroundSyncEnabled) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(15, 30, 60).forEach { min ->
-                        FilterChip(
-                            selected = settings.backgroundSyncIntervalMinutes == min,
-                            onClick = { viewModel.updateBackgroundSync(context, true, min) },
-                            label = { Text("${min}分钟") }
+
+            // 2. Proxy
+            ZmailSectionCard(
+                title = "网络与全局代理 (Fail-Closed)",
+                subtitle = "优先级：账号独立代理 > 三级分组树 > 全局默认。支持 socks5h://user.{mail}:pass@host:port；代理失败绝不静默回退直连。"
+            ) {
+                ZmailCleanTextField(
+                    value = proxyDraft,
+                    onValueChange = { proxyDraft = it },
+                    label = "全局默认代理",
+                    placeholder = "留空表示默认直连"
+                )
+                Button(
+                    onClick = { viewModel.saveGlobalProxy(proxyDraft) },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary
+                    ),
+                    modifier = Modifier.height(40.dp)
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存全局代理", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+
+            // 3. Concurrency
+            ZmailSectionCard(title = "千号并发限流") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "全局最大并发连接",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ZmailPillBadge(
+                            text = "${settings.maxGlobalConcurrency}",
+                            containerColor = colors.primarySoft,
+                            contentColor = colors.primary
+                        )
+                    }
+                    Slider(
+                        value = settings.maxGlobalConcurrency.toFloat(),
+                        onValueChange = { viewModel.saveConcurrency(it.toInt(), settings.maxPerBucketConcurrency) },
+                        valueRange = 2f..24f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.primary,
+                            activeTrackColor = colors.primary,
+                            inactiveTrackColor = colors.surfaceSoft
+                        )
+                    )
+                }
+
+                HorizontalDivider(color = colors.cardBorder)
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "单出口 / 单邮局并发上限",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ZmailPillBadge(
+                            text = "${settings.maxPerBucketConcurrency}",
+                            containerColor = colors.primarySoft,
+                            contentColor = colors.primary
+                        )
+                    }
+                    Slider(
+                        value = settings.maxPerBucketConcurrency.toFloat(),
+                        onValueChange = { viewModel.saveConcurrency(settings.maxGlobalConcurrency, it.toInt()) },
+                        valueRange = 1f..6f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.primary,
+                            activeTrackColor = colors.primary,
+                            inactiveTrackColor = colors.surfaceSoft
+                        )
+                    )
+                }
+            }
+
+            // 4. Storage & Cache Quota
+            ZmailSectionCard(title = "存储与缓存配额") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "正文 / 附件缓存占用",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    ZmailPillBadge(
+                        text = "%.2f / %d MB".format(cacheMb, settings.blobCacheQuotaMb),
+                        containerColor = if (cacheRatio > 0.85f) colors.amberSoft else colors.emeraldSoft,
+                        contentColor = if (cacheRatio > 0.85f) colors.amber else colors.emerald
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { cacheRatio },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = if (cacheRatio > 0.85f) colors.amber else colors.primary,
+                    trackColor = colors.surfaceSoft
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "LRU 缓存配额上限",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "${settings.blobCacheQuotaMb} MB",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = colors.inkPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Slider(
+                        value = settings.blobCacheQuotaMb.toFloat(),
+                        onValueChange = { viewModel.saveQuotaMb((it.toInt() / 50) * 50) },
+                        valueRange = 100f..2000f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = colors.primary,
+                            activeTrackColor = colors.primary,
+                            inactiveTrackColor = colors.surfaceSoft
+                        )
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceSoft,
+                    onClick = { viewModel.clearNonP0Cache() }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "清理非主力 (P1/P2) 正文缓存",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.inkPrimary
                         )
                     }
                 }
             }
 
-            HorizontalDivider()
-
-            // E2E Encrypted Backup & WebDAV section
-            Text("端到端加密备份与 WebDAV", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Text(
-                "仅备份分组、标签、账号配置与别名（不含邮件正文/草稿）。采用 PBKDF2-SHA256 + AES-256-GCM 口令加密。",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedTextField(
-                value = backupPassphrase,
-                onValueChange = { backupPassphrase = it },
-                label = { Text("备份加密口令（至少 6 位）") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("包含密码与 Refresh Token", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                Switch(checked = includeSecrets, onCheckedChange = { includeSecrets = it })
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
-                    onClick = { exportLauncher.launch("zmail_backup.zmailbak") },
-                    enabled = backupPassphrase.length >= 6,
-                    modifier = Modifier.weight(1f)
-                ) { Text("导出 .zmailbak") }
-                OutlinedButton(
-                    onClick = { importLauncher.launch(arrayOf("*/*")) },
-                    enabled = backupPassphrase.length >= 6,
-                    modifier = Modifier.weight(1f)
-                ) { Text("导入恢复") }
-            }
-            OutlinedTextField(
-                value = webDavUrl,
-                onValueChange = { webDavUrl = it },
-                label = { Text("WebDAV 目录 URL") },
-                placeholder = { Text("https://dav.jianguoyun.com/dav/zmailBackup") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = webDavUser,
-                    onValueChange = { webDavUser = it },
-                    label = { Text("WebDAV 用户名") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+            // 5. Privacy & Background Sync
+            ZmailSectionCard(title = "隐私与后台同步") {
+                Text(
+                    text = "默认外部图片策略",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkPrimary
                 )
-                OutlinedTextField(
-                    value = webDavPass,
-                    onValueChange = { webDavPass = it },
-                    label = { Text(if (settings.webDavPasswordCipherBase64.isNotBlank()) "密码（留空保留）" else "密码/应用密码") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { viewModel.saveWebDavConfig(webDavUrl, webDavUser, webDavPass) }) { Text("保存") }
-                OutlinedButton(onClick = { viewModel.testWebDav(webDavUrl, webDavUser, webDavPass) }) { Text("测试") }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = { viewModel.uploadWebDavBackup(backupPassphrase, includeSecrets) },
-                    enabled = backupPassphrase.length >= 6 && settings.webDavUrl.isNotBlank(),
-                    modifier = Modifier.weight(1f)
-                ) { Text("上传备份到云端") }
-                OutlinedButton(
-                    onClick = { viewModel.restoreLatestFromWebDav(backupPassphrase) },
-                    enabled = backupPassphrase.length >= 6 && settings.webDavUrl.isNotBlank(),
-                    modifier = Modifier.weight(1f)
-                ) { Text("恢复最新备份") }
-            }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RemoteImagePolicy.entries.forEach { policy ->
+                        ZmailFilterPill(
+                            label = policy.displayName,
+                            selected = settings.remoteImagePolicy == policy,
+                            onClick = { viewModel.setRemoteImagePolicy(policy) }
+                        )
+                    }
+                }
 
-            HorizontalDivider()
+                HorizontalDivider(color = colors.cardBorder)
 
-            // Appearance section
-            Text("外观主题", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThemeMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = settings.themeMode == mode,
-                        onClick = { viewModel.setThemeMode(mode) },
-                        label = { Text(mode.displayName) }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "仅后台同步 P0 主力账号",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkPrimary
+                        )
+                        Text(
+                            text = "触发本地新邮件通知及「一键复制验证码」；实际唤醒受 Android 省电调度影响。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.backgroundSyncEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateBackgroundSync(context, enabled, settings.backgroundSyncIntervalMinutes)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary
+                        )
                     )
+                }
+
+                if (settings.backgroundSyncEnabled) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(15, 30, 60).forEach { min ->
+                            ZmailFilterPill(
+                                label = "${min} 分钟",
+                                selected = settings.backgroundSyncIntervalMinutes == min,
+                                onClick = { viewModel.updateBackgroundSync(context, true, min) }
+                            )
+                        }
+                    }
                 }
             }
 
-            Spacer(Modifier.height(24.dp))
+            // 6. E2E Encrypted Backup & WebDAV
+            ZmailSectionCard(
+                title = "端到端加密备份与 WebDAV",
+                subtitle = "仅备份分组、标签、账号配置与别名（不含邮件正文/草稿）。采用 PBKDF2-SHA256 + AES-256-GCM 口令加密。"
+            ) {
+                ZmailCleanTextField(
+                    value = backupPassphrase,
+                    onValueChange = { backupPassphrase = it },
+                    label = "备份加密口令（至少 6 位）",
+                    visualTransformation = PasswordVisualTransformation()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "包含密码与 Refresh Token",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Switch(
+                        checked = includeSecrets,
+                        onCheckedChange = { includeSecrets = it },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { exportLauncher.launch("zmail_backup.zmailbak") },
+                        enabled = backupPassphrase.length >= 6,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                    ) {
+                        Text("导出 .zmailbak", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { importLauncher.launch(arrayOf("*/*")) },
+                        enabled = backupPassphrase.length >= 6,
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                    ) {
+                        Text("导入恢复", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                }
+
+                HorizontalDivider(color = colors.cardBorder)
+
+                ZmailCleanTextField(
+                    value = webDavUrl,
+                    onValueChange = { webDavUrl = it },
+                    label = "WebDAV 目录 URL",
+                    placeholder = "https://dav.jianguoyun.com/dav/zmailBackup"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ZmailCleanTextField(
+                        value = webDavUser,
+                        onValueChange = { webDavUser = it },
+                        label = "用户名",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ZmailCleanTextField(
+                        value = webDavPass,
+                        onValueChange = { webDavPass = it },
+                        label = if (settings.webDavPasswordCipherBase64.isNotBlank()) "密码（留空保留）" else "密码 / 应用密码",
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceSoft,
+                        onClick = { viewModel.saveWebDavConfig(webDavUrl, webDavUser, webDavPass) }
+                    ) {
+                        Text(
+                            text = "保存",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = colors.surfaceSoft,
+                        onClick = { viewModel.testWebDav(webDavUrl, webDavUser, webDavPass) }
+                    ) {
+                        Text(
+                            text = "测试连接",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.primary,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp)
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { viewModel.uploadWebDavBackup(backupPassphrase, includeSecrets) },
+                        enabled = backupPassphrase.length >= 6 && settings.webDavUrl.isNotBlank(),
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("上传备份", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.restoreLatestFromWebDav(backupPassphrase) },
+                        enabled = backupPassphrase.length >= 6 && settings.webDavUrl.isNotBlank(),
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(42.dp)
+                    ) {
+                        Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("恢复最新", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    }
+                }
+            }
+
+            // Footer
             Text(
-                "zmail · 纯端侧直连 · 零 AI · Android 原生 Kotlin + Jetpack Compose",
+                text = "zmail · 纯端侧直连 · 零 AI · Porcelain & Obsidian",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = colors.inkMuted,
+                modifier = Modifier
+                    .align(Alignment.CenterHorizontally)
+                    .padding(top = 6.dp)
             )
         }
     }

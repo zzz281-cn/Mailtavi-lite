@@ -1,5 +1,13 @@
 package com.zmail.feature.inbox
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -8,42 +16,40 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.Mail
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -53,7 +59,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
@@ -66,22 +71,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
+import com.zmail.core.designsystem.SenderAvatar
+import com.zmail.core.designsystem.ZmailBrandMark
+import com.zmail.core.designsystem.ZmailCircleIconButton
+import com.zmail.core.designsystem.ZmailEmptyState
+import com.zmail.core.designsystem.ZmailOtpCapsule
+import com.zmail.core.designsystem.ZmailPillBadge
+import com.zmail.core.designsystem.ZmailSearchPill
+import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.avatarAccentColor
 import com.zmail.core.storage.MessageListItem
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,6 +101,7 @@ fun InboxScreen(
     onCompose: () -> Unit = {},
     viewModel: InboxViewModel = hiltViewModel()
 ) {
+    val colors = ZmailTheme.colors
     val scope by viewModel.scope.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
@@ -115,68 +126,100 @@ fun InboxScreen(
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
-                Text(
-                    text = "zmail",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)
-                )
-                HorizontalDivider()
-                Spacer(Modifier.height(8.dp))
+            ModalDrawerSheet(
+                modifier = Modifier.width(304.dp),
+                drawerContainerColor = colors.card
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ZmailBrandMark(size = 38.dp)
+                    Column {
+                        Text("zmail", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+                        Text(
+                            "$totalAccounts 个本地托管账号",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary
+                        )
+                    }
+                }
+                HorizontalDivider(color = colors.cardBorder, thickness = 1.dp)
+                Spacer(Modifier.height(10.dp))
 
                 NavigationDrawerItem(
-                    label = { Text("主力收件箱 (P0)") },
+                    label = { Text("主力收件箱", fontWeight = FontWeight.SemiBold) },
+                    badge = {
+                        ZmailPillBadge("P0", colors.primarySoft, colors.primary)
+                    },
                     selected = scope is InboxScope.UnifiedP0,
                     onClick = {
                         viewModel.selectUnifiedP0()
                         coroutineScope.launch { drawerState.close() }
                     },
                     icon = { Icon(Icons.Default.Inbox, contentDescription = null) },
+                    colors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = colors.primarySoft,
+                        selectedIconColor = colors.primary,
+                        selectedTextColor = colors.primary
+                    ),
                     modifier = Modifier.padding(horizontal = 12.dp)
                 )
 
                 if (pinnedAccounts.isNotEmpty()) {
                     Text(
                         text = "置顶主力账号",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
                     )
                     pinnedAccounts.forEach { acc ->
                         NavigationDrawerItem(
-                            label = { Text(acc.email, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            label = { Text(acc.email, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) },
                             badge = {
-                                if (acc.unreadCount > 0) Text("${acc.unreadCount}")
+                                if (acc.unreadCount > 0) {
+                                    ZmailPillBadge("${acc.unreadCount}", colors.primary, colors.onPrimary)
+                                }
                             },
                             selected = scope is InboxScope.Account && (scope as InboxScope.Account).accountId == acc.id,
                             onClick = {
                                 viewModel.selectAccount(acc.id, acc.email)
                                 coroutineScope.launch { drawerState.close() }
                             },
-                            icon = { Icon(Icons.Default.Mail, contentDescription = null) },
+                            icon = { SenderAvatar(label = acc.email, seed = acc.email, size = 28.dp) },
+                            colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.primarySoft),
                             modifier = Modifier.padding(horizontal = 12.dp)
                         )
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder, thickness = 1.dp)
                 Text(
-                    text = "账号分组 ($totalAccounts)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                    text = "账号分组",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
                 )
                 groups.forEach { g ->
                     NavigationDrawerItem(
                         label = { Text(g.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        badge = { Text("${g.accountCount}") },
+                        badge = {
+                            Text(
+                                "${g.accountCount}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.inkSecondary
+                            )
+                        },
                         selected = scope is InboxScope.Group && (scope as InboxScope.Group).groupId == g.id,
                         onClick = {
                             viewModel.selectGroup(g.id, g.name)
                             coroutineScope.launch { drawerState.close() }
                         },
-                        icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        icon = { Icon(Icons.Default.Folder, contentDescription = null, tint = colors.inkSecondary) },
+                        colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.primarySoft),
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
@@ -184,67 +227,16 @@ fun InboxScreen(
         }
     ) {
         Scaffold(
-            topBar = {
-                TopAppBar(
-                    title = {
-                        if (searchExpanded) {
-                            OutlinedTextField(
-                                value = searchQuery,
-                                onValueChange = viewModel::updateSearchQuery,
-                                placeholder = { Text("本地全文搜索…") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        } else {
-                            Column {
-                                Text(
-                                    text = when (val s = scope) {
-                                        InboxScope.UnifiedP0 -> "主力收件箱"
-                                        is InboxScope.Group -> s.groupName
-                                        is InboxScope.Account -> s.email
-                                    },
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                                Text(
-                                    text = when (scope) {
-                                        InboxScope.UnifiedP0 -> "仅聚合 P0 主力账号"
-                                        is InboxScope.Group -> "分组收件箱"
-                                        is InboxScope.Account -> "按需同步"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                            Icon(Icons.Default.Menu, contentDescription = "菜单")
-                        }
-                    },
-                    actions = {
-                        IconButton(onClick = {
-                            if (searchExpanded) {
-                                viewModel.updateSearchQuery("")
-                            }
-                            searchExpanded = !searchExpanded
-                        }) {
-                            Icon(
-                                if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
-                                contentDescription = "搜索"
-                            )
-                        }
-                        IconButton(onClick = { viewModel.refresh() }, enabled = !isSyncing) {
-                            Icon(Icons.Default.Refresh, contentDescription = "刷新")
-                        }
-                    }
-                )
-            },
+            containerColor = colors.canvas,
             floatingActionButton = {
-                FloatingActionButton(onClick = onCompose) {
-                    Icon(Icons.Default.Edit, contentDescription = "写邮件")
+                FloatingActionButton(
+                    onClick = onCompose,
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
+                    shape = RoundedCornerShape(18.dp),
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "写邮件", modifier = Modifier.size(22.dp))
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -252,52 +244,125 @@ fun InboxScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(padding)
+                    .padding(bottom = padding.calculateBottomPadding())
             ) {
+                // Clean custom header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ZmailCircleIconButton(
+                        icon = Icons.Default.Menu,
+                        contentDescription = "菜单",
+                        onClick = { coroutineScope.launch { drawerState.open() } },
+                        containerColor = colors.card
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = when (val s = scope) {
+                                    InboxScope.UnifiedP0 -> "主力收件箱"
+                                    is InboxScope.Group -> s.groupName
+                                    is InboxScope.Account -> s.email.substringBefore('@')
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleLarge,
+                                color = colors.inkPrimary
+                            )
+                            if (scope is InboxScope.UnifiedP0) {
+                                ZmailPillBadge("P0", colors.primarySoft, colors.primary)
+                            }
+                        }
+                        Text(
+                            text = when (val s = scope) {
+                                InboxScope.UnifiedP0 -> "仅聚合置顶主力账号"
+                                is InboxScope.Group -> "分组收件箱视图"
+                                is InboxScope.Account -> s.email
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ZmailCircleIconButton(
+                        icon = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                        contentDescription = "搜索",
+                        onClick = {
+                            if (searchExpanded) viewModel.updateSearchQuery("")
+                            searchExpanded = !searchExpanded
+                        },
+                        containerColor = if (searchExpanded) colors.primarySoft else colors.card,
+                        tint = if (searchExpanded) colors.primary else colors.inkPrimary
+                    )
+                    ZmailCircleIconButton(
+                        icon = Icons.Default.Refresh,
+                        contentDescription = "刷新",
+                        onClick = { viewModel.refresh() },
+                        enabled = !isSyncing,
+                        containerColor = colors.card
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = searchExpanded,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
+                    ZmailSearchPill(
+                        value = searchQuery,
+                        onValueChange = viewModel::updateSearchQuery,
+                        placeholder = "搜索主题、发件人、正文关键词…",
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                    )
+                }
+
                 if (isSyncing) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 2.dp)
+                            .clip(RoundedCornerShape(999.dp)),
+                        color = colors.primary,
+                        trackColor = colors.primarySoft
+                    )
                 }
 
                 if (pagingItems.itemCount == 0 && !isSyncing) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.padding(24.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Inbox,
-                                contentDescription = null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            )
-                            Text(
-                                text = if (searchQuery.isNotBlank()) "未找到匹配邮件" else "暂无邮件",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = if (totalAccounts == 0) {
-                                    "请先在账号库添加或批量导入邮箱账号"
-                                } else {
-                                    "点击右上角刷新同步最新邮件"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (totalAccounts == 0) {
-                                Button(onClick = onNavigateToAccounts) {
+                    ZmailEmptyState(
+                        icon = Icons.Default.Inbox,
+                        title = if (searchQuery.isNotBlank()) "未找到匹配邮件" else "收件箱干干净净",
+                        subtitle = if (totalAccounts == 0) {
+                            "前往账号库添加或批量导入邮箱账号，\n即可开始纯端侧直连收信"
+                        } else {
+                            "点击右上角刷新同步 P0 主力账号最新邮件"
+                        },
+                        actions = if (totalAccounts == 0) {
+                            {
+                                Button(
+                                    onClick = onNavigateToAccounts,
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
+                                ) {
                                     Text("前往账号库")
                                 }
                             }
-                        }
-                    }
+                        } else null
+                    )
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(
                             count = pagingItems.itemCount,
@@ -327,19 +392,20 @@ fun InboxScreen(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .background(MaterialTheme.colorScheme.errorContainer)
-                                            .padding(horizontal = 24.dp),
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .background(colors.roseSoft)
+                                            .padding(horizontal = 22.dp),
                                         contentAlignment = Alignment.CenterEnd
                                     ) {
                                         Icon(
                                             Icons.Default.DeleteOutline,
                                             contentDescription = "删除",
-                                            tint = MaterialTheme.colorScheme.onErrorContainer
+                                            tint = colors.rose
                                         )
                                     }
                                 }
                             ) {
-                                MessageRow(
+                                MessageCard(
                                     item = item,
                                     showAccountBadge = scope !is InboxScope.Account,
                                     onClick = { onOpenMessage(item.id) },
@@ -352,11 +418,8 @@ fun InboxScreen(
                                     }
                                 )
                             }
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            )
                         }
+                        item { Spacer(Modifier.height(80.dp)) }
                     }
                 }
             }
@@ -365,165 +428,124 @@ fun InboxScreen(
 }
 
 @Composable
-private fun MessageRow(
+private fun MessageCard(
     item: MessageListItem,
     showAccountBadge: Boolean,
     onClick: () -> Unit,
     onCopyOtp: (String) -> Unit
 ) {
-    val accentColor = remember(item.accountId) { accountColor(item.accountId) }
+    val colors = ZmailTheme.colors
     val senderLabel = item.fromName.ifBlank { item.fromAddr.ifBlank { "未知发件人" } }
+    val accColor = avatarAccentColor(item.accountEmail, colors.isDark)
 
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .background(MaterialTheme.colorScheme.surface)
-            .clickable(onClick = onClick)
-            .padding(end = 14.dp, top = 12.dp, bottom = 12.dp),
-        verticalAlignment = Alignment.Top
-    ) {
-        // Multi-account accent bar
-        Box(
-            modifier = Modifier
-                .width(4.dp)
-                .height(58.dp)
-                .background(accentColor.copy(alpha = 0.85f))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(18.dp),
+        color = colors.card,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (!item.isSeen) colors.primary.copy(alpha = 0.22f) else colors.cardBorder
         )
-        Spacer(Modifier.width(8.dp))
-
-        // Unread indicator column
-        Box(
+    ) {
+        Row(
             modifier = Modifier
-                .width(12.dp)
-                .padding(top = 6.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            if (!item.isSeen) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-        }
-        Spacer(Modifier.width(4.dp))
+            SenderAvatar(
+                label = senderLabel,
+                seed = item.fromAddr.ifBlank { senderLabel },
+                size = 42.dp,
+                showUnreadDot = !item.isSeen
+            )
+            Spacer(Modifier.width(12.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = senderLabel,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (!item.isSeen) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = formatShortTime(item.dateUtc),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (!item.isSeen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = item.subject.ifBlank { "(无主题)" },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = if (!item.isSeen) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (item.hasAttachments) {
-                    Icon(
-                        Icons.Default.AttachFile,
-                        contentDescription = "有附件",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = senderLabel,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (!item.isSeen) FontWeight.Bold else FontWeight.Medium,
+                        color = if (!item.isSeen) colors.inkPrimary else colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = formatShortTime(item.dateUtc),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (!item.isSeen) colors.primary else colors.inkMuted
                     )
                 }
-                if (item.isStarred) {
-                    Icon(
-                        Icons.Default.Star,
-                        contentDescription = "星标",
-                        modifier = Modifier.size(16.dp),
-                        tint = Color(0xFFF59E0B)
-                    )
-                }
-            }
 
-            if (item.previewText.isNotBlank()) {
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = item.previewText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            if (showAccountBadge || !item.extractedOtp.isNullOrBlank()) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (showAccountBadge) {
-                        Text(
-                            text = item.accountEmail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accentColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = item.subject.ifBlank { "(无主题)" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (!item.isSeen) FontWeight.SemiBold else FontWeight.Normal,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (item.hasAttachments) {
+                        Icon(
+                            Icons.Default.AttachFile,
+                            contentDescription = "有附件",
+                            modifier = Modifier.size(15.dp),
+                            tint = colors.inkMuted
                         )
                     }
-                    if (!item.extractedOtp.isNullOrBlank()) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.clickable { onCopyOtp(item.extractedOtp!!) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.ContentCopy,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "验证码 ${item.extractedOtp}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
+                    if (item.isStarred) {
+                        Icon(
+                            Icons.Default.Star,
+                            contentDescription = "星标",
+                            modifier = Modifier.size(15.dp),
+                            tint = colors.amber
+                        )
+                    }
+                }
+
+                if (item.previewText.isNotBlank()) {
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = item.previewText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (showAccountBadge || !item.extractedOtp.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (showAccountBadge) {
+                            ZmailPillBadge(
+                                text = item.accountEmail,
+                                containerColor = accColor.copy(alpha = 0.11f),
+                                contentColor = accColor
+                            )
+                        }
+                        if (!item.extractedOtp.isNullOrBlank()) {
+                            ZmailOtpCapsule(
+                                code = item.extractedOtp!!,
+                                onClick = { onCopyOtp(item.extractedOtp!!) }
+                            )
                         }
                     }
                 }
             }
         }
     }
-}
-
-private fun accountColor(accountId: Long): Color {
-    val palette = listOf(
-        Color(0xFF2563EB),
-        Color(0xFF059669),
-        Color(0xFFD97706),
-        Color(0xFF7C3AED),
-        Color(0xFFDB2777),
-        Color(0xFF0891B2)
-    )
-    return palette[abs(accountId % palette.size).toInt()]
 }
 
 private fun formatShortTime(epochMs: Long): String {
