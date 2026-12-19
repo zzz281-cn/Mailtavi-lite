@@ -38,7 +38,9 @@ import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
@@ -111,6 +113,8 @@ fun InboxScreen(
     onOpenMessage: (Long) -> Unit,
     onNavigateToAccounts: () -> Unit,
     onCompose: () -> Unit = {},
+    onOpenTempMail: () -> Unit = {},
+    onOpenRules: () -> Unit = {},
     pendingOpenAccount: Pair<Long, String>? = null,
     onConsumeOpenAccount: () -> Unit = {},
     viewModel: InboxViewModel = hiltViewModel()
@@ -261,6 +265,35 @@ fun InboxScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = colors.cardBorder, thickness = 1.dp)
+                Text(
+                    text = "效率工具",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("临时邮箱", fontWeight = FontWeight.Medium) },
+                    badge = { ZmailPillBadge("即用", colors.emeraldSoft, colors.emerald) },
+                    selected = false,
+                    onClick = {
+                        coroutineScope.launch { drawerState.close() }
+                        onOpenTempMail()
+                    },
+                    icon = { Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald) },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
+                NavigationDrawerItem(
+                    label = { Text("规则推送与转发", fontWeight = FontWeight.Medium) },
+                    badge = { ZmailPillBadge("规则", colors.amberSoft, colors.amber) },
+                    selected = false,
+                    onClick = {
+                        coroutineScope.launch { drawerState.close() }
+                        onOpenRules()
+                    },
+                    icon = { Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber) },
+                    modifier = Modifier.padding(horizontal = 12.dp)
+                )
                 Spacer(Modifier.height(20.dp))
                 }
             }
@@ -622,6 +655,13 @@ private fun MessageCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    if (item.threadCount > 1) {
+                        ZmailPillBadge(
+                            text = "${item.threadCount} 封",
+                            containerColor = colors.primarySoft,
+                            contentColor = colors.primary
+                        )
+                    }
                     if (item.hasAttachments) {
                         Icon(
                             Icons.Default.AttachFile,

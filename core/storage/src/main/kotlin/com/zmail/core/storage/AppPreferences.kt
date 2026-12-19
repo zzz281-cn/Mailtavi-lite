@@ -11,6 +11,11 @@ import com.zmail.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
 
 private val Context.zmailDataStore by preferencesDataStore(name = "zmail_settings")
 
@@ -25,8 +30,45 @@ data class ZmailSettingsSnapshot(
     val backgroundSyncIntervalMinutes: Int = 30,
     val webDavUrl: String = "",
     val webDavUsername: String = "",
-    val webDavPasswordCipherBase64: String = ""
+    val webDavPasswordCipherBase64: String = "",
+    val appLockEnabled: Boolean = false,
+    val appLockPinHash: String = "",
+    val appLockPinSalt: String = "",
+    val appLockTimeoutSec: Int = 0
 )
+
+object AppLockPinHasher {
+    private const val ITERATIONS = 60_000
+    private val random = SecureRandom()
+
+    /** Returns Pair(hashBase64, saltBase64). */
+    fun hashPin(pin: String): Pair<String, String> {
+        val salt = ByteArray(16).also { random.nextBytes(it) }
+        val hash = derive(pin, salt)
+        return Base64.getEncoder().encodeToString(hash) to Base64.getEncoder().encodeToString(salt)
+    }
+
+    fun verifyPin(pin: String, storedHashB64: String, storedSaltB64: String): Boolean {
+        if (storedHashB64.isBlank() || storedSaltB64.isBlank()) return false
+        return runCatching {
+            val expected = Base64.getDecoder().decode(storedHashB64)
+            val salt = Base64.getDecoder().decode(storedSaltB64)
+            val actual = derive(pin, salt)
+            MessageDigest.isEqual(expected, actual)
+        }.getOrDefault(false)
+    }
+
+    private fun derive(pin: String, salt: ByteArray): ByteArray {
+        val chars = pin.toCharArray()
+        val spec = PBEKeySpec(chars, salt, ITERATIONS, 256)
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+            chars.fill('\u0000')
+        }
+    }
+}
 
 class AppPreferences(private val context: Context) {
     private val keyGlobalProxy = stringPreferencesKey("global_proxy_url")
@@ -40,6 +82,10 @@ class AppPreferences(private val context: Context) {
     private val keyWebDavUrl = stringPreferencesKey("webdav_url")
     private val keyWebDavUser = stringPreferencesKey("webdav_username")
     private val keyWebDavPassCipher = stringPreferencesKey("webdav_password_cipher")
+    private val keyAppLockEnabled = booleanPreferencesKey("app_lock_enabled")
+    private val keyAppLockPinHash = stringPreferencesKey("app_lock_pin_hash")
+    private val keyAppLockPinSalt = stringPreferencesKey("app_lock_pin_salt")
+    private val keyAppLockTimeoutSec = intPreferencesKey("app_lock_timeout_sec")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -57,7 +103,11 @@ class AppPreferences(private val context: Context) {
             backgroundSyncIntervalMinutes = (prefs[keyBgSyncIntervalMin] ?: 30).coerceIn(15, 240),
             webDavUrl = prefs[keyWebDavUrl].orEmpty(),
             webDavUsername = prefs[keyWebDavUser].orEmpty(),
-            webDavPasswordCipherBase64 = prefs[keyWebDavPassCipher].orEmpty()
+            webDavPasswordCipherBase64 = prefs[keyWebDavPassCipher].orEmpty(),
+            appLockEnabled = prefs[keyAppLockEnabled] ?: false,
+            appLockPinHash = prefs[keyAppLockPinHash].orEmpty(),
+            appLockPinSalt = prefs[keyAppLockPinSalt].orEmpty(),
+            appLockTimeoutSec = (prefs[keyAppLockTimeoutSec] ?: 0).coerceIn(0, 3600)
         )
     }
 
@@ -100,6 +150,20 @@ class AppPreferences(private val context: Context) {
             if (encryptedPasswordBase64 != null) {
                 it[keyWebDavPassCipher] = encryptedPasswordBase64
             }
+        }
+    }
+
+    suspend fun setAppLock(enabled: Boolean, timeoutSec: Int) {
+        context.zmailDataStore.edit {
+            it[keyAppLockEnabled] = enabled
+            it[keyAppLockTimeoutSec] = timeoutSec.coerceIn(0, 3600)
+        }
+    }
+
+    suspend fun setAppLockPin(hashBase64: String, saltBase64: String) {
+        context.zmailDataStore.edit {
+            it[keyAppLockPinHash] = hashBase64
+            it[keyAppLockPinSalt] = saltBase64
         }
     }
 }

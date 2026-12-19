@@ -25,11 +25,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,14 +79,19 @@ import com.zmail.core.model.ThemeMode
 
 @Composable
 fun SettingsScreen(
+    onOpenTempMail: () -> Unit = {},
+    onOpenRules: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val trustedSenders by viewModel.trustedSenders.collectAsStateWithLifecycle()
     val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    var showPinDialog by remember { mutableStateOf(false) }
+    var pinDraft by remember { mutableStateOf("") }
 
     var proxyDraft by remember(settings.globalProxyUrl) { mutableStateOf(settings.globalProxyUrl) }
     var backupPassphrase by remember { mutableStateOf("") }
@@ -174,6 +184,107 @@ fun SettingsScreen(
                     selectedIndex = selectedIdx,
                     onSelect = { idx -> viewModel.setThemeMode(modes[idx]) }
                 )
+            }
+
+            // 1.5 Quick Tools
+            ZmailSectionCard(title = "效率工具") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceSoft,
+                        onClick = onOpenTempMail,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
+                            Text("临时邮箱", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceSoft,
+                        onClick = onOpenRules,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                            Text("规则推送", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            // 1.8 Local App Lock
+            ZmailSectionCard(
+                title = "安全与应用锁",
+                subtitle = "支持生物识别（指纹/人脸）与 PBKDF2 哈希 PIN 码回退；锁定时启用防截屏保护。"
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("启用本地应用锁", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                        val pinState = if (settings.appLockPinHash.isNotBlank()) "已设置 PIN 码" else "未设置 PIN 码（仅生物识别）"
+                        Text(pinState, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    }
+                    Switch(
+                        checked = settings.appLockEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.setAppLock(enabled, settings.appLockTimeoutSec)
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = colors.onPrimary,
+                            checkedTrackColor = colors.primary
+                        )
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            pinDraft = ""
+                            showPinDialog = true
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.cardBorder),
+                        modifier = Modifier.height(38.dp)
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (settings.appLockPinHash.isNotBlank()) "修改 PIN" else "设置 PIN",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                    Spacer(Modifier.width(4.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(0 to "立即", 60 to "1 分钟", 300 to "5 分钟").forEach { (sec, label) ->
+                            ZmailFilterPill(
+                                label = label,
+                                selected = settings.appLockTimeoutSec == sec,
+                                onClick = { viewModel.setAppLock(settings.appLockEnabled, sec) }
+                            )
+                        }
+                    }
+                }
             }
 
             // 2. Proxy
@@ -425,6 +536,56 @@ fun SettingsScreen(
                         }
                     }
                 }
+
+                HorizontalDivider(color = colors.cardBorder)
+                Text(
+                    text = "可信外部图片白名单 (${trustedSenders.size})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkPrimary
+                )
+                if (trustedSenders.isEmpty()) {
+                    Text(
+                        text = "暂无条目，可在邮件详情的隐私防护栏一键信任发件人或域名。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        trustedSenders.forEach { entry ->
+                            val label = if (entry.matchType == "DOMAIN") "@${entry.pattern}" else entry.pattern
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.surfaceSoft,
+                                border = BorderStroke(1.dp, colors.cardBorder),
+                                onClick = { viewModel.removeTrustedSender(entry.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.inkPrimary,
+                                        maxLines = 1
+                                    )
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "移除",
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 6. E2E Encrypted Backup & WebDAV
@@ -592,5 +753,36 @@ fun SettingsScreen(
                     .padding(top = 6.dp)
             )
         }
+    }
+
+    if (showPinDialog) {
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            containerColor = colors.card,
+            title = { Text("设置应用锁 PIN 码", color = colors.inkPrimary) },
+            text = {
+                ZmailCleanTextField(
+                    value = pinDraft,
+                    onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinDraft = it },
+                    label = "4–6 位数字 PIN",
+                    visualTransformation = PasswordVisualTransformation()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.setAppLockPin(pinDraft)
+                        showPinDialog = false
+                    },
+                    enabled = pinDraft.length in 4..6,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false }) {
+                    Text("取消", color = colors.inkSecondary)
+                }
+            }
+        )
     }
 }

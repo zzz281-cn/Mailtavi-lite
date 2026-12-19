@@ -351,7 +351,8 @@ data class MessageListItem(
     @ColumnInfo(name = "has_attachments") val hasAttachments: Boolean,
     @ColumnInfo(name = "is_seen") val isSeen: Boolean,
     @ColumnInfo(name = "is_starred") val isStarred: Boolean,
-    @ColumnInfo(name = "extracted_otp") val extractedOtp: String?
+    @ColumnInfo(name = "extracted_otp") val extractedOtp: String?,
+    @ColumnInfo(name = "thread_count") val threadCount: Int = 1
 )
 
 data class GroupWithCount(
@@ -395,3 +396,93 @@ data class TagWithCount(
     @ColumnInfo(name = "color_hex") val colorHex: String,
     @ColumnInfo(name = "account_count") val accountCount: Int
 )
+
+@Entity(
+    tableName = "trusted_image_senders",
+    indices = [Index(value = ["pattern"], unique = true)]
+)
+data class TrustedImageSenderEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val pattern: String,
+    @ColumnInfo(name = "match_type") val matchType: String, // "SENDER" or "DOMAIN"
+    @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "temp_mailboxes",
+    indices = [Index(value = ["address"], unique = true)]
+)
+data class TempMailboxEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val provider: String, // "CLOUDFLARE", "DUCKMAIL", "GPTMAIL"
+    val address: String,
+    @ColumnInfo(name = "base_url") val baseUrl: String = "",
+    @ColumnInfo(name = "auth_token") val authToken: String = "",
+    @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long = 0L
+)
+
+@Entity(
+    tableName = "temp_messages",
+    foreignKeys = [
+        ForeignKey(
+            entity = TempMailboxEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["mailbox_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["mailbox_id", "remote_id"], unique = true),
+        Index(value = ["mailbox_id", "received_at"])
+    ]
+)
+data class TempMessageEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @ColumnInfo(name = "mailbox_id") val mailboxId: Long,
+    @ColumnInfo(name = "remote_id") val remoteId: String,
+    @ColumnInfo(name = "from_addr") val fromAddr: String,
+    val subject: String,
+    @ColumnInfo(name = "body_html") val bodyHtml: String = "",
+    @ColumnInfo(name = "body_text") val bodyText: String = "",
+    @ColumnInfo(name = "extracted_otp") val extractedOtp: String? = null,
+    @ColumnInfo(name = "received_at") val receivedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "mail_rules",
+    indices = [Index("enabled")]
+)
+data class MailRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val enabled: Boolean = true,
+    @ColumnInfo(name = "account_id") val accountId: Long? = null,
+    @ColumnInfo(name = "sender_contains") val senderContains: String = "",
+    @ColumnInfo(name = "subject_contains") val subjectContains: String = "",
+    @ColumnInfo(name = "require_otp_only") val requireOtpOnly: Boolean = false,
+    @ColumnInfo(name = "action_type") val actionType: String, // "TELEGRAM", "WEBHOOK", "FORWARD"
+    val target: String,
+    @ColumnInfo(name = "encrypted_secret") val encryptedSecret: ByteArray? = null,
+    @ColumnInfo(name = "trigger_count") val triggerCount: Int = 0,
+    @ColumnInfo(name = "last_triggered_at") val lastTriggeredAt: Long? = null,
+    @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis()
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is MailRuleEntity) return false
+        return id == other.id && name == other.name && enabled == other.enabled &&
+            accountId == other.accountId && senderContains == other.senderContains &&
+            subjectContains == other.subjectContains && requireOtpOnly == other.requireOtpOnly &&
+            actionType == other.actionType && target == other.target &&
+            (encryptedSecret?.contentEquals(other.encryptedSecret ?: ByteArray(0)) ?: (other.encryptedSecret == null))
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + name.hashCode()
+        result = 31 * result + actionType.hashCode()
+        result = 31 * result + target.hashCode()
+        return result
+    }
+}

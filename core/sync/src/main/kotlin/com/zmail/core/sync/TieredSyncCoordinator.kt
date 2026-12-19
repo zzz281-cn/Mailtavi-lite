@@ -74,8 +74,35 @@ data class LoadedReaderPayload(
     val accountEmail: String,
     val bodyToken: String,
     val hasBlockedRemoteImages: Boolean,
-    val attachments: List<AttachmentEntity>
+    val attachments: List<AttachmentEntity>,
+    val isSenderTrustedForImages: Boolean = false
 )
+
+object ConversationThreadNormalizer {
+    private val prefixRegex = Regex("^(?:\\s*(?:re|fw|fwd|回复|答复|转发)\\s*[:：]\\s*)+", RegexOption.IGNORE_CASE)
+
+    fun normalizeConversationId(
+        references: String?,
+        inReplyTo: String?,
+        messageId: String?,
+        subject: String
+    ): String {
+        val firstRef = references
+            ?.split(Regex("\\s+"))
+            ?.map { it.trim().trim('<', '>') }
+            ?.firstOrNull { it.isNotBlank() }
+        if (!firstRef.isNullOrBlank()) return firstRef
+
+        val reply = inReplyTo?.trim()?.trim('<', '>')?.takeIf { it.isNotBlank() }
+        if (reply != null) return reply
+
+        val mid = messageId?.trim()?.trim('<', '>')?.takeIf { it.isNotBlank() }
+        if (mid != null) return mid
+
+        val cleanSubj = subject.replace(prefixRegex, "").trim().lowercase()
+        return if (cleanSubj.isNotBlank()) "subj:$cleanSubj" else "subj:empty"
+    }
+}
 
 @Singleton
 class TieredSyncCoordinator @Inject constructor(
@@ -87,7 +114,8 @@ class TieredSyncCoordinator @Inject constructor(
     private val blobStore: BlobStore,
     private val bodyTokenStore: BodyTokenStore,
     private val appPreferences: AppPreferences,
-    private val writebackCoordinator: WritebackCoordinator
+    private val writebackCoordinator: WritebackCoordinator,
+    private val mailRuleEngine: MailRuleEngine
 ) {
     private val activeSyncCount = AtomicInteger(0)
     private val _isSyncing = MutableStateFlow(false)
@@ -180,7 +208,13 @@ class TieredSyncCoordinator @Inject constructor(
         val account = database.accountDao().getById(msg.accountId) ?: error("关联账号不存在")
         val folder = database.folderDao().getById(msg.folderId) ?: error("关联文件夹不存在")
         val settings = appPreferences.snapshot()
-        val allowRemote = forceAllowRemoteImages || settings.remoteImagePolicy == RemoteImagePolicy.ALLOW
+        val senderLower = msg.fromAddr.trim().lowercase()
+        val senderDomain = senderLower.substringAfter('@', "")
+        val isSenderTrusted = senderLower.isNotBlank() &&
+            database.trustedImageSenderDao().isTrusted(senderLower, senderDomain)
+        val allowRemote = forceAllowRemoteImages ||
+            isSenderTrusted ||
+            settings.remoteImagePolicy == RemoteImagePolicy.ALLOW
 
         var updatedMsg = msg
         val cachedHtml = blobStore.read(msg.bodyHtmlBlob)?.toString(StandardCharsets.UTF_8)
@@ -290,7 +324,19 @@ class TieredSyncCoordinator @Inject constructor(
             accountEmail = account.email,
             bodyToken = token,
             hasBlockedRemoteImages = sanitized.hasBlockedRemoteImages,
-            attachments = attachments.filter { !it.isInline }
+            attachments = attachments.filter { !it.isInline },
+            isSenderTrustedForImages = isSenderTrusted
+        )
+    }
+
+    suspend fun trustImageSender(pattern: String, matchType: String) = withContext(Dispatchers.IO) {
+        val clean = pattern.trim().lowercase().trimStart('@')
+        if (clean.isBlank()) return@withContext
+        database.trustedImageSenderDao().insertIgnore(
+            com.zmail.core.storage.TrustedImageSenderEntity(
+                pattern = clean,
+                matchType = if (matchType.equals("DOMAIN", ignoreCase = true)) "DOMAIN" else "SENDER"
+            )
         )
     }
 
@@ -500,7 +546,12 @@ class TieredSyncCoordinator @Inject constructor(
                     }
 
                     val otp = OtpExtractor.extract(h.subject, h.previewText.ifBlank { null })
-                    val convId = h.inReplyTo?.trim('<', '>') ?: h.messageId
+                    val convId = ConversationThreadNormalizer.normalizeConversationId(
+                        references = h.references,
+                        inReplyTo = h.inReplyTo,
+                        messageId = h.messageId,
+                        subject = h.subject
+                    )
                     val entity = MessageEntity(
                         accountId = account.id,
                         folderId = targetFolder.id,
@@ -588,6 +639,11 @@ class TieredSyncCoordinator @Inject constructor(
                         }
                     }
                 }
+            }
+
+            // Trigger user-defined pure-rule notifications/forwarding (never fails mail sync)
+            if (newlyArrivedUnread.isNotEmpty()) {
+                runCatching { mailRuleEngine.processNewMessages(account, newlyArrivedUnread) }
             }
 
             AccountSyncReport(account.id, account.email, true, newMessages = insertedCount, newlyArrivedUnread = newlyArrivedUnread)

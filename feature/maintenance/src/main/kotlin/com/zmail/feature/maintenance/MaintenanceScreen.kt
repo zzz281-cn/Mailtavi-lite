@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -91,6 +92,8 @@ import java.util.Locale
 fun MaintenanceScreen(
     pendingOAuthCallbackUrl: String? = null,
     onConsumeOAuthCallback: () -> Unit = {},
+    onOpenTempMail: () -> Unit = {},
+    onOpenRules: () -> Unit = {},
     viewModel: MaintenanceViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
@@ -161,6 +164,47 @@ fun MaintenanceScreen(
                     tint = colors.primary,
                     containerColor = colors.primarySoft
                 )
+            }
+
+            // Quick tool shortcuts
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    onClick = onOpenTempMail,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
+                        Text("临时邮箱", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    onClick = onOpenRules,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                        Text("规则推送", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
+                    }
+                }
             }
 
             // Segmented Tabs

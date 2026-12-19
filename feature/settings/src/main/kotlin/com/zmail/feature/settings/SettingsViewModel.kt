@@ -7,8 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
+import com.zmail.core.storage.AppLockPinHasher
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.TrustedImageSenderEntity
+import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.storage.ZmailSettingsSnapshot
 import com.zmail.core.sync.BackgroundScheduler
 import com.zmail.core.sync.BackupCoordinator
@@ -29,12 +32,17 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val preferences: AppPreferences,
     private val blobStore: BlobStore,
+    private val database: ZmailDatabase,
     private val syncCoordinator: TieredSyncCoordinator,
     private val backupCoordinator: BackupCoordinator
 ) : ViewModel() {
 
     val settings: StateFlow<ZmailSettingsSnapshot> = preferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), ZmailSettingsSnapshot())
+
+    val trustedSenders: StateFlow<List<TrustedImageSenderEntity>> = database.trustedImageSenderDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
@@ -90,6 +98,33 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: ThemeMode) {
         viewModelScope.launch {
             preferences.setThemeMode(mode)
+        }
+    }
+
+    fun removeTrustedSender(id: Long) {
+        viewModelScope.launch {
+            database.trustedImageSenderDao().deleteById(id)
+            _message.value = "已移除可信图片白名单条目"
+        }
+    }
+
+    fun setAppLock(enabled: Boolean, timeoutSec: Int) {
+        viewModelScope.launch {
+            preferences.setAppLock(enabled, timeoutSec)
+            _message.value = if (enabled) "应用锁已开启" else "应用锁已关闭"
+        }
+    }
+
+    fun setAppLockPin(pin: String) {
+        val clean = pin.trim()
+        if (clean.length !in 4..6 || !clean.all { it.isDigit() }) {
+            _message.value = "PIN 码需为 4–6 位数字"
+            return
+        }
+        viewModelScope.launch {
+            val (hash, salt) = withContext(Dispatchers.Default) { AppLockPinHasher.hashPin(clean) }
+            preferences.setAppLockPin(hash, salt)
+            _message.value = "应用锁 PIN 码已更新"
         }
     }
 

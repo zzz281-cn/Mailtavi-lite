@@ -280,7 +280,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         INNER JOIN folders f ON f.id = m.folder_id
@@ -297,7 +298,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         INNER JOIN folders f ON f.id = m.folder_id
@@ -315,7 +317,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         WHERE m.is_local_deleted = 0
@@ -344,7 +347,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         INNER JOIN folders f ON f.id = m.folder_id
@@ -360,7 +364,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         WHERE m.is_local_deleted = 0
@@ -375,7 +380,8 @@ interface MessageDao {
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
         WHERE m.is_local_deleted = 0
@@ -392,7 +398,8 @@ interface MessageDao {
         val sql = """
             SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
                    m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-                   m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp
+                   m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
             FROM messages m
             INNER JOIN accounts a ON a.id = m.account_id
             INNER JOIN messages_fts fts ON fts.docid = m.id
@@ -405,6 +412,9 @@ interface MessageDao {
 
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): MessageEntity?
+
+    @Query("SELECT * FROM messages WHERE account_id = :accountId AND conversation_id = :conversationId AND is_local_deleted = 0 ORDER BY date_utc ASC, id ASC")
+    fun observeConversationMessages(accountId: Long, conversationId: String): Flow<List<MessageEntity>>
 
     @Query("SELECT * FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND uid = :uid LIMIT 1")
     suspend fun getByUid(accountId: Long, folderId: Long, uid: Long): MessageEntity?
@@ -652,4 +662,78 @@ interface TagDao {
 
     @Query("SELECT tag_id FROM account_tags WHERE account_id = :accountId")
     suspend fun getTagIdsForAccount(accountId: Long): List<Long>
+}
+
+@Dao
+interface TrustedImageSenderDao {
+    @Query("SELECT * FROM trusted_image_senders ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<TrustedImageSenderEntity>>
+
+    @Query(
+        """
+        SELECT EXISTS(
+            SELECT 1 FROM trusted_image_senders
+            WHERE (match_type = 'SENDER' AND LOWER(pattern) = LOWER(:senderEmail))
+               OR (match_type = 'DOMAIN' AND LOWER(pattern) = LOWER(:senderDomain))
+        )
+        """
+    )
+    suspend fun isTrusted(senderEmail: String, senderDomain: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: TrustedImageSenderEntity): Long
+
+    @Query("DELETE FROM trusted_image_senders WHERE id = :id")
+    suspend fun deleteById(id: Long)
+}
+
+@Dao
+interface TempMailDao {
+    @Query("SELECT * FROM temp_mailboxes ORDER BY created_at DESC")
+    fun observeMailboxes(): Flow<List<TempMailboxEntity>>
+
+    @Query("SELECT * FROM temp_mailboxes WHERE id = :id LIMIT 1")
+    suspend fun getMailboxById(id: Long): TempMailboxEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMailbox(entity: TempMailboxEntity): Long
+
+    @Query("DELETE FROM temp_mailboxes WHERE id = :id")
+    suspend fun deleteMailbox(id: Long)
+
+    @Query("UPDATE temp_mailboxes SET last_sync_at = :now WHERE id = :id")
+    suspend fun updateMailboxSyncAt(id: Long, now: Long)
+
+    @Query("SELECT * FROM temp_messages WHERE mailbox_id = :mailboxId ORDER BY received_at DESC, id DESC")
+    fun observeMessages(mailboxId: Long): Flow<List<TempMessageEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMessageIgnore(entity: TempMessageEntity): Long
+}
+
+@Dao
+interface MailRuleDao {
+    @Query("SELECT * FROM mail_rules ORDER BY created_at DESC")
+    fun observeAll(): Flow<List<MailRuleEntity>>
+
+    @Query("SELECT * FROM mail_rules WHERE enabled = 1 ORDER BY id ASC")
+    suspend fun getEnabledRules(): List<MailRuleEntity>
+
+    @Query("SELECT * FROM mail_rules WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): MailRuleEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(rule: MailRuleEntity): Long
+
+    @Update
+    suspend fun update(rule: MailRuleEntity)
+
+    @Query("UPDATE mail_rules SET enabled = :enabled WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE mail_rules SET trigger_count = trigger_count + 1, last_triggered_at = :now WHERE id = :id")
+    suspend fun recordTriggered(id: Long, now: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM mail_rules WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

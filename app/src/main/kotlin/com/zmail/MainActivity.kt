@@ -2,6 +2,8 @@ package com.zmail
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -56,6 +58,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
@@ -75,7 +80,9 @@ import com.zmail.core.sync.ZmailNotifications
 import com.zmail.feature.accounts.AccountsScreen
 import com.zmail.feature.composer.ComposerScreen
 import com.zmail.feature.inbox.InboxScreen
+import com.zmail.feature.maintenance.MailRulesScreen
 import com.zmail.feature.maintenance.MaintenanceScreen
+import com.zmail.feature.maintenance.TempMailScreen
 import com.zmail.feature.reader.ReaderScreen
 import com.zmail.feature.settings.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
@@ -114,12 +121,62 @@ class MainActivity : ComponentActivity() {
             )
         )
         setContent {
-            val settings by appPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = ZmailSettingsSnapshot())
+            val loadedSettings by appPreferences.settingsFlow.collectAsStateWithLifecycle(initialValue = null)
+            val settings = loadedSettings ?: ZmailSettingsSnapshot()
             val isDark = when (settings.themeMode) {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
+            var lockInitialized by remember { mutableStateOf(false) }
+            var isLocked by remember { mutableStateOf(false) }
+            var lastBackgroundedAtMs by remember { mutableStateOf(0L) }
+            val lifecycleOwner = LocalLifecycleOwner.current
+
+            LaunchedEffect(loadedSettings) {
+                val real = loadedSettings ?: return@LaunchedEffect
+                if (!lockInitialized) {
+                    lockInitialized = true
+                    val hasAuth = real.appLockPinHash.isNotBlank() || isBiometricAvailable(this@MainActivity)
+                    if (real.appLockEnabled && hasAuth) {
+                        isLocked = true
+                    }
+                } else if (!real.appLockEnabled) {
+                    isLocked = false
+                }
+            }
+
+            DisposableEffect(lifecycleOwner, settings.appLockEnabled, settings.appLockTimeoutSec, settings.appLockPinHash) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_STOP -> {
+                            lastBackgroundedAtMs = SystemClock.elapsedRealtime()
+                        }
+                        Lifecycle.Event.ON_START -> {
+                            val hasAuth = settings.appLockPinHash.isNotBlank() || isBiometricAvailable(this@MainActivity)
+                            if (settings.appLockEnabled && hasAuth && lastBackgroundedAtMs > 0L) {
+                                val elapsed = SystemClock.elapsedRealtime() - lastBackgroundedAtMs
+                                if (elapsed >= settings.appLockTimeoutSec * 1000L) {
+                                    isLocked = true
+                                }
+                            }
+                        }
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            DisposableEffect(isLocked) {
+                if (isLocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                onDispose {}
+            }
+
             val view = LocalView.current
             if (!view.isInEditMode) {
                 DisposableEffect(isDark) {
@@ -136,6 +193,10 @@ class MainActivity : ComponentActivity() {
                 }
             }
             ZmailDesignTheme(themeMode = settings.themeMode) {
+                if (loadedSettings == null) {
+                    Box(modifier = Modifier.fillMaxSize().background(ZmailTheme.colors.canvas))
+                    return@ZmailDesignTheme
+                }
                 val p0UnreadCount by database.messageDao().observeP0UnreadCount()
                     .collectAsStateWithLifecycle(initialValue = 0)
                 val navController = rememberNavController()
@@ -164,7 +225,8 @@ class MainActivity : ComponentActivity() {
                     pendingOpenMessageId = null
                 }
 
-                Scaffold(
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
                     modifier = Modifier.fillMaxSize(),
                     containerColor = ZmailTheme.colors.canvas,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -208,6 +270,8 @@ class MainActivity : ComponentActivity() {
                                     onCompose = {
                                         navController.navigate("composer?mode=${ComposeMode.NEW.name}&replyMessageId=-1")
                                     },
+                                    onOpenTempMail = { navController.navigate("tempmail") },
+                                    onOpenRules = { navController.navigate("rules") },
                                     pendingOpenAccount = pendingOpenAccount,
                                     onConsumeOpenAccount = { pendingOpenAccount = null }
                                 )
@@ -249,13 +313,32 @@ class MainActivity : ComponentActivity() {
                             composable(TopTab.MAINTENANCE.route) {
                                 MaintenanceScreen(
                                     pendingOAuthCallbackUrl = pendingOAuthCallback,
-                                    onConsumeOAuthCallback = { pendingOAuthCallback = null }
+                                    onConsumeOAuthCallback = { pendingOAuthCallback = null },
+                                    onOpenTempMail = { navController.navigate("tempmail") },
+                                    onOpenRules = { navController.navigate("rules") }
                                 )
                             }
                             composable(TopTab.SETTINGS.route) {
-                                SettingsScreen()
+                                SettingsScreen(
+                                    onOpenTempMail = { navController.navigate("tempmail") },
+                                    onOpenRules = { navController.navigate("rules") }
+                                )
+                            }
+                            composable("tempmail") {
+                                TempMailScreen(onBack = { navController.popBackStack() })
+                            }
+                            composable("rules") {
+                                MailRulesScreen(onBack = { navController.popBackStack() })
                             }
                         }
+                    }
+                }
+                    if (isLocked) {
+                        AppLockOverlay(
+                            pinHash = settings.appLockPinHash,
+                            pinSalt = settings.appLockPinSalt,
+                            onUnlocked = { isLocked = false }
+                        )
                     }
                 }
             }

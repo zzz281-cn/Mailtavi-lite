@@ -1,0 +1,265 @@
+package com.zmail
+
+import android.app.Activity
+import android.content.Context
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
+import android.os.Build
+import android.os.CancellationSignal
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.zmail.core.designsystem.ZmailBrandMark
+import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.storage.AppLockPinHasher
+
+@Composable
+fun AppLockOverlay(
+    pinHash: String,
+    pinSalt: String,
+    onUnlocked: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    val context = LocalContext.current
+    var enteredPin by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val hasPin = pinHash.isNotBlank() && pinSalt.isNotBlank()
+    val canBiometric = remember(context) { isBiometricAvailable(context) }
+
+    fun triggerBiometric() {
+        val activity = context as? Activity ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        val builder = BiometricPrompt.Builder(activity)
+            .setTitle("解锁 zmail")
+            .setSubtitle("验证身份以访问本地邮箱账号与密钥")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setAllowedAuthenticators(
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            )
+        } else {
+            builder.setNegativeButton(if (hasPin) "使用 PIN" else "取消", activity.mainExecutor) { _, _ -> }
+        }
+        val prompt = builder.build()
+        runCatching {
+            prompt.authenticate(
+                CancellationSignal(),
+                activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        onUnlocked()
+                    }
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
+                            errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        ) {
+                            errorMsg = errString?.toString()
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(canBiometric) {
+        if (canBiometric) triggerBiometric()
+    }
+
+    BackHandler(enabled = true) {}
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {},
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            ZmailBrandMark(size = 56.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                Text("zmail 已锁定", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            }
+            Text(
+                text = if (hasPin) "请输入 PIN 码或使用生物识别解锁" else "请使用生物识别或系统锁屏解锁",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary
+            )
+
+            if (hasPin) {
+                // PIN dots indicator
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    repeat(6) { idx ->
+                        val filled = idx < enteredPin.length
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(if (filled) colors.primary else colors.surfaceSoft)
+                                .border(1.dp, if (filled) colors.primary else colors.cardBorder, CircleShape)
+                        )
+                    }
+                }
+                if (errorMsg != null) {
+                    Text(errorMsg!!, style = MaterialTheme.typography.labelSmall, color = colors.rose)
+                }
+                Spacer(Modifier.height(4.dp))
+                val rows = listOf(
+                    listOf("1", "2", "3"),
+                    listOf("4", "5", "6"),
+                    listOf("7", "8", "9"),
+                    listOf("BIO", "0", "DEL")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    rows.forEach { row ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                            row.forEach { key ->
+                                when (key) {
+                                    "BIO" -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (canBiometric) colors.primarySoft else colors.canvas,
+                                            onClick = { if (canBiometric) triggerBiometric() },
+                                            enabled = canBiometric,
+                                            modifier = Modifier.size(64.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (canBiometric) {
+                                                    Icon(Icons.Default.Fingerprint, contentDescription = "生物识别", tint = colors.primary, modifier = Modifier.size(28.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    "DEL" -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.surfaceSoft,
+                                            onClick = {
+                                                if (enteredPin.isNotEmpty()) {
+                                                    enteredPin = enteredPin.dropLast(1)
+                                                    errorMsg = null
+                                                }
+                                            },
+                                            modifier = Modifier.size(64.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "退格", tint = colors.inkPrimary, modifier = Modifier.size(22.dp))
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.card,
+                                            onClick = {
+                                                if (enteredPin.length < 8) {
+                                                    enteredPin += key
+                                                    errorMsg = null
+                                                    if (enteredPin.length >= 4 && AppLockPinHasher.verifyPin(enteredPin, pinHash, pinSalt)) {
+                                                        onUnlocked()
+                                                    } else if (enteredPin.length >= 6) {
+                                                        errorMsg = "PIN 码不正确，请重试"
+                                                        enteredPin = ""
+                                                    }
+                                                }
+                                            },
+                                            modifier = Modifier.size(64.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = key,
+                                                    fontSize = 22.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.inkPrimary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.height(8.dp))
+                Button(
+                    onClick = { if (canBiometric) triggerBiometric() else onUnlocked() },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                ) {
+                    Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("生物识别解锁")
+                }
+            }
+        }
+    }
+}
+
+fun isBiometricAvailable(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+    return runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val mgr = context.getSystemService(BiometricManager::class.java) ?: return@runCatching false
+            val auths = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                mgr.canAuthenticate(auths) == BiometricManager.BIOMETRIC_SUCCESS
+            } else {
+                @Suppress("DEPRECATION")
+                mgr.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+            }
+        } else {
+            true
+        }
+    }.getOrDefault(false)
+}

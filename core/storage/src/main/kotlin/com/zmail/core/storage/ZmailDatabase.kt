@@ -20,9 +20,13 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         AttachmentEntity::class,
         DraftEntity::class,
         WritebackQueueEntity::class,
-        OutboxQueueEntity::class
+        OutboxQueueEntity::class,
+        TrustedImageSenderEntity::class,
+        TempMailboxEntity::class,
+        TempMessageEntity::class,
+        MailRuleEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class ZmailDatabase : RoomDatabase() {
@@ -37,6 +41,9 @@ abstract class ZmailDatabase : RoomDatabase() {
     abstract fun writebackDao(): WritebackDao
     abstract fun aliasDao(): AliasDao
     abstract fun tagDao(): TagDao
+    abstract fun trustedImageSenderDao(): TrustedImageSenderDao
+    abstract fun tempMailDao(): TempMailDao
+    abstract fun mailRuleDao(): MailRuleDao
 
     fun upsertMessageFts(messageId: Long, searchTokens: String) {
         val db = openHelper.writableDatabase
@@ -158,10 +165,81 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS trusted_image_senders (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        pattern TEXT NOT NULL,
+                        match_type TEXT NOT NULL,
+                        created_at INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_trusted_image_senders_pattern ON trusted_image_senders (pattern)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS temp_mailboxes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        provider TEXT NOT NULL,
+                        address TEXT NOT NULL,
+                        base_url TEXT NOT NULL,
+                        auth_token TEXT NOT NULL,
+                        created_at INTEGER NOT NULL,
+                        last_sync_at INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_temp_mailboxes_address ON temp_mailboxes (address)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS temp_messages (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        mailbox_id INTEGER NOT NULL,
+                        remote_id TEXT NOT NULL,
+                        from_addr TEXT NOT NULL,
+                        subject TEXT NOT NULL,
+                        body_html TEXT NOT NULL,
+                        body_text TEXT NOT NULL,
+                        extracted_otp TEXT,
+                        received_at INTEGER NOT NULL,
+                        FOREIGN KEY(mailbox_id) REFERENCES temp_mailboxes(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_temp_messages_mailbox_id_remote_id ON temp_messages (mailbox_id, remote_id)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_temp_messages_mailbox_id_received_at ON temp_messages (mailbox_id, received_at)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS mail_rules (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        name TEXT NOT NULL,
+                        enabled INTEGER NOT NULL,
+                        account_id INTEGER,
+                        sender_contains TEXT NOT NULL,
+                        subject_contains TEXT NOT NULL,
+                        require_otp_only INTEGER NOT NULL,
+                        action_type TEXT NOT NULL,
+                        target TEXT NOT NULL,
+                        encrypted_secret BLOB,
+                        trigger_count INTEGER NOT NULL,
+                        last_triggered_at INTEGER,
+                        created_at INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_mail_rules_enabled ON mail_rules (enabled)")
+            }
+        }
+
         fun create(context: Context): ZmailDatabase {
             return Room.databaseBuilder(context.applicationContext, ZmailDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

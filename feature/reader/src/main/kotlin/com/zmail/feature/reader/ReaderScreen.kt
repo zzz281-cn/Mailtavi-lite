@@ -97,6 +97,7 @@ fun ReaderScreen(
 ) {
     val colors = ZmailTheme.colors
     val uiState by viewModel.state.collectAsStateWithLifecycle()
+    val threadMessages by viewModel.threadMessages.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -208,6 +209,43 @@ fun ReaderScreen(
                             .padding(horizontal = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Thread switcher strip when multiple messages share the conversation
+                        if (threadMessages.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ZmailPillBadge(
+                                    text = "同会话 ${threadMessages.size} 封",
+                                    containerColor = colors.primarySoft,
+                                    contentColor = colors.primary
+                                )
+                                threadMessages.forEachIndexed { idx, tMsg ->
+                                    val selected = tMsg.id == msg.id
+                                    val shortFrom = tMsg.fromName.ifBlank { tMsg.fromAddr.substringBefore('@') }.ifBlank { "邮件" }
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (selected) colors.primary else colors.card,
+                                        border = if (selected) null else BorderStroke(1.dp, colors.cardBorder),
+                                        onClick = { viewModel.switchToMessage(tMsg.id) }
+                                    ) {
+                                        Text(
+                                            text = "#${idx + 1} · $shortFrom",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (selected) colors.onPrimary else colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         // Header Card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
@@ -306,30 +344,77 @@ fun ReaderScreen(
                                 color = colors.amberSoft,
                                 border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.25f))
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Icon(Icons.Default.Shield, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        "已拦截外部追踪图片",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.inkPrimary,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = colors.card,
-                                        onClick = { viewModel.load(forceAllowRemoteImages = true) }
-                                    ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Default.Shield, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
-                                            "允许加载",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.amber,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            "已拦截外部追踪图片",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.inkPrimary,
+                                            modifier = Modifier.weight(1f)
                                         )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = colors.card,
+                                            onClick = { viewModel.load(forceAllowRemoteImages = true) }
+                                        ) {
+                                            Text(
+                                                "允许加载",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.amber,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                        if (msg.fromAddr.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = colors.card,
+                                                onClick = {
+                                                    viewModel.trustSenderForImages(domainLevel = false) { tip ->
+                                                        coroutineScope.launch { snackbarHostState.showSnackbar(tip) }
+                                                    }
+                                                }
+                                            ) {
+                                                Text(
+                                                    "信任发件人",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.primary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                        if (msg.fromAddr.contains('@')) {
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = colors.card,
+                                                onClick = {
+                                                    viewModel.trustSenderForImages(domainLevel = true) { tip ->
+                                                        coroutineScope.launch { snackbarHostState.showSnackbar(tip) }
+                                                    }
+                                                }
+                                            ) {
+                                                Text(
+                                                    "信任域名",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = colors.emerald,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

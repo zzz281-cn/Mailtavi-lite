@@ -6,12 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.storage.AttachmentEntity
 import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.MessageEntity
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.LoadedReaderPayload
 import com.zmail.core.sync.TieredSyncCoordinator
 import com.zmail.core.sync.WritebackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -39,32 +41,69 @@ class ReaderViewModel @Inject constructor(
     private val blobStore: BlobStore
 ) : ViewModel() {
 
-    private val messageId: Long = savedStateHandle.get<Long>("messageId") ?: -1L
+    private val initialMessageId: Long = savedStateHandle.get<Long>("messageId") ?: -1L
+    private val activeMessageId = MutableStateFlow(initialMessageId)
     private var activeToken: String? = null
+    private var threadJob: Job? = null
     private val cleared = AtomicBoolean(false)
 
     private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Loading)
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
+    private val _threadMessages = MutableStateFlow<List<MessageEntity>>(emptyList())
+    val threadMessages: StateFlow<List<MessageEntity>> = _threadMessages.asStateFlow()
+
     init {
         load(forceAllowRemoteImages = false)
     }
 
+    fun switchToMessage(id: Long) {
+        if (id <= 0L || id == activeMessageId.value) return
+        activeMessageId.value = id
+        load(forceAllowRemoteImages = false)
+    }
+
+    fun trustSenderForImages(domainLevel: Boolean, onDone: (String) -> Unit = {}) {
+        val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
+        val email = current.fromAddr.trim().lowercase()
+        val pattern = if (domainLevel) email.substringAfter('@', "") else email
+        if (pattern.isBlank()) return
+        val matchType = if (domainLevel) "DOMAIN" else "SENDER"
+        viewModelScope.launch {
+            syncCoordinator.trustImageSender(pattern, matchType)
+            load(forceAllowRemoteImages = true)
+            onDone(if (domainLevel) "已信任域名 @$pattern" else "已信任发件人 $pattern")
+        }
+    }
+
     fun load(forceAllowRemoteImages: Boolean) {
-        if (messageId <= 0L) {
+        val targetId = activeMessageId.value
+        if (targetId <= 0L) {
             _state.value = ReaderUiState.Error("无效邮件 ID")
             return
         }
         viewModelScope.launch {
             _state.value = ReaderUiState.Loading
             try {
-                val payload = syncCoordinator.loadMessageForReader(messageId, forceAllowRemoteImages)
+                val payload = syncCoordinator.loadMessageForReader(targetId, forceAllowRemoteImages)
                 activeToken?.let { if (it != payload.bodyToken) bodyTokenStore.remove(it) }
                 activeToken = payload.bodyToken
                 if (!payload.message.isSeen) {
-                    writebackCoordinator.enqueueSetSeen(payload.message.accountId, messageId, true)
+                    writebackCoordinator.enqueueSetSeen(payload.message.accountId, targetId, true)
                 }
                 _state.value = ReaderUiState.Loaded(payload)
+                val convId = payload.message.conversationId
+                if (!convId.isNullOrBlank()) {
+                    threadJob?.cancel()
+                    threadJob = viewModelScope.launch {
+                        database.messageDao()
+                            .observeConversationMessages(payload.message.accountId, convId)
+                            .collect { list -> _threadMessages.value = list }
+                    }
+                } else {
+                    threadJob?.cancel()
+                    _threadMessages.value = emptyList()
+                }
             } catch (e: Exception) {
                 _state.value = ReaderUiState.Error(e.message ?: "读取邮件正文失败")
             }

@@ -1,6 +1,8 @@
 package com.zmail.core.storage
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,5 +74,18 @@ class StorageUnitTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `app lock pin hasher verifies correct pin and rejects wrong pin`() {
+        val (hash1, salt1) = AppLockPinHasher.hashPin("258019")
+        val (hash2, salt2) = AppLockPinHasher.hashPin("258019")
+        assertNotEquals(salt1, salt2)
+        assertNotEquals(hash1, hash2)
+        assertTrue(AppLockPinHasher.verifyPin("258019", hash1, salt1))
+        assertTrue(AppLockPinHasher.verifyPin("258019", hash2, salt2))
+        assertFalse(AppLockPinHasher.verifyPin("258018", hash1, salt1))
+        assertFalse(AppLockPinHasher.verifyPin("258019", "", salt1))
+        assertFalse(AppLockPinHasher.verifyPin("258019", hash1, ""))
     }
 }
