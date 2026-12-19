@@ -295,12 +295,14 @@ fun ZmailFilterPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedContainerColor: Color = ZmailTheme.colors.primary,
+    selectedContentColor: Color = ZmailTheme.colors.onPrimary
 ) {
     val colors = ZmailTheme.colors
-    val bg by animateColorAsState(if (selected) colors.primary else colors.card, label = "pillBg")
-    val fg by animateColorAsState(if (selected) colors.onPrimary else colors.inkSecondary, label = "pillFg")
-    val borderColor = if (selected) colors.primary else colors.cardBorder
+    val bg by animateColorAsState(if (selected) selectedContainerColor else colors.card, label = "pillBg")
+    val fg by animateColorAsState(if (selected) selectedContentColor else colors.inkSecondary, label = "pillFg")
+    val borderColor = if (selected) selectedContainerColor else colors.cardBorder
 
     Surface(
         modifier = modifier.height(34.dp),

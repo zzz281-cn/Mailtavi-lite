@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -321,10 +322,11 @@ fun AccountsScreen(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 ZmailFilterPill(
-                    label = "全部层级",
+                    label = "全部",
                     selected = filter.tier == null && filter.status == null,
                     onClick = {
                         viewModel.setTierFilter(null)
@@ -338,14 +340,24 @@ fun AccountsScreen(
                         onClick = { viewModel.setTierFilter(if (filter.tier == tier) null else tier) }
                     )
                 }
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(18.dp)
+                        .background(colors.cardBorder)
+                )
                 ZmailFilterPill(
                     label = "异常",
                     selected = filter.status == AccountStatus.ERROR,
+                    selectedContainerColor = colors.rose,
+                    selectedContentColor = Color.White,
                     onClick = { viewModel.setStatusFilter(if (filter.status == AccountStatus.ERROR) null else AccountStatus.ERROR) }
                 )
                 ZmailFilterPill(
                     label = "已停用",
                     selected = filter.status == AccountStatus.DISABLED,
+                    selectedContainerColor = colors.inkSecondary,
+                    selectedContentColor = colors.card,
                     onClick = { viewModel.setStatusFilter(if (filter.status == AccountStatus.DISABLED) null else AccountStatus.DISABLED) }
                 )
             }
@@ -399,25 +411,51 @@ fun AccountsScreen(
             }
 
             if (pagingItems.itemCount == 0) {
-                ZmailEmptyState(
-                    icon = Icons.Default.ManageAccounts,
-                    title = "暂无匹配账号",
-                    subtitle = "支持 QQ / 163 / Gmail / iCloud / Outlook\n以及千号批量导入与三级代理模板",
-                    actions = {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            OutlinedButton(
-                                onClick = { showAddSheet = true },
-                                shape = RoundedCornerShape(999.dp),
-                                border = BorderStroke(1.dp, colors.cardBorder)
-                            ) { Text("单个添加", color = colors.inkPrimary) }
+                val hasActiveFilter = filter.search.isNotBlank() ||
+                    filter.tier != null ||
+                    filter.status != null ||
+                    filter.groupId != null ||
+                    filter.tagId != null
+                if (totalCount > 0 && hasActiveFilter) {
+                    ZmailEmptyState(
+                        icon = Icons.Default.ManageAccounts,
+                        title = "当前筛选无匹配账号",
+                        subtitle = "账号库共有 $totalCount 个账号，可清除筛选条件查看全部",
+                        actions = {
                             Button(
-                                onClick = { showImportSheet = true },
+                                onClick = {
+                                    viewModel.setSearch("")
+                                    viewModel.setTierFilter(null)
+                                    viewModel.setStatusFilter(null)
+                                    viewModel.setGroupFilter(null)
+                                    viewModel.setTagFilter(null)
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                            ) { Text("批量导入") }
+                            ) { Text("重置筛选") }
                         }
-                    }
-                )
+                    )
+                } else {
+                    ZmailEmptyState(
+                        icon = Icons.Default.ManageAccounts,
+                        title = "还没有添加邮箱账号",
+                        subtitle = "支持 QQ / 163 / Gmail / iCloud / Outlook\n以及千号批量导入与三级代理模板",
+                        actions = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(
+                                    onClick = { showAddSheet = true },
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, colors.cardBorder)
+                                ) { Text("单个添加", color = colors.inkPrimary) }
+                                Button(
+                                    onClick = { showImportSheet = true },
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                                ) { Text("批量导入") }
+                            }
+                        }
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
