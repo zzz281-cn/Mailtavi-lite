@@ -6,10 +6,12 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.paging.PagingData
 import androidx.paging.cachedIn
+import androidx.room.withTransaction
 import com.zmail.core.model.FolderRole
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.CjkFtsTokenizer
 import com.zmail.core.storage.FolderEntity
+import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.MessageListItem
 import com.zmail.core.storage.ZmailDatabase
@@ -36,6 +38,7 @@ import javax.inject.Inject
 enum class P0QuickFilter(val displayName: String) {
     INBOX("全部"),
     UNREAD("未读"),
+    OTP("验证码"),
     STARRED("星标")
 }
 
@@ -78,6 +81,10 @@ class InboxViewModel @Inject constructor(
         .observeTotalCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
+    val p0UnreadCount: StateFlow<Int> = database.messageDao()
+        .observeP0UnreadCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val activeAccountFolders: StateFlow<List<FolderEntity>> = _scope
         .flatMapLatest { s ->
@@ -94,7 +101,7 @@ class InboxViewModel @Inject constructor(
         groups
     ) { currentScope, quickFilter, query, allGroups ->
         val expandedGroupIds = if (currentScope is InboxScope.Group) {
-            expandDescendantGroupIds(currentScope.groupId, allGroups)
+            SidebarGroupTreeHelper.expandDescendantIds(currentScope.groupId, allGroups)
         } else emptyList()
         Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, Unit)
     }
@@ -111,6 +118,7 @@ class InboxViewModel @Inject constructor(
                         InboxScope.UnifiedP0 -> when (quickFilter) {
                             P0QuickFilter.INBOX -> database.messageDao().pagingUnifiedP0Inbox()
                             P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadP0Inbox()
+                            P0QuickFilter.OTP -> database.messageDao().pagingOtpP0Inbox()
                             P0QuickFilter.STARRED -> database.messageDao().pagingStarredMessages()
                         }
                         is InboxScope.Group -> database.messageDao().pagingGroupInbox(
@@ -125,23 +133,6 @@ class InboxViewModel @Inject constructor(
             }.flow
         }
         .cachedIn(viewModelScope)
-
-    private fun expandDescendantGroupIds(rootId: Long, allGroups: List<GroupWithCount>): List<Long> {
-        val childrenByParent = allGroups.groupBy { it.parentId }
-        val result = mutableListOf<Long>()
-        val visited = mutableSetOf<Long>()
-        val queue = ArrayDeque<Long>()
-        queue.add(rootId)
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            if (!visited.add(current)) continue
-            result += current
-            childrenByParent[current]?.forEach { child ->
-                if (child.id !in visited) queue.add(child.id)
-            }
-        }
-        return result
-    }
 
     fun selectP0Filter(filter: P0QuickFilter) {
         _p0Filter.value = filter
@@ -196,7 +187,7 @@ class InboxViewModel @Inject constructor(
                     val ok = reports.count { it.success }
                     val newCount = reports.sumOf { it.newMessages }
                     _syncMessage.value = if (reports.isEmpty()) {
-                        "当前没有 P0 主力账号"
+                        "当前没有可同步的 P0 主力账号"
                     } else {
                         "已同步 $ok/${reports.size} 个主力账号，新增 $newCount 封邮件"
                     }
@@ -210,7 +201,104 @@ class InboxViewModel @Inject constructor(
                     }
                 }
                 is InboxScope.Group -> {
-                    _syncMessage.value = "请在账号库中勾选该分组账号并批量拉信"
+                    syncGroupInternal(current.groupId, current.groupName)
+                }
+            }
+        }
+    }
+
+    fun syncGroup(groupId: Long, groupName: String) {
+        viewModelScope.launch {
+            syncGroupInternal(groupId, groupName)
+        }
+    }
+
+    private suspend fun syncGroupInternal(groupId: Long, groupName: String) {
+        val expandedIds = SidebarGroupTreeHelper.expandDescendantIds(groupId, groups.value)
+        val activeAccounts = database.accountDao()
+            .getForGroupSync(expandedIds.ifEmpty { listOf(groupId) })
+        if (activeAccounts.isEmpty()) {
+            _syncMessage.value = "分组「$groupName」暂无活跃账号"
+        } else {
+            val reports = syncCoordinator.syncAccounts(activeAccounts.map { it.id })
+            val ok = reports.count { it.success }
+            val newCount = reports.sumOf { it.newMessages }
+            _syncMessage.value = "已同步 $ok/${reports.size} 个分组账号，新增 $newCount 封邮件"
+        }
+    }
+
+    fun createGroup(name: String, parentId: Long? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            _syncMessage.value = "请输入分组名称"
+            return
+        }
+        if (parentId != null && SidebarGroupTreeHelper.depthOf(parentId, groups.value) >= 2) {
+            _syncMessage.value = "最多支持三级分组"
+            return
+        }
+        viewModelScope.launch {
+            val nextSortOrder = groups.value
+                .filter { it.parentId == parentId }
+                .maxOfOrNull { it.sortOrder }
+                ?.plus(1)
+                ?: 0
+            database.groupDao().insert(
+                GroupEntity(
+                    parentId = parentId,
+                    name = clean,
+                    sortOrder = nextSortOrder
+                )
+            )
+            _syncMessage.value = "已创建分组：$clean"
+        }
+    }
+
+    fun renameGroup(groupId: Long, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) {
+            _syncMessage.value = "分组名称不能为空"
+            return
+        }
+        viewModelScope.launch {
+            database.groupDao().rename(groupId, clean)
+            val current = _scope.value
+            if (current is InboxScope.Group && current.groupId == groupId) {
+                _scope.value = current.copy(groupName = clean)
+            }
+            _syncMessage.value = "已重命名为「$clean」"
+        }
+    }
+
+    fun deleteGroup(groupId: Long) {
+        if (groupId == 1L) return
+        viewModelScope.launch {
+            database.withTransaction {
+                database.groupDao().detachChildren(groupId)
+                database.groupDao().deleteNonDefault(groupId)
+            }
+            val current = _scope.value
+            if (current is InboxScope.Group && current.groupId == groupId) {
+                _scope.value = InboxScope.UnifiedP0
+            }
+            _syncMessage.value = "已删除分组（所属账号已移回默认分组）"
+        }
+    }
+
+    fun moveGroup(groupId: Long, moveUp: Boolean) {
+        viewModelScope.launch {
+            val all = database.groupDao().getAll()
+            val target = all.firstOrNull { it.id == groupId } ?: return@launch
+            val siblings = all.filter { it.parentId == target.parentId }.toMutableList()
+            val idx = siblings.indexOfFirst { it.id == groupId }
+            val swapIdx = if (moveUp) idx - 1 else idx + 1
+            if (idx < 0 || swapIdx !in siblings.indices) return@launch
+            val tmp = siblings[idx]
+            siblings[idx] = siblings[swapIdx]
+            siblings[swapIdx] = tmp
+            database.withTransaction {
+                siblings.forEachIndexed { index, group ->
+                    database.groupDao().updateSortOrder(group.id, index)
                 }
             }
         }
@@ -219,6 +307,64 @@ class InboxViewModel @Inject constructor(
     fun toggleSeen(accountId: Long, messageId: Long, currentlySeen: Boolean) {
         viewModelScope.launch {
             writebackCoordinator.enqueueSetSeen(accountId, messageId, !currentlySeen)
+        }
+    }
+
+    fun toggleStar(accountId: Long, messageId: Long, currentlyStarred: Boolean) {
+        viewModelScope.launch {
+            writebackCoordinator.enqueueSetStarred(accountId, messageId, !currentlyStarred)
+        }
+    }
+
+    fun batchSetSeen(items: List<Pair<Long, Long>>, seen: Boolean) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            writebackCoordinator.enqueueBatchSetSeen(items, seen)
+            _syncMessage.value = if (seen) "已将 ${items.size} 封邮件标为已读" else "已将 ${items.size} 封邮件标为未读"
+        }
+    }
+
+    fun batchSetStarred(items: List<Pair<Long, Long>>, starred: Boolean) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            writebackCoordinator.enqueueBatchSetStarred(items, starred)
+            _syncMessage.value = if (starred) "已星标 ${items.size} 封邮件" else "已取消 ${items.size} 封邮件的星标"
+        }
+    }
+
+    fun batchDelete(items: List<Pair<Long, Long>>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            writebackCoordinator.enqueueBatchDelete(items)
+        }
+    }
+
+    fun undoBatchDelete(messageIds: List<Long>) {
+        if (messageIds.isEmpty()) return
+        viewModelScope.launch {
+            writebackCoordinator.cancelUndoableDeletes(messageIds)
+        }
+    }
+
+    fun markCurrentScopeAllRead() {
+        viewModelScope.launch {
+            val pairs = when (val current = _scope.value) {
+                InboxScope.UnifiedP0 -> database.messageDao().getUnreadP0MessagePairs()
+                is InboxScope.Group -> {
+                    val expandedIds = SidebarGroupTreeHelper.expandDescendantIds(current.groupId, groups.value)
+                    database.messageDao().getUnreadGroupMessagePairs(expandedIds.ifEmpty { listOf(current.groupId) })
+                }
+                is InboxScope.Account -> database.messageDao().getUnreadAccountFolderMessagePairs(
+                    current.accountId,
+                    current.folderId
+                )
+            }
+            if (pairs.isEmpty()) {
+                _syncMessage.value = "当前视图没有未读邮件"
+            } else {
+                writebackCoordinator.enqueueBatchSetSeen(pairs.map { it.accountId to it.id }, true)
+                _syncMessage.value = "已将 ${pairs.size} 封邮件标为已读"
+            }
         }
     }
 

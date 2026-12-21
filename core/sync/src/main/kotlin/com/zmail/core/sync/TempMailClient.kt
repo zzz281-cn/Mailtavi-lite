@@ -1,6 +1,7 @@
 package com.zmail.core.sync
 
 import com.zmail.core.graph.RoutedOkHttpFactory
+import com.zmail.core.imap.MimeParser
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.otp.OtpExtractor
@@ -9,11 +10,13 @@ import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.TempMailboxEntity
 import com.zmail.core.storage.TempMessageEntity
 import com.zmail.core.storage.ZmailDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -66,26 +69,32 @@ class TempMailClient @Inject constructor(
         customBaseUrl: String = "",
         apiKeyOrAdminPassword: String = ""
     ): Result<TempMailboxEntity> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val proxy = resolveGlobalProxy()
             val base = customBaseUrl.trim().trimEnd('/').ifBlank { provider.defaultBaseUrl }
+            require(base.startsWith("https://") || base.startsWith("http://")) {
+                if (provider == TempMailProvider.CLOUDFLARE) {
+                    "请填写 Cloudflare Temp Email Worker 地址（https://...）"
+                } else {
+                    "API 地址必须以 https:// 或 http:// 开头"
+                }
+            }
             val created = when (provider) {
                 TempMailProvider.GPTMAIL -> createGptMailBox(base, apiKeyOrAdminPassword.trim(), proxy)
                 TempMailProvider.DUCKMAIL -> createDuckMailBox(base, proxy)
-                TempMailProvider.CLOUDFLARE -> {
-                    require(base.startsWith("https://") || base.startsWith("http://")) {
-                        "请填写 Cloudflare Temp Email Worker 地址（https://...）"
-                    }
-                    createCloudflareBox(base, apiKeyOrAdminPassword.trim(), proxy)
-                }
+                TempMailProvider.CLOUDFLARE -> createCloudflareBox(base, apiKeyOrAdminPassword.trim(), proxy)
             }
             val rowId = database.tempMailDao().insertMailbox(created)
-            created.copy(id = rowId)
+            Result.success(created.copy(id = rowId))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
     suspend fun syncMailbox(mailboxId: Long): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val box = database.tempMailDao().getMailboxById(mailboxId) ?: error("临时邮箱不存在")
             val proxy = resolveGlobalProxy()
             val provider = TempMailProvider.fromName(box.provider)
@@ -100,7 +109,11 @@ class TempMailClient @Inject constructor(
                 if (dao.insertMessageIgnore(msg) > 0L) added++
             }
             dao.updateMailboxSyncAt(box.id, System.currentTimeMillis())
-            added
+            Result.success(added)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
         }
     }
 
@@ -120,87 +133,11 @@ class TempMailClient @Inject constructor(
     internal fun fetchGptMailMessages(box: TempMailboxEntity, proxy: ProxyConfig): List<TempMessageEntity> =
         companionFetchGptMailMessages(box, proxy)
 
-    private fun createDuckMailBox(baseUrl: String, proxy: ProxyConfig): TempMailboxEntity {
-        val client = RoutedOkHttpFactory.getOrCreate(proxy)
-        val domainsReq = Request.Builder().url("$baseUrl/domains").get().build()
-        val domain = client.newCall(domainsReq).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("DuckMail 获取域名失败 (HTTP ${resp.code})")
-            val list = runCatching { json.decodeFromString<DuckDomainList>(raw).member }.getOrDefault(emptyList())
-            list.firstOrNull { it.isActive && it.domain.isNotBlank() }?.domain
-                ?: throw IOException("DuckMail 无可用域名")
-        }
-        val localPart = "zm" + randomHex(8)
-        val address = "$localPart@$domain"
-        val password = randomHex(14)
-        val credsBody = buildJsonObject {
-            put("address", address)
-            put("password", password)
-        }.toString()
+    internal fun createDuckMailBox(baseUrl: String, proxy: ProxyConfig): TempMailboxEntity =
+        companionCreateDuckMailBox(baseUrl, proxy)
 
-        client.newCall(Request.Builder().url("$baseUrl/accounts").post(credsBody.toRequestBody(jsonMedia)).build()).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("DuckMail 注册邮箱失败 (HTTP ${resp.code})")
-        }
-        val token = client.newCall(Request.Builder().url("$baseUrl/token").post(credsBody.toRequestBody(jsonMedia)).build()).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("DuckMail 登录失败 (HTTP ${resp.code})")
-            json.decodeFromString<DuckTokenResp>(raw).token
-        }
-        return TempMailboxEntity(
-            provider = TempMailProvider.DUCKMAIL.name,
-            address = address,
-            baseUrl = baseUrl,
-            authToken = token
-        )
-    }
-
-    private fun fetchDuckMailMessages(box: TempMailboxEntity, proxy: ProxyConfig): List<TempMessageEntity> {
-        val client = RoutedOkHttpFactory.getOrCreate(proxy)
-        val listReq = Request.Builder()
-            .url("${box.baseUrl}/messages")
-            .header("Authorization", "Bearer ${box.authToken}")
-            .get()
-            .build()
-        val ids = client.newCall(listReq).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IOException("DuckMail 列表失败 (HTTP ${resp.code})")
-            val obj = json.parseToJsonElement(raw).jsonObject
-            obj["hydra:member"]?.jsonArray?.mapNotNull {
-                (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
-            }.orEmpty()
-        }
-        return ids.take(20).mapNotNull { id ->
-            runCatching {
-                val detailReq = Request.Builder()
-                    .url("${box.baseUrl}/messages/$id")
-                    .header("Authorization", "Bearer ${box.authToken}")
-                    .get()
-                    .build()
-                client.newCall(detailReq).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
-                    val from = o["from"]?.jsonObject?.get("address")?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val subject = o["subject"]?.jsonPrimitive?.contentOrNull?.ifBlank { "(无主题)" } ?: "(无主题)"
-                    val html = o["html"]?.jsonArray?.firstOrNull()?.jsonPrimitive?.contentOrNull
-                        ?: o["html"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val text = o["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val plain = text.ifBlank {
-                        if (html.isNotBlank()) HtmlSanitizer.sanitize(html, "tmp", false, subject).plainText else ""
-                    }
-                    TempMessageEntity(
-                        mailboxId = box.id,
-                        remoteId = id,
-                        fromAddr = from,
-                        subject = subject,
-                        bodyHtml = html,
-                        bodyText = plain,
-                        extractedOtp = OtpExtractor.extract(subject, plain),
-                        receivedAt = parseFlexibleTime(o["createdAt"]?.jsonPrimitive?.contentOrNull)
-                    )
-                }
-            }.getOrNull()
-        }
-    }
+    internal fun fetchDuckMailMessages(box: TempMailboxEntity, proxy: ProxyConfig): List<TempMessageEntity> =
+        companionFetchDuckMailMessages(box, proxy)
 
     internal fun createCloudflareBox(baseUrl: String, adminPassword: String, proxy: ProxyConfig): TempMailboxEntity =
         companionCreateCloudflareBox(baseUrl, adminPassword, proxy)
@@ -282,6 +219,100 @@ class TempMailClient @Inject constructor(
             }
         }
 
+        internal fun companionCreateDuckMailBox(baseUrl: String, proxy: ProxyConfig): TempMailboxEntity {
+            val client = RoutedOkHttpFactory.getOrCreate(proxy)
+            val domainsReq = Request.Builder().url("$baseUrl/domains").get().build()
+            val domain = client.newCall(domainsReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IOException("DuckMail 获取域名失败 (HTTP ${resp.code})")
+                val list = runCatching { json.decodeFromString<DuckDomainList>(raw).member }.getOrDefault(emptyList())
+                list.firstOrNull { it.isActive && it.domain.isNotBlank() }?.domain
+                    ?: throw IOException("DuckMail 无可用域名")
+            }
+            val localPart = "zm" + randomHex(8)
+            val address = "$localPart@$domain"
+            val password = randomHex(14)
+            val credsBody = buildJsonObject {
+                put("address", address)
+                put("password", password)
+            }.toString()
+
+            client.newCall(Request.Builder().url("$baseUrl/accounts").post(credsBody.toRequestBody(jsonMedia)).build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("DuckMail 注册邮箱失败 (HTTP ${resp.code})")
+            }
+            val token = client.newCall(Request.Builder().url("$baseUrl/token").post(credsBody.toRequestBody(jsonMedia)).build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IOException("DuckMail 登录失败 (HTTP ${resp.code})")
+                json.decodeFromString<DuckTokenResp>(raw).token
+            }
+            return TempMailboxEntity(
+                provider = TempMailProvider.DUCKMAIL.name,
+                address = address,
+                baseUrl = baseUrl,
+                authToken = token
+            )
+        }
+
+        internal fun companionFetchDuckMailMessages(box: TempMailboxEntity, proxy: ProxyConfig): List<TempMessageEntity> {
+            val client = RoutedOkHttpFactory.getOrCreate(proxy)
+            val listReq = Request.Builder()
+                .url("${box.baseUrl}/messages")
+                .header("Authorization", "Bearer ${box.authToken}")
+                .get()
+                .build()
+            val ids = client.newCall(listReq).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IOException("DuckMail 列表失败 (HTTP ${resp.code})")
+                val obj = json.parseToJsonElement(raw).jsonObject
+                obj["hydra:member"]?.jsonArray?.mapNotNull {
+                    (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull
+                }.orEmpty()
+            }
+            return ids.take(20).mapNotNull { id ->
+                runCatching {
+                    val encodedId = URLEncoder.encode(id, StandardCharsets.UTF_8.name())
+                    val detailReq = Request.Builder()
+                        .url("${box.baseUrl}/messages/$encodedId")
+                        .header("Authorization", "Bearer ${box.authToken}")
+                        .get()
+                        .build()
+                    client.newCall(detailReq).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        val fromEl = o["from"]
+                        val from = when (fromEl) {
+                            is JsonObject -> fromEl["address"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                            else -> fromEl?.jsonPrimitive?.contentOrNull.orEmpty()
+                        }
+                        val subject = o["subject"]?.jsonPrimitive?.contentOrNull?.ifBlank { "(无主题)" } ?: "(无主题)"
+                        val htmlEl = o["html"]
+                        val html = when (htmlEl) {
+                            is JsonArray -> htmlEl.firstOrNull()?.jsonPrimitive?.contentOrNull.orEmpty()
+                            else -> htmlEl?.jsonPrimitive?.contentOrNull.orEmpty()
+                        }
+                        val textEl = o["text"]
+                        val text = when (textEl) {
+                            is JsonArray -> textEl.joinToString("\n") { it.jsonPrimitive.contentOrNull.orEmpty() }
+                            else -> textEl?.jsonPrimitive?.contentOrNull.orEmpty()
+                        }
+                        val plain = text.ifBlank {
+                            if (html.isNotBlank()) HtmlSanitizer.sanitize(html, "tmp", false, subject).plainText else ""
+                        }
+                        TempMessageEntity(
+                            mailboxId = box.id,
+                            remoteId = id,
+                            fromAddr = from,
+                            subject = subject,
+                            bodyHtml = html,
+                            bodyText = plain,
+                            extractedOtp = OtpExtractor.extract(subject, plain),
+                            receivedAt = parseFlexibleTime(o["createdAt"]?.jsonPrimitive?.contentOrNull)
+                        )
+                    }
+                }.getOrNull()
+            }
+        }
+
         internal fun companionCreateCloudflareBox(baseUrl: String, adminPassword: String, proxy: ProxyConfig): TempMailboxEntity {
             val client = RoutedOkHttpFactory.getOrCreate(proxy)
             val endpoint = if (adminPassword.isNotBlank()) "$baseUrl/admin/new_address" else "$baseUrl/api/new_address"
@@ -322,21 +353,43 @@ class TempMailClient @Inject constructor(
                     val o = el as? JsonObject ?: return@mapNotNull null
                     val remoteId = o["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                     val rawSource = o["raw"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val subject = Regex("(?im)^Subject:\\s*(.+)$").find(rawSource)?.groupValues?.get(1)?.trim()
+                    val rawBytes = rawSource.toByteArray(StandardCharsets.UTF_8)
+                    val parsedHeader = if (rawSource.isNotBlank()) {
+                        runCatching {
+                            val headerBlock = rawSource.substringBefore("\r\n\r\n", rawSource.substringBefore("\n\n", rawSource))
+                            MimeParser.parseHeaderBlock(
+                                uid = 0L,
+                                uidValidity = 0L,
+                                headerBytes = headerBlock.toByteArray(StandardCharsets.UTF_8),
+                                sizeBytes = rawBytes.size.toLong(),
+                                flags = emptySet(),
+                                hasAttachmentsHint = false
+                            )
+                        }.getOrNull()
+                    } else null
+                    val parsedBody = if (rawSource.isNotBlank()) {
+                        runCatching { MimeParser.parseFullBody(rawBytes) }.getOrNull()
+                    } else null
+                    val fallbackSubject = Regex("(?im)^Subject:\\s*(.+)$").find(rawSource)?.groupValues?.get(1)?.trim()
                         ?: o["subject"]?.jsonPrimitive?.contentOrNull
                         ?: "(无主题)"
-                    val from = o["source"]?.jsonPrimitive?.contentOrNull
+                    val subject = parsedHeader?.subject?.takeIf { it.isNotBlank() && it != "(无主题)" } ?: fallbackSubject
+                    val from = parsedHeader?.fromAddr?.takeIf { it.isNotBlank() }
+                        ?: o["source"]?.jsonPrimitive?.contentOrNull
                         ?: Regex("(?im)^From:\\s*(.+)$").find(rawSource)?.groupValues?.get(1)?.trim()
                         ?: ""
-                    val bodyPart = rawSource.substringAfter("\r\n\r\n", rawSource.substringAfter("\n\n", rawSource))
-                    val otp = OtpExtractor.extract(subject, bodyPart)
+                    val html = parsedBody?.htmlBody.orEmpty()
+                    val fallbackBody = rawSource.substringAfter("\r\n\r\n", rawSource.substringAfter("\n\n", rawSource))
+                    val plain = parsedBody?.plainText?.takeIf { it.isNotBlank() }
+                        ?: (if (html.isNotBlank()) HtmlSanitizer.sanitize(html, "tmp", false, subject).plainText else fallbackBody)
+                    val otp = OtpExtractor.extract(subject, plain)
                     TempMessageEntity(
                         mailboxId = box.id,
                         remoteId = remoteId,
                         fromAddr = from,
                         subject = subject,
-                        bodyHtml = "",
-                        bodyText = bodyPart.take(8000),
+                        bodyHtml = html,
+                        bodyText = plain.take(8000),
                         extractedOtp = otp,
                         receivedAt = parseFlexibleTime(o["created_at"]?.jsonPrimitive?.contentOrNull)
                     )

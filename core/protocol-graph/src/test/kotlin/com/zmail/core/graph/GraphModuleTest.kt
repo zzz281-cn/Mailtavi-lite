@@ -177,4 +177,39 @@ class GraphModuleTest {
         assertTrue(bigOutcome is SendOutcome.Failed)
         assertFalse((bigOutcome as SendOutcome.Failed).retryable)
     }
+
+    @Test
+    fun `oauth authorize url includes login_hint and jwt email extraction works`() = runTest {
+        val oauth = OutlookOAuthClient()
+        val url = oauth.buildAuthorizeUrl(
+            codeChallenge = "chal",
+            state = "st",
+            loginHint = "alice@outlook.com"
+        )
+        assertTrue(url.contains("login_hint=alice%40outlook.com"))
+
+        val payloadJson = """{"preferred_username":"Bob@Hotmail.com","sub":"123"}"""
+        val payloadB64 = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(payloadJson.toByteArray())
+        assertEquals("bob@hotmail.com", OutlookOAuthClient.extractEmailFromJwt("hdr.$payloadB64.sig"))
+
+        val server = ServerSocket(0)
+        val t = thread {
+            server.accept().use { sock ->
+                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                while (true) {
+                    val line = r.readLine() ?: break
+                    if (line.isEmpty()) break
+                }
+                val body = """{"mail":"carol@outlook.com","userPrincipalName":"carol@live.com"}"""
+                val w = OutputStreamWriter(sock.getOutputStream())
+                w.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
+                w.flush()
+            }
+        }
+        val graph = OutlookGraphClient(graphBaseUrl = "http://127.0.0.1:${server.localPort}")
+        val email = graph.fetchUserEmail("tok", ProxyConfig.DIRECT)
+        t.join(2000)
+        server.close()
+        assertEquals("carol@outlook.com", email)
+    }
 }

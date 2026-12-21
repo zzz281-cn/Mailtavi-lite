@@ -9,18 +9,23 @@ import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.BodyState
 import com.zmail.core.model.ConnectionTestResult
 import com.zmail.core.model.FolderRole
+import com.zmail.core.model.LoginErrorDiagnostics
 import com.zmail.core.model.MailAccount
 import com.zmail.core.model.MailBackend
 import com.zmail.core.model.MailProtocol
+import com.zmail.core.model.PreferredChannel
+import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.SyncTier
 import com.zmail.core.network.BucketedRateLimiter
 import com.zmail.core.network.ProxyTemplateResolver
+import com.zmail.core.network.RoutedSocketFactory
 import com.zmail.core.otp.OtpExtractor
 import com.zmail.core.security.BodyResourceBinding
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.security.HtmlSanitizer
+import com.zmail.core.smtp.SmtpClient
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.AttachmentEntity
@@ -78,6 +83,19 @@ data class LoadedReaderPayload(
     val isSenderTrustedForImages: Boolean = false
 )
 
+data class MailServerProbeResult(
+    val found: Boolean,
+    val imapHost: String = "",
+    val imapPort: Int = 993,
+    val imapUseTls: Boolean = true,
+    val smtpHost: String = "",
+    val smtpPort: Int = 465,
+    val smtpUseTls: Boolean = true,
+    val message: String = ""
+)
+
+internal fun bodyPreview(plain: String) = plain.replace(Regex("\\s+"), " ").trim().take(160)
+
 object ConversationThreadNormalizer {
     private val prefixRegex = Regex("^(?:\\s*(?:re|fw|fwd|回复|答复|转发)\\s*[:：]\\s*)+", RegexOption.IGNORE_CASE)
 
@@ -115,7 +133,9 @@ class TieredSyncCoordinator @Inject constructor(
     private val bodyTokenStore: BodyTokenStore,
     private val appPreferences: AppPreferences,
     private val writebackCoordinator: WritebackCoordinator,
-    private val mailRuleEngine: MailRuleEngine
+    private val mailRuleEngine: MailRuleEngine,
+    private val smtpClient: SmtpClient,
+    private val socketFactory: RoutedSocketFactory
 ) {
     private val activeSyncCount = AtomicInteger(0)
     private val _isSyncing = MutableStateFlow(false)
@@ -138,7 +158,7 @@ class TieredSyncCoordinator @Inject constructor(
 
     suspend fun syncPinnedAccounts(): List<AccountSyncReport> = withContext(Dispatchers.IO) {
         applyConcurrencySettings()
-        val pinned = database.accountDao().getActiveByTier(SyncTier.P0_PINNED.name)
+        val pinned = database.accountDao().getForTierSync(SyncTier.P0_PINNED.name)
         if (pinned.isEmpty()) return@withContext emptyList()
         val cachedGroups = database.groupDao().getAll().associateBy { it.id }
         val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
@@ -158,6 +178,31 @@ class TieredSyncCoordinator @Inject constructor(
                 ?: return@withContext AccountSyncReport(accountId, "", false, error = "账号不存在")
             withSyncIndicator {
                 syncAccountInternal(account, folderId)
+            }
+        }
+
+    suspend fun syncAccounts(accountIds: List<Long>): List<AccountSyncReport> =
+        withContext(Dispatchers.IO) {
+            val distinctIds = accountIds.distinct()
+            if (distinctIds.isEmpty()) return@withContext emptyList()
+            applyConcurrencySettings()
+            val cachedGroups = database.groupDao().getAll().associateBy { it.id }
+            val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
+            withSyncIndicator {
+                val results = mutableListOf<AccountSyncReport>()
+                for (chunk in distinctIds.chunked(8)) {
+                    val reports = coroutineScope {
+                        chunk.map { id ->
+                            async {
+                                val acc = database.accountDao().getById(id)
+                                if (acc == null) AccountSyncReport(id, "", false, error = "账号不存在")
+                                else syncAccountInternal(acc, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy)
+                            }
+                        }.awaitAll()
+                    }
+                    results += reports
+                }
+                results
             }
         }
 
@@ -195,8 +240,116 @@ class TieredSyncCoordinator @Inject constructor(
         groupId: Long
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         applyConcurrencySettings()
+        val preset = ProviderPreset.fromId(account.providerPreset)
         val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, groupId)
-        mailBackend.testConnection(account, credentials, proxy)
+        val imapRes = mailBackend.testConnection(account, credentials, proxy)
+        if (!imapRes.success) {
+            return@withContext imapRes.copy(
+                message = LoginErrorDiagnostics.diagnose(imapRes.message, preset, isSmtp = false)
+            )
+        }
+        if (account.protocol == MailProtocol.IMAP_SMTP && account.smtpHost.isNotBlank()) {
+            val smtpRes = smtpClient.verifyAuth(account, credentials, proxy)
+            return@withContext if (smtpRes.isSuccess) {
+                imapRes.copy(message = "收信 IMAP 正常（${imapRes.folderCount} 个文件夹）· 发信 SMTP 正常")
+            } else {
+                ConnectionTestResult(
+                    success = false,
+                    message = "收信 IMAP 正常，但发信 SMTP 失败：${LoginErrorDiagnostics.diagnose(smtpRes.exceptionOrNull()?.message, preset, isSmtp = true)}",
+                    folderCount = imapRes.folderCount,
+                    latencyMs = imapRes.latencyMs
+                )
+            }
+        }
+        imapRes
+    }
+
+    suspend fun probeCustomMailServer(
+        email: String,
+        proxyOverride: String?,
+        groupId: Long
+    ): MailServerProbeResult = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase()
+        val domain = cleanEmail.substringAfter('@', "")
+        if ('.' !in domain || domain.isBlank()) {
+            return@withContext MailServerProbeResult(false, message = "请先输入完整邮箱地址")
+        }
+        val proxy = resolveProxyFor(cleanEmail, proxyOverride, groupId)
+        val imapCandidates = listOf(
+            Triple("imap.$domain", 993, true),
+            Triple("mail.$domain", 993, true),
+            Triple("imap.$domain", 143, false),
+            Triple("mail.$domain", 143, false)
+        )
+        val smtpCandidates = listOf(
+            Triple("smtp.$domain", 465, true),
+            Triple("smtp.$domain", 587, false),
+            Triple("mail.$domain", 465, true),
+            Triple("mail.$domain", 587, false)
+        )
+
+        var matchedImap: Triple<String, Int, Boolean>? = null
+        for (cand in imapCandidates) {
+            if (probeGreeting(cand.first, cand.second, cand.third, proxy, listOf("* OK", "* PREAUTH"))) {
+                matchedImap = cand
+                break
+            }
+        }
+        if (matchedImap == null) {
+            return@withContext MailServerProbeResult(
+                found = false,
+                message = "未自动探测到 $domain 的邮件服务器，请向管理员确认 IMAP/SMTP 地址"
+            )
+        }
+
+        var matchedSmtp: Triple<String, Int, Boolean>? = null
+        for (cand in smtpCandidates) {
+            if (probeGreeting(cand.first, cand.second, cand.third, proxy, listOf("220"))) {
+                matchedSmtp = cand
+                break
+            }
+        }
+        val smtpHost = matchedSmtp?.first ?: matchedImap.first.replaceFirst("imap.", "smtp.")
+        val smtpPort = matchedSmtp?.second ?: 465
+        val smtpTls = matchedSmtp?.third ?: true
+        val smtpLabel = if (matchedSmtp != null) "SMTP $smtpHost:$smtpPort" else "未探测到 SMTP，已按惯例填入 $smtpHost:$smtpPort"
+        MailServerProbeResult(
+            found = true,
+            imapHost = matchedImap.first,
+            imapPort = matchedImap.second,
+            imapUseTls = matchedImap.third,
+            smtpHost = smtpHost,
+            smtpPort = smtpPort,
+            smtpUseTls = smtpTls,
+            message = "已探测到 IMAP ${matchedImap.first}:${matchedImap.second} · $smtpLabel"
+        )
+    }
+
+    private fun probeGreeting(
+        host: String,
+        port: Int,
+        useTls: Boolean,
+        proxy: ProxyConfig,
+        expectedPrefixes: List<String>
+    ): Boolean {
+        var stream: com.zmail.core.network.RoutedStream? = null
+        return try {
+            val opened = socketFactory.openTcp(
+                targetHost = host,
+                targetPort = port,
+                proxy = proxy,
+                useImplicitTls = useTls,
+                connectTimeoutOverrideMs = 4_000
+            )
+            stream = opened
+            opened.socket.soTimeout = 4_000
+            val greeting = opened.source.readUtf8LineStrict(4096)
+            expectedPrefixes.any { prefix -> greeting.startsWith(prefix, ignoreCase = true) }
+        } catch (_: Exception) {
+            false
+        } finally {
+            stream?.closeQuietly()
+        }
     }
 
     suspend fun loadMessageForReader(
@@ -222,6 +375,14 @@ class TieredSyncCoordinator @Inject constructor(
 
         val token = bodyTokenStore.generateToken()
         val sanitized = if (msg.bodyState == BodyState.READY.name && (cachedHtml != null || cachedPlain != null)) {
+            // Repair cached previews from older versions without refetching the message.
+            if (cachedPlain != null && msg.remoteId == null) {
+                val preview = bodyPreview(cachedPlain)
+                if (preview != msg.previewText) {
+                    msgDao.updatePreview(msg.id, preview)
+                    updatedMsg = msg.copy(previewText = preview)
+                }
+            }
             if (!cachedHtml.isNullOrBlank()) {
                 HtmlSanitizer.sanitize(cachedHtml, token, allowRemote, msg.subject)
             } else {
@@ -248,9 +409,8 @@ class TieredSyncCoordinator @Inject constructor(
             }
             val plainBlobKey = blobStore.write(plainForIndex.toByteArray(StandardCharsets.UTF_8), "txt")
             val otp = msg.extractedOtp ?: OtpExtractor.extract(msg.subject, plainForIndex)
-            val preview = msg.previewText.ifBlank {
-                plainForIndex.replace(Regex("\\s+"), " ").trim().take(160)
-            }
+            val preview = if (msg.remoteId == null) bodyPreview(plainForIndex)
+                else msg.previewText.ifBlank { bodyPreview(plainForIndex) }
 
             val savedAttachments = fetched.attachments.map { part ->
                 val blobKey = blobStore.write(part.bytes, if (part.isInline) "cid" else "att")
@@ -621,6 +781,8 @@ class TieredSyncCoordinator @Inject constructor(
                         previews.forEach { (uid, preview) ->
                             val rowId = rowIdByUid[uid] ?: return@forEach
                             val existing = msgDao.getById(rowId) ?: return@forEach
+                            // A reader may have loaded and indexed the full body during this fetch.
+                            if (existing.bodyState == BodyState.READY.name) return@forEach
                             val enrichedOtp = existing.extractedOtp ?: OtpExtractor.extract(existing.subject, preview)
                             msgDao.update(existing.copy(previewText = preview, extractedOtp = enrichedOtp))
                             val tokens = CjkFtsTokenizer.tokenizeForIndex(existing.subject, existing.fromName, existing.fromAddr, preview)
@@ -643,7 +805,12 @@ class TieredSyncCoordinator @Inject constructor(
 
             // Trigger user-defined pure-rule notifications/forwarding (never fails mail sync)
             if (newlyArrivedUnread.isNotEmpty()) {
-                runCatching { mailRuleEngine.processNewMessages(account, newlyArrivedUnread) }
+                try {
+                    mailRuleEngine.processNewMessages(account, newlyArrivedUnread)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
             }
 
             AccountSyncReport(account.id, account.email, true, newMessages = insertedCount, newlyArrivedUnread = newlyArrivedUnread)
@@ -657,14 +824,15 @@ class TieredSyncCoordinator @Inject constructor(
                 e.message?.contains("授权已失效") == true ||
                 e.message?.contains("AUTH") == true
             val newStatus = if (isAuthError) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name
+            val diagnosed = LoginErrorDiagnostics.diagnose(e.message, ProviderPreset.fromId(account.providerPreset))
             database.accountDao().updateSyncResult(
                 accountId = account.id,
                 unread = account.unreadCount,
                 syncAt = now,
-                error = e.message?.take(200) ?: "同步失败",
+                error = diagnosed.take(200),
                 status = newStatus
             )
-            AccountSyncReport(account.id, account.email, false, error = e.message)
+            AccountSyncReport(account.id, account.email, false, error = diagnosed)
         }
     }
 
@@ -717,6 +885,7 @@ class TieredSyncCoordinator @Inject constructor(
         smtpPort = smtpPort,
         smtpUseTls = smtpUseTls,
         clientId = clientId,
+        preferredChannel = runCatching { PreferredChannel.valueOf(preferredChannel) }.getOrDefault(PreferredChannel.AUTO),
         remarks = remarks,
         unreadCount = unreadCount,
         lastSyncError = lastSyncError,

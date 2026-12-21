@@ -1,35 +1,31 @@
 package com.zmail.feature.maintenance
 
-import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.BorderStroke
+import android.content.ClipData
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.MarkEmailRead
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -37,42 +33,45 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailCleanTextField
 import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
+import com.zmail.core.designsystem.ZmailMessageEffect
 import com.zmail.core.designsystem.ZmailOtpCapsule
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSectionCard
+import com.zmail.core.designsystem.ZmailSnackbarHost
 import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.storage.TempMessageEntity
 import com.zmail.core.sync.TempMailProvider
-import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.format.DateTimeFormatter
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun TempMailScreen(
@@ -101,17 +100,13 @@ fun TempMailScreen(
         if (mailboxes.isEmpty()) showGenerator = true
     }
 
-    LaunchedEffect(statusMessage) {
-        val msg = statusMessage ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
-        viewModel.consumeMessage()
-    }
+    ZmailMessageEffect(statusMessage, snackbarHostState, viewModel::consumeMessage)
 
     val activeBox = mailboxes.firstOrNull { it.id == selectedId }
 
     Scaffold(
         containerColor = colors.canvas,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { ZmailSnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -120,23 +115,7 @@ fun TempMailScreen(
                 .statusBarsPadding()
                 .padding(bottom = padding.calculateBottomPadding())
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ZmailCircleIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                    containerColor = colors.card
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("临时邮箱", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
-                    Text("一次性收信与秒取验证码 · 不污染主力账号库", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
-                }
+            ZmailTopBar("临时邮箱", onBack = onBack) {
                 if (mailboxes.isNotEmpty()) {
                     ZmailCircleIconButton(
                         icon = Icons.Default.Add,
@@ -174,8 +153,8 @@ fun TempMailScreen(
                 if (showGenerator || mailboxes.isEmpty()) {
                     item {
                         ZmailSectionCard(
-                            title = "生成新临时邮箱",
-                            subtitle = "全部请求严格走全局代理设置（Fail-Closed）"
+                            title = "创建临时邮箱",
+                            subtitle = "使用全局网络设置，临时地址不会加入账号库。"
                         ) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -205,8 +184,9 @@ fun TempMailScreen(
                             }
                             Button(
                                 onClick = {
-                                    viewModel.createMailbox(selectedProvider, customUrl, secretInput)
-                                    showGenerator = false
+                                    viewModel.createMailbox(selectedProvider, customUrl, secretInput) {
+                                        showGenerator = false
+                                    }
                                 },
                                 enabled = !busy && (selectedProvider != TempMailProvider.CLOUDFLARE || customUrl.isNotBlank()),
                                 shape = RoundedCornerShape(999.dp),
@@ -230,7 +210,7 @@ fun TempMailScreen(
                             listOf(
                                 "1" to "选择服务商并一键生成一次性地址",
                                 "2" to "复制地址用于注册或接收登录验证码",
-                                "3" to "刷新自动提取验证码，用完即删不污染主账号库"
+                                "3" to "刷新收件箱查看验证码，用完后可删除地址"
                             ).forEach { (step, desc) ->
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -275,9 +255,8 @@ fun TempMailScreen(
                     item {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.primarySoft,
-                            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f))
+                            shape = ZmailCardShape,
+                            color = colors.card
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -328,7 +307,7 @@ fun TempMailScreen(
                             icon = Icons.Default.MarkEmailRead,
                             title = "暂无临时邮件",
                             subtitle = "复制上方邮箱去接收验证码，然后点击右上角刷新",
-                            modifier = Modifier.padding(vertical = 36.dp)
+                            inset = 0.dp
                         )
                     }
                 } else {
@@ -336,9 +315,8 @@ fun TempMailScreen(
                         val preview = remember(msg.id) { viewModel.safePreviewText(msg).take(140) }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
+                            shape = ZmailCardShape,
                             color = colors.card,
-                            border = BorderStroke(1.dp, colors.cardBorder),
                             onClick = { readingMessage = msg }
                         ) {
                             Column(
@@ -428,5 +406,7 @@ fun TempMailScreen(
     }
 }
 
+private val TEMP_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+
 private fun formatTempTime(epochMs: Long): String =
-    SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+    TEMP_TIME_FMT.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))

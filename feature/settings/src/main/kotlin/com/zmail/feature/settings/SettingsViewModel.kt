@@ -101,6 +101,17 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setReaderZoom(percent: Int) {
+        viewModelScope.launch { preferences.setReaderTextZoom(percent) }
+    }
+
+    fun setUpdateFeed(url: String) {
+        viewModelScope.launch {
+            preferences.setUpdateFeed(url)
+            _message.value = if (url.isBlank()) "已清除更新源" else "更新源已保存"
+        }
+    }
+
     fun removeTrustedSender(id: Long) {
         viewModelScope.launch {
             database.trustedImageSenderDao().deleteById(id)
@@ -123,7 +134,7 @@ class SettingsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             val (hash, salt) = withContext(Dispatchers.Default) { AppLockPinHasher.hashPin(clean) }
-            preferences.setAppLockPin(hash, salt)
+            preferences.setAppLockPin(hash, salt, clean.length)
             if (enableLockAfterSave) {
                 preferences.setAppLock(true, settings.value.appLockTimeoutSec)
                 _message.value = "PIN 码已设置，应用锁已开启"

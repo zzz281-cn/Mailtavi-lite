@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zmail.core.security.BodyTokenStore
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.AttachmentEntity
 import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.MessageEntity
@@ -12,11 +13,15 @@ import com.zmail.core.sync.LoadedReaderPayload
 import com.zmail.core.sync.TieredSyncCoordinator
 import com.zmail.core.sync.WritebackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -38,12 +43,14 @@ class ReaderViewModel @Inject constructor(
     private val syncCoordinator: TieredSyncCoordinator,
     private val writebackCoordinator: WritebackCoordinator,
     val bodyTokenStore: BodyTokenStore,
-    private val blobStore: BlobStore
+    private val blobStore: BlobStore,
+    private val appPreferences: AppPreferences
 ) : ViewModel() {
 
     private val initialMessageId: Long = savedStateHandle.get<Long>("messageId") ?: -1L
     private val activeMessageId = MutableStateFlow(initialMessageId)
     private var activeToken: String? = null
+    private var loadJob: Job? = null
     private var threadJob: Job? = null
     private val cleared = AtomicBoolean(false)
 
@@ -53,8 +60,20 @@ class ReaderViewModel @Inject constructor(
     private val _threadMessages = MutableStateFlow<List<MessageEntity>>(emptyList())
     val threadMessages: StateFlow<List<MessageEntity>> = _threadMessages.asStateFlow()
 
+    val readerTextZoom: StateFlow<Int> = appPreferences.settingsFlow
+        .map { it.readerTextZoom }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 100)
+
     init {
         load(forceAllowRemoteImages = false)
+    }
+
+    fun cycleTextZoom(): Int {
+        val steps = listOf(85, 100, 115, 130)
+        val current = readerTextZoom.value
+        val next = steps.firstOrNull { it > current } ?: steps.first()
+        viewModelScope.launch { appPreferences.setReaderTextZoom(next) }
+        return next
     }
 
     fun switchToMessage(id: Long) {
@@ -82,7 +101,8 @@ class ReaderViewModel @Inject constructor(
             _state.value = ReaderUiState.Error("无效邮件 ID")
             return
         }
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _state.value = ReaderUiState.Loading
             try {
                 val payload = syncCoordinator.loadMessageForReader(targetId, forceAllowRemoteImages)
@@ -98,12 +118,25 @@ class ReaderViewModel @Inject constructor(
                     threadJob = viewModelScope.launch {
                         database.messageDao()
                             .observeConversationMessages(payload.message.accountId, convId)
-                            .collect { list -> _threadMessages.value = list }
+                            .collect { list ->
+                                _threadMessages.value = list
+                                // A split-pane list can change flags while this reader stays open.
+                                val current = _state.value as? ReaderUiState.Loaded ?: return@collect
+                                val message = current.payload.message
+                                val row = list.firstOrNull { it.id == message.id } ?: return@collect
+                                if (message.isStarred != row.isStarred) {
+                                    _state.value = current.copy(payload = current.payload.copy(
+                                        message = message.copy(isStarred = row.isStarred)
+                                    ))
+                                }
+                            }
                     }
                 } else {
                     threadJob?.cancel()
                     _threadMessages.value = emptyList()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.value = ReaderUiState.Error(e.message ?: "读取邮件正文失败")
             }

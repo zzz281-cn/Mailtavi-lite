@@ -208,6 +208,50 @@ class SmtpModuleTest {
         assertTrue(mime.contains("filename=\"a\\\"b\\\\c.txt\""))
     }
 
+    @Test
+    fun `smtp verifyAuth succeeds by falling back from AUTH PLAIN to AUTH LOGIN`() = kotlinx.coroutines.test.runTest {
+        val server = ServerSocket(0)
+        var sawLoginSuccess = false
+        val t = thread {
+            server.accept().use { sock ->
+                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                val w = OutputStreamWriter(sock.getOutputStream())
+                fun send(s: String) { w.write("$s\r\n"); w.flush() }
+                send("220 fake.smtp ESMTP")
+                while (true) {
+                    val line = r.readLine() ?: break
+                    when {
+                        line.startsWith("EHLO") -> send("250 AUTH PLAIN LOGIN")
+                        line.startsWith("AUTH PLAIN") -> send("535 plain rejected")
+                        line == "AUTH LOGIN" -> {
+                            send("334 VXNlcm5hbWU6")
+                            r.readLine() // user
+                            send("334 UGFzc3dvcmQ6")
+                            r.readLine() // pass
+                            sawLoginSuccess = true
+                            send("235 OK authenticated")
+                        }
+                        line == "QUIT" -> {
+                            send("221 bye")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        val res = SmtpClient().verifyAuth(
+            account = fakeAccount(server.localPort),
+            credentials = AccountCredentials("alice@example.com", password = "pw"),
+            effectiveProxy = ProxyConfig.DIRECT
+        )
+        t.join(2000)
+        server.close()
+
+        assertTrue(res.isSuccess)
+        assertTrue(sawLoginSuccess)
+    }
+
     private fun fakeAccount(port: Int) = MailAccount(
         id = 1L,
         groupId = 1L,

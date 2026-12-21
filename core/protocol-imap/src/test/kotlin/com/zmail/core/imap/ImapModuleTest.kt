@@ -317,4 +317,101 @@ class ImapModuleTest {
         assertEquals("photo.png", body.attachments[0].filename)
         assertTrue(!body.attachments[0].isInline)
     }
+
+    @Test
+    fun `imap client uses AUTHENTICATE PLAIN when LOGINDISABLED with SASL-IR`() {
+        val server = ServerSocket(0)
+        val commands = mutableListOf<String>()
+        val t = thread {
+            server.accept().use { socket ->
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = OutputStreamWriter(socket.getOutputStream())
+                fun send(s: String) { writer.write("$s\r\n"); writer.flush() }
+
+                send("* OK SASL-IR IMAP ready")
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val tag = line.substringBefore(' ')
+                    val cmd = line.substringAfter(' ')
+                    commands += cmd
+                    when {
+                        cmd.startsWith("CAPABILITY") -> {
+                            send("* CAPABILITY IMAP4rev1 LOGINDISABLED AUTH=PLAIN SASL-IR")
+                            send("$tag OK CAPABILITY completed")
+                        }
+                        cmd.startsWith("AUTHENTICATE PLAIN ") -> send("$tag OK authenticated")
+                        cmd.startsWith("LOGOUT") -> {
+                            send("* BYE")
+                            send("$tag OK LOGOUT completed")
+                            break
+                        }
+                        else -> send("$tag OK done")
+                    }
+                }
+            }
+        }
+
+        ImapClient().use { client ->
+            client.connect("127.0.0.1", server.localPort, useImplicitTls = false, proxy = ProxyConfig.DIRECT)
+            client.login(AccountCredentials("u@example.com", password = "secret"), ProviderPreset.CUSTOM_IMAP)
+            client.logoutQuietly()
+        }
+        t.join(2000)
+        server.close()
+
+        assertTrue(commands.any { it.startsWith("AUTHENTICATE PLAIN ") })
+        assertTrue(commands.none { it.startsWith("LOGIN ") })
+    }
+
+    @Test
+    fun `imap client falls back to two-step AUTHENTICATE PLAIN when LOGIN fails`() {
+        val server = ServerSocket(0)
+        val commands = mutableListOf<String>()
+        var gotContinuationPayload = false
+        val t = thread {
+            server.accept().use { socket ->
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                val writer = OutputStreamWriter(socket.getOutputStream())
+                fun send(s: String) { writer.write("$s\r\n"); writer.flush() }
+
+                send("* OK Two-step PLAIN IMAP ready")
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val tag = line.substringBefore(' ')
+                    val cmd = line.substringAfter(' ')
+                    commands += cmd
+                    when {
+                        cmd.startsWith("CAPABILITY") -> {
+                            send("* CAPABILITY IMAP4rev1 AUTH=PLAIN")
+                            send("$tag OK CAPABILITY completed")
+                        }
+                        cmd.startsWith("LOGIN ") -> send("$tag NO LOGIN disabled")
+                        cmd == "AUTHENTICATE PLAIN" -> {
+                            send("+ ")
+                            val b64 = reader.readLine().orEmpty()
+                            gotContinuationPayload = b64.isNotBlank()
+                            send("$tag OK PLAIN authenticated")
+                        }
+                        cmd.startsWith("LOGOUT") -> {
+                            send("* BYE")
+                            send("$tag OK LOGOUT completed")
+                            break
+                        }
+                        else -> send("$tag OK done")
+                    }
+                }
+            }
+        }
+
+        ImapClient().use { client ->
+            client.connect("127.0.0.1", server.localPort, useImplicitTls = false, proxy = ProxyConfig.DIRECT)
+            client.login(AccountCredentials("u@example.com", password = "secret"), ProviderPreset.CUSTOM_IMAP)
+            client.logoutQuietly()
+        }
+        t.join(2000)
+        server.close()
+
+        assertTrue(commands.any { it.startsWith("LOGIN ") })
+        assertTrue(gotContinuationPayload)
+    }
 }

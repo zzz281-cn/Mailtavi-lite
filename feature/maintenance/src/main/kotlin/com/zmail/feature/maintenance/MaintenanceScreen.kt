@@ -1,97 +1,107 @@
 package com.zmail.feature.maintenance
 
-import android.Manifest
 import android.content.pm.PackageManager
+import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.core.content.ContextCompat
-import androidx.core.net.toUri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Outbox
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.VerticalDivider
+import com.zmail.core.designsystem.LocalMailLayout
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zmail.core.designsystem.SenderAvatar
+import com.zmail.core.designsystem.ZmailBanner
+import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailCleanTextField
 import com.zmail.core.designsystem.ZmailEmptyState
+import com.zmail.core.designsystem.ZmailGroupTitle
+import com.zmail.core.designsystem.ZmailIconTile
+import com.zmail.core.designsystem.ZmailLinkGroup
+import com.zmail.core.designsystem.ZmailLinkRow
+import com.zmail.core.designsystem.ZmailMessageEffect
+import com.zmail.core.designsystem.ZmailMetric
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSectionCard
 import com.zmail.core.designsystem.ZmailSegmentedTabs
+import com.zmail.core.designsystem.ZmailSnackbarHost
 import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.model.OutboxState
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.OutboxItemView
-import kotlinx.coroutines.launch
+import java.time.format.DateTimeFormatter
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 @Composable
 fun MaintenanceScreen(
     pendingOAuthCallbackUrl: String? = null,
     onConsumeOAuthCallback: () -> Unit = {},
+    pendingOAuthEmailHint: String? = null,
+    onConsumeOAuthEmailHint: () -> Unit = {},
     onOpenTempMail: () -> Unit = {},
     onOpenRules: () -> Unit = {},
     viewModel: MaintenanceViewModel = hiltViewModel()
@@ -107,6 +117,7 @@ fun MaintenanceScreen(
     val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var showOAuthDialog by remember { mutableStateOf(false) }
+    var prefilledOAuthEmail by remember { mutableStateOf("") }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -121,15 +132,19 @@ fun MaintenanceScreen(
         }
     }
 
-    LaunchedEffect(message) {
-        val msg = message ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
-        viewModel.consumeMessage()
+    LaunchedEffect(pendingOAuthEmailHint) {
+        val hint = pendingOAuthEmailHint ?: return@LaunchedEffect
+        selectedTab = 0
+        prefilledOAuthEmail = hint
+        showOAuthDialog = true
+        onConsumeOAuthEmailHint()
     }
+
+    ZmailMessageEffect(message, snackbarHostState, viewModel::consumeMessage)
 
     Scaffold(
         containerColor = colors.canvas,
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { ZmailSnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -138,110 +153,22 @@ fun MaintenanceScreen(
                 .statusBarsPadding()
                 .padding(bottom = padding.calculateBottomPadding())
         ) {
-            // Custom Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "维护与队列",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = colors.inkPrimary
-                    )
-                    Text(
-                        text = "Token 健康巡检 · 发件状态机 · 延迟写回",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted
-                    )
-                }
+            ZmailTopBar("维护与队列") {
                 ZmailCircleIconButton(
                     icon = Icons.Default.Key,
                     contentDescription = "Outlook OAuth 授权",
                     onClick = { showOAuthDialog = true },
-                    tint = colors.primary,
-                    containerColor = colors.primarySoft
+                    size = 42.dp,
+                    containerColor = colors.card
                 )
             }
 
-            // Quick tool shortcuts
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.card,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    onClick = onOpenTempMail,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .background(colors.emeraldSoft, RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.Schedule, contentDescription = null, tint = colors.emerald, modifier = Modifier.size(18.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("临时邮箱", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
-                            Text("一次性收验证码", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.card,
-                    border = BorderStroke(1.dp, colors.cardBorder),
-                    onClick = onOpenRules,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .background(colors.amberSoft, RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = colors.amber, modifier = Modifier.size(18.dp))
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("规则与转发", style = MaterialTheme.typography.labelLarge, color = colors.inkPrimary, maxLines = 1)
-                            Text("TG · Webhook · 转发", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-
-            // Segmented Tabs
-            ZmailSegmentedTabs(
-                tabs = listOf(
-                    "Token 健康 (${outlookAccounts.size})",
-                    "发件与写回 (${outboxItems.size})"
-                ),
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it },
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-            Spacer(Modifier.height(6.dp))
-
-            if (selectedTab == 0) {
+            val dual = LocalMailLayout.current.dualMaintenance
+            val health: @Composable () -> Unit = {
                 TokenHealthTab(
                     accounts = outlookAccounts,
+                    onOpenRules = onOpenRules,
+                    onOpenTempMail = onOpenTempMail,
                     onStartBatchRefresh = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -254,9 +181,12 @@ fun MaintenanceScreen(
                     onStartOAuth = { showOAuthDialog = true },
                     onRefreshSingle = { viewModel.refreshSingleToken(it) }
                 )
-            } else {
+            }
+            val queue: @Composable () -> Unit = {
                 OutboxAndWritebackTab(
                     outboxItems = outboxItems,
+                    onOpenRules = onOpenRules,
+                    onOpenTempMail = onOpenTempMail,
                     pendingWritebacks = pendingWritebacks,
                     onDrainOutbox = { viewModel.drainOutboxNow() },
                     onClearAccepted = { viewModel.clearAcceptedOutbox() },
@@ -265,11 +195,38 @@ fun MaintenanceScreen(
                     onResolve = { viewModel.resolveOutboxItem(it) }
                 )
             }
+            if (dual) {
+                Row(Modifier.fillMaxSize()) {
+                    Column(Modifier.weight(1f)) {
+                        Text("授权状态 · ${outlookAccounts.size}", modifier = Modifier.padding(start = 20.dp),
+                            style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                        health()
+                    }
+                    VerticalDivider(color = colors.cardBorder)
+                    Column(Modifier.weight(1.15f)) {
+                        Text("发件与写回 · ${outboxItems.size}", modifier = Modifier.padding(start = 20.dp),
+                            style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                        queue()
+                    }
+                }
+            } else {
+                ZmailSegmentedTabs(
+                    tabs = listOf(
+                        "授权状态 (${outlookAccounts.size})",
+                        "发件与写回 (${outboxItems.size})"
+                    ),
+                    selectedIndex = selectedTab,
+                    onSelect = { selectedTab = it },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+                Spacer(Modifier.height(6.dp))
+                if (selectedTab == 0) health() else queue()
+            }
         }
     }
 
     if (showOAuthDialog) {
-        var emailHint by remember { mutableStateOf("") }
+        var emailHint by remember(prefilledOAuthEmail) { mutableStateOf(prefilledOAuthEmail) }
         var clientId by remember { mutableStateOf(OutlookOAuthClient.DEFAULT_CLIENT_ID) }
         var imapMode by remember { mutableStateOf(false) }
         var callbackPaste by remember { mutableStateOf("") }
@@ -313,7 +270,7 @@ fun MaintenanceScreen(
                     ZmailCleanTextField(
                         value = emailHint,
                         onValueChange = { emailHint = it },
-                        label = "Outlook / Hotmail 邮箱",
+                        label = if (imapMode) "Outlook / Hotmail 邮箱" else "Outlook / Hotmail 邮箱（可选，授权后自动识别）",
                         placeholder = "name@outlook.com"
                     )
                     ZmailCleanTextField(
@@ -344,7 +301,7 @@ fun MaintenanceScreen(
                                 }
                             }
                         },
-                        enabled = '@' in emailHint,
+                        enabled = !imapMode || '@' in emailHint,
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.primary,
@@ -396,6 +353,8 @@ fun MaintenanceScreen(
 @Composable
 private fun TokenHealthTab(
     accounts: List<AccountEntity>,
+    onOpenRules: () -> Unit,
+    onOpenTempMail: () -> Unit,
     onStartBatchRefresh: () -> Unit,
     onStartOAuth: () -> Unit,
     onRefreshSingle: (Long) -> Unit
@@ -413,31 +372,10 @@ private fun TokenHealthTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                BentoStatCard(
-                    label = "临期≤7天",
-                    value = "$expiring",
-                    accentColor = colors.amber,
-                    softColor = colors.amberSoft,
-                    modifier = Modifier.weight(1f)
-                )
-                BentoStatCard(
-                    label = "未知锚点",
-                    value = "$unknownAnchor",
-                    accentColor = colors.indigo,
-                    softColor = colors.indigoSoft,
-                    modifier = Modifier.weight(1f)
-                )
-                BentoStatCard(
-                    label = "失效/异常",
-                    value = "$broken",
-                    accentColor = colors.rose,
-                    softColor = colors.roseSoft,
-                    modifier = Modifier.weight(1f)
-                )
+            ZmailBanner {
+                ZmailMetric("7 天内到期", expiring)
+                ZmailMetric("到期日未知", unknownAnchor)
+                ZmailMetric("失效或异常", broken, alert = true)
             }
             Spacer(Modifier.height(12.dp))
             Row(
@@ -446,6 +384,7 @@ private fun TokenHealthTab(
             ) {
                 Button(
                     onClick = onStartBatchRefresh,
+                    enabled = accounts.isNotEmpty(),
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.primary,
@@ -457,7 +396,7 @@ private fun TokenHealthTab(
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("一键续期临期账号", style = MaterialTheme.typography.labelLarge, maxLines = 1)
+                    Text("批量续期", style = MaterialTheme.typography.labelLarge, maxLines = 1)
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -487,13 +426,14 @@ private fun TokenHealthTab(
             }
         }
 
+        item { MaintenanceTools(onOpenTempMail, onOpenRules) }
         if (accounts.isEmpty()) {
             item {
                 ZmailEmptyState(
                     icon = Icons.Default.Key,
-                    title = "暂无 Outlook OAuth 账号",
-                    subtitle = "添加 Outlook/Hotmail 账号或通过 PKCE 浏览器授权后，可在此跟踪 Refresh Token 到期与自动轮换状态。",
-                    modifier = Modifier.padding(vertical = 48.dp)
+                    title = "暂无 Outlook 授权",
+                    subtitle = "添加 Outlook 或 Hotmail 账号后，可以在这里查看授权状态和续期。",
+                    inset = 0.dp
                 )
             }
         } else {
@@ -510,15 +450,15 @@ private fun TokenHealthTab(
                     acc.status == "AUTH_EXPIRED" -> "授权失效"
                     acc.status == "ERROR" -> "连接异常"
                     isExpiring -> "即将到期"
-                    acc.rtExpiresAt == null -> "未知锚点"
+                    acc.rtExpiresAt == null -> "到期日未知"
                     else -> "健康"
                 }
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = ZmailCardShape,
                     color = colors.card,
-                    border = BorderStroke(1.dp, if (isError) colors.rose.copy(alpha = 0.45f) else colors.cardBorder)
+                    border = if (isError) BorderStroke(1.dp, colors.rose.copy(alpha = .45f)) else null
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -602,6 +542,8 @@ private fun TokenHealthTab(
 @Composable
 private fun OutboxAndWritebackTab(
     outboxItems: List<OutboxItemView>,
+    onOpenRules: () -> Unit,
+    onOpenTempMail: () -> Unit,
     pendingWritebacks: Int,
     onDrainOutbox: () -> Unit,
     onClearAccepted: () -> Unit,
@@ -618,36 +560,28 @@ private fun OutboxAndWritebackTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
+            ZmailBanner {
+                ZmailMetric("待发", outboxItems.count { it.state == OutboxState.QUEUED.name || it.state == OutboxState.SENDING.name })
+                ZmailMetric("需确认", outboxItems.count { it.state == OutboxState.UNKNOWN.name || it.state == OutboxState.FAILED.name }, alert = true)
+                ZmailMetric("待写回", pendingWritebacks)
+            }
+            Spacer(Modifier.height(12.dp))
             ZmailSectionCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .background(
-                                if (pendingWritebacks > 0) colors.amberSoft else colors.emeraldSoft,
-                                RoundedCornerShape(12.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (pendingWritebacks > 0) Icons.Default.Sync else Icons.Default.CheckCircle,
-                            contentDescription = null,
-                            tint = if (pendingWritebacks > 0) colors.amber else colors.emerald,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
+                    ZmailIconTile(if (pendingWritebacks > 0) Icons.Default.Sync else Icons.Default.CheckCircle,
+                        if (pendingWritebacks > 0) colors.amber else colors.emerald)
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "待同步写回：$pendingWritebacks 条",
+                            text = "同步邮件操作",
                             style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                             color = colors.inkPrimary
                         )
                         Text(
-                            text = "已读 · 星标 · 回收站（5秒后写回）",
+                            text = "已读与星标即时同步，删除可撤销",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary
                         )
@@ -667,7 +601,11 @@ private fun OutboxAndWritebackTab(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            if (!LocalMailLayout.current.dualMaintenance) {
+                Spacer(Modifier.height(12.dp))
+                MaintenanceTools(onOpenTempMail, onOpenRules)
+            }
+            Spacer(Modifier.height(16.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -715,8 +653,8 @@ private fun OutboxAndWritebackTab(
                 ZmailEmptyState(
                     icon = Icons.Default.Outbox,
                     title = "发件箱队列为空",
-                    subtitle = "所有外发邮件均已投递完毕；若出现断网或不确定状态 (UNKNOWN)，将在此拦截防重发。",
-                    modifier = Modifier.padding(vertical = 48.dp)
+                    subtitle = "发送后可在这里查看投递结果，处理失败或状态未知的邮件。",
+                    inset = 0.dp
                 )
             }
         } else {
@@ -733,12 +671,9 @@ private fun OutboxAndWritebackTab(
 
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = ZmailCardShape,
                     color = if (isUnknown) colors.roseSoft else colors.card,
-                    border = BorderStroke(
-                        width = if (isUnknown) 1.2.dp else 1.dp,
-                        color = if (isUnknown) colors.rose.copy(alpha = 0.6f) else colors.cardBorder
-                    )
+                    border = if (isUnknown) BorderStroke(1.dp, colors.rose.copy(alpha = .6f)) else null
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -835,49 +770,14 @@ private fun OutboxAndWritebackTab(
 }
 
 @Composable
-private fun BentoStatCard(
-    label: String,
-    value: String,
-    accentColor: Color,
-    softColor: Color,
-    modifier: Modifier = Modifier
-) {
+private fun MaintenanceTools(onTempMail: () -> Unit, onRules: () -> Unit) {
     val colors = ZmailTheme.colors
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.cardBorder)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .background(softColor, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accentColor,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-            Text(
-                text = value,
-                style = TextStyle(
-                    fontSize = 26.sp,
-                    lineHeight = 30.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = accentColor,
-                    fontFeatureSettings = "tnum"
-                )
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        ZmailGroupTitle("效率工具")
+        ZmailLinkGroup {
+            ZmailLinkRow(Icons.Rounded.Timer, colors.rose, "临时邮箱", "一次性收信", onTempMail)
+            HorizontalDivider(Modifier.padding(start = 64.dp), color = colors.cardBorder)
+            ZmailLinkRow(Icons.AutoMirrored.Rounded.AltRoute, colors.primary, "邮件规则与转发", "", onRules)
         }
     }
 }

@@ -34,7 +34,10 @@ data class ZmailSettingsSnapshot(
     val appLockEnabled: Boolean = false,
     val appLockPinHash: String = "",
     val appLockPinSalt: String = "",
-    val appLockTimeoutSec: Int = 0
+    val appLockPinLength: Int = 0,
+    val appLockTimeoutSec: Int = 0,
+    val readerTextZoom: Int = 100,
+    val updateFeed: String = ""
 )
 
 object AppLockPinHasher {
@@ -85,7 +88,10 @@ class AppPreferences(private val context: Context) {
     private val keyAppLockEnabled = booleanPreferencesKey("app_lock_enabled")
     private val keyAppLockPinHash = stringPreferencesKey("app_lock_pin_hash")
     private val keyAppLockPinSalt = stringPreferencesKey("app_lock_pin_salt")
+    private val keyAppLockPinLength = intPreferencesKey("app_lock_pin_length")
     private val keyAppLockTimeoutSec = intPreferencesKey("app_lock_timeout_sec")
+    private val keyReaderTextZoom = intPreferencesKey("reader_text_zoom")
+    private val keyUpdateFeed = stringPreferencesKey("update_feed")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -107,11 +113,18 @@ class AppPreferences(private val context: Context) {
             appLockEnabled = prefs[keyAppLockEnabled] ?: false,
             appLockPinHash = prefs[keyAppLockPinHash].orEmpty(),
             appLockPinSalt = prefs[keyAppLockPinSalt].orEmpty(),
-            appLockTimeoutSec = (prefs[keyAppLockTimeoutSec] ?: 0).coerceIn(0, 3600)
+            appLockPinLength = (prefs[keyAppLockPinLength] ?: 0).let { if (it in 4..6) it else 0 },
+            appLockTimeoutSec = (prefs[keyAppLockTimeoutSec] ?: 0).coerceIn(0, 3600),
+            readerTextZoom = (prefs[keyReaderTextZoom] ?: 100).coerceIn(80, 160),
+            updateFeed = prefs[keyUpdateFeed].orEmpty()
         )
     }
 
     suspend fun snapshot(): ZmailSettingsSnapshot = settingsFlow.first()
+
+    suspend fun setUpdateFeed(url: String) {
+        context.zmailDataStore.edit { it[keyUpdateFeed] = url }
+    }
 
     suspend fun setGlobalProxyUrl(url: String) {
         context.zmailDataStore.edit { it[keyGlobalProxy] = url.trim() }
@@ -160,10 +173,19 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setAppLockPin(hashBase64: String, saltBase64: String) {
+    suspend fun setAppLockPin(hashBase64: String, saltBase64: String, pinLength: Int = 0) {
         context.zmailDataStore.edit {
             it[keyAppLockPinHash] = hashBase64
             it[keyAppLockPinSalt] = saltBase64
+            if (pinLength in 4..6) {
+                it[keyAppLockPinLength] = pinLength
+            } else {
+                it.remove(keyAppLockPinLength)
+            }
         }
+    }
+
+    suspend fun setReaderTextZoom(zoom: Int) {
+        context.zmailDataStore.edit { it[keyReaderTextZoom] = zoom.coerceIn(80, 160) }
     }
 }

@@ -58,6 +58,21 @@ class HybridMailBackend @Inject constructor(
             return imapBackend.testConnection(account, credentials, effectiveProxy)
         }
         val start = System.currentTimeMillis()
+        val effectivePref = if (account.id > 0L) preferredChannelOf(account.id) else account.preferredChannel
+        if (effectivePref == PreferredChannel.IMAP) {
+            return try {
+                val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
+                imapBackend.testConnection(account, credentials.copy(accessToken = imapToken), effectiveProxy)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                ConnectionTestResult(
+                    success = false,
+                    message = e.message ?: "Outlook IMAP 连接失败",
+                    latencyMs = System.currentTimeMillis() - start
+                )
+            }
+        }
         return try {
             val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = false)
             val folders = graphClient.listFolders(token, effectiveProxy)
@@ -70,15 +85,22 @@ class HybridMailBackend @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (effectivePref == PreferredChannel.GRAPH) {
+                return ConnectionTestResult(
+                    success = false,
+                    message = e.message ?: "Graph API 连接失败",
+                    latencyMs = System.currentTimeMillis() - start
+                )
+            }
             try {
                 val imapToken = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
                 imapBackend.testConnection(account, credentials.copy(accessToken = imapToken), effectiveProxy)
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
+            } catch (imapErr: Exception) {
                 ConnectionTestResult(
                     success = false,
-                    message = e.message ?: "Outlook 连接失败",
+                    message = e.message ?: imapErr.message ?: "Outlook 连接失败",
                     latencyMs = System.currentTimeMillis() - start
                 )
             }

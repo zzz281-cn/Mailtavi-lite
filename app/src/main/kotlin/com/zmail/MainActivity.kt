@@ -5,70 +5,77 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import com.zmail.core.designsystem.LocalMailLayout
+import com.zmail.feature.inbox.InboxViewModel
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.Inbox
-import androidx.compose.material.icons.filled.ManageAccounts
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.ManageAccounts
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Inbox
+import androidx.compose.material.icons.rounded.ManageAccounts
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.navigation.NavGraph.Companion.findStartDestination
-import androidx.navigation.NavType
-import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavType
+import com.zmail.core.designsystem.zmailAccentGradient
 import com.zmail.core.designsystem.ZmailDesignTheme
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.model.ComposeMode
@@ -88,16 +95,18 @@ import com.zmail.feature.settings.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
-private enum class TopTab(
+internal const val READER_ROUTE = "reader/{messageId}"
+
+internal enum class TopTab(
     val route: String,
     val label: String,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    INBOX("inbox", "收件箱", Icons.Filled.Inbox, Icons.Outlined.Inbox),
-    ACCOUNTS("accounts", "账号库", Icons.Filled.ManageAccounts, Icons.Outlined.ManageAccounts),
-    MAINTENANCE("maintenance", "维护", Icons.Filled.Build, Icons.Outlined.Build),
-    SETTINGS("settings", "设置", Icons.Filled.Settings, Icons.Outlined.Settings)
+    INBOX("inbox", "收件箱", Icons.Rounded.Inbox, Icons.Outlined.Inbox),
+    ACCOUNTS("accounts", "账号库", Icons.Rounded.ManageAccounts, Icons.Outlined.ManageAccounts),
+    MAINTENANCE("maintenance", "维护", Icons.Rounded.Build, Icons.Outlined.Build),
+    SETTINGS("settings", "设置", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
 @AndroidEntryPoint
@@ -128,9 +137,9 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            var lockInitialized by remember { mutableStateOf(false) }
-            var isLocked by remember { mutableStateOf(false) }
-            var lastBackgroundedAtMs by remember { mutableStateOf(0L) }
+            var lockInitialized by rememberSaveable { mutableStateOf(false) }
+            var isLocked by rememberSaveable { mutableStateOf(false) }
+            var lastBackgroundedAtMs by rememberSaveable { mutableLongStateOf(0L) }
             val lifecycleOwner = LocalLifecycleOwner.current
 
             LaunchedEffect(loadedSettings) {
@@ -150,7 +159,9 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_STOP -> {
-                            lastBackgroundedAtMs = SystemClock.elapsedRealtime()
+                            if (!isChangingConfigurations) {
+                                lastBackgroundedAtMs = SystemClock.elapsedRealtime()
+                            }
                         }
                         Lifecycle.Event.ON_START -> {
                             val hasAuth = settings.appLockPinHash.isNotBlank() || isBiometricAvailable(this@MainActivity)
@@ -160,6 +171,7 @@ class MainActivity : ComponentActivity() {
                                     isLocked = true
                                 }
                             }
+                            lastBackgroundedAtMs = 0L
                         }
                         else -> Unit
                     }
@@ -168,8 +180,8 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            DisposableEffect(isLocked) {
-                if (isLocked) {
+            DisposableEffect(settings.appLockEnabled, isLocked) {
+                if (settings.appLockEnabled || isLocked) {
                     window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 } else {
                     window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -202,8 +214,56 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
                 val currentRoute = backStack?.destination?.route
-                val showBottomBar = TopTab.entries.any { it.route == currentRoute }
                 var pendingOpenAccount by remember { mutableStateOf<Pair<Long, String>?>(null) }
+                var pendingOAuthEmailHint by remember { mutableStateOf<String?>(null) }
+                val inboxModel: InboxViewModel = hiltViewModel()
+                val listState = rememberLazyListState()
+                var focusReading by rememberSaveable { mutableStateOf(false) }
+                LaunchedEffect(currentRoute) {
+                    if (currentRoute != READER_ROUTE) focusReading = false
+                }
+                fun selectTab(tab: TopTab) {
+                    if (tab.route == currentRoute) return
+                    if (tab == TopTab.INBOX) {
+                        navController.popBackStack(TopTab.INBOX.route, inclusive = false)
+                        return
+                    }
+                    navController.navigate(tab.route) {
+                        popUpTo(navController.graph.findStartDestination().id) {
+                            saveState = currentRoute != READER_ROUTE
+                        }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
+                fun composeMail() {
+                    navController.navigate("composer?mode=${ComposeMode.NEW.name}&replyMessageId=-1")
+                }
+                fun openMessage(id: Long) {
+                    if (backStack?.arguments?.getLong("messageId") == id) return
+                    navController.navigate("reader/$id") {
+                        // Replace the previous detail. Back always returns to the list.
+                        if (currentRoute == READER_ROUTE) popUpTo(READER_ROUTE) { inclusive = true }
+                    }
+                }
+                val inbox: @Composable (Int) -> Unit = { folderWidth ->
+                    InboxScreen(
+                        onOpenMessage = ::openMessage,
+                        onNavigateToAccounts = { selectTab(TopTab.ACCOUNTS) },
+                        onCompose = ::composeMail,
+                        onOpenTempMail = { navController.navigate("tempmail") },
+                        onOpenRules = { navController.navigate("rules") },
+                        pendingOpenAccount = pendingOpenAccount,
+                        onConsumeOpenAccount = { pendingOpenAccount = null },
+                        folderWidth = folderWidth,
+                        readingId = backStack?.arguments?.getLong("messageId")?.takeIf { it > 0 },
+                        onDismissReader = {
+                            if (navController.currentDestination?.route == READER_ROUTE) navController.popBackStack()
+                        },
+                        listState = listState,
+                        viewModel = inboxModel
+                    )
+                }
 
                 LaunchedEffect(pendingOAuthCallback) {
                     if (pendingOAuthCallback != null && currentRoute != TopTab.MAINTENANCE.route) {
@@ -218,70 +278,33 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(pendingOpenMessageId) {
                     val msgId = pendingOpenMessageId ?: return@LaunchedEffect
                     if (msgId > 0L) {
-                        navController.navigate("reader/$msgId") {
-                            launchSingleTop = true
-                        }
+                        // Preserve the previous destination, including unsent drafts.
+                        navController.navigate("reader/$msgId") { launchSingleTop = true }
                     }
                     pendingOpenMessageId = null
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    Scaffold(
-                    modifier = Modifier.fillMaxSize(),
-                    containerColor = ZmailTheme.colors.canvas,
-                    contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                    bottomBar = {
-                        if (showBottomBar) {
-                            ZmailBottomBar(
-                                currentRoute = currentRoute,
-                                inboxUnreadCount = p0UnreadCount,
-                                onSelect = { tab ->
-                                    navController.navigate(tab.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            )
-                        }
-                    }
-                ) { innerPadding ->
-                    Box(modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding())) {
+                    TabletFrame(currentRoute, p0UnreadCount, ::selectTab, ::composeMail, inbox, focusReading) {
                         NavHost(
                             navController = navController,
                             startDestination = TopTab.INBOX.route
                         ) {
                             composable(TopTab.INBOX.route) {
-                                InboxScreen(
-                                    onOpenMessage = { messageId ->
-                                        navController.navigate("reader/$messageId")
-                                    },
-                                    onNavigateToAccounts = {
-                                        navController.navigate(TopTab.ACCOUNTS.route) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    },
-                                    onCompose = {
-                                        navController.navigate("composer?mode=${ComposeMode.NEW.name}&replyMessageId=-1")
-                                    },
-                                    onOpenTempMail = { navController.navigate("tempmail") },
-                                    onOpenRules = { navController.navigate("rules") },
-                                    pendingOpenAccount = pendingOpenAccount,
-                                    onConsumeOpenAccount = { pendingOpenAccount = null }
-                                )
+                                if (LocalMailLayout.current.split) ReadingPlaceholder(::composeMail)
+                                else inbox(0)
                             }
                             composable(
-                                route = "reader/{messageId}",
+                                route = READER_ROUTE,
                                 arguments = listOf(navArgument("messageId") { type = NavType.LongType })
-                            ) {
+                            ) { entry ->
                                 ReaderScreen(
-                                    onBack = { navController.popBackStack() },
+                                    onBack = {
+                                        if (navController.currentBackStackEntry == entry) navController.popBackStack()
+                                    },
+                                    onOpenThreadMessage = ::openMessage,
+                                    focusReading = focusReading,
+                                    onToggleFocus = { focusReading = !focusReading },
                                     onReply = { messageId, mode ->
                                         navController.navigate("composer?mode=${mode.name}&replyMessageId=$messageId")
                                     }
@@ -300,7 +323,11 @@ class MainActivity : ComponentActivity() {
                                 AccountsScreen(
                                     onOpenAccount = { accountId, email ->
                                         pendingOpenAccount = accountId to email
-                                        navController.navigate(TopTab.INBOX.route) {
+                                        navController.popBackStack(TopTab.INBOX.route, inclusive = false)
+                                    },
+                                    onOpenOutlookOAuth = { emailHint ->
+                                        pendingOAuthEmailHint = emailHint
+                                        navController.navigate(TopTab.MAINTENANCE.route) {
                                             popUpTo(navController.graph.findStartDestination().id) {
                                                 saveState = true
                                             }
@@ -314,6 +341,8 @@ class MainActivity : ComponentActivity() {
                                 MaintenanceScreen(
                                     pendingOAuthCallbackUrl = pendingOAuthCallback,
                                     onConsumeOAuthCallback = { pendingOAuthCallback = null },
+                                    pendingOAuthEmailHint = pendingOAuthEmailHint,
+                                    onConsumeOAuthEmailHint = { pendingOAuthEmailHint = null },
                                     onOpenTempMail = { navController.navigate("tempmail") },
                                     onOpenRules = { navController.navigate("rules") }
                                 )
@@ -332,12 +361,15 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
-                }
                     if (isLocked) {
                         AppLockOverlay(
                             pinHash = settings.appLockPinHash,
                             pinSalt = settings.appLockPinSalt,
-                            onUnlocked = { isLocked = false }
+                            pinLength = settings.appLockPinLength,
+                            onUnlocked = {
+                                isLocked = false
+                                lastBackgroundedAtMs = 0L
+                            }
                         )
                     }
                 }
@@ -364,81 +396,60 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ZmailBottomBar(
+internal fun ZmailBottomBar(
     currentRoute: String?,
     inboxUnreadCount: Int = 0,
     onSelect: (TopTab) -> Unit
 ) {
     val colors = ZmailTheme.colors
+    val accent = zmailAccentGradient()
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = colors.card
+        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        shape = RoundedCornerShape(24.dp),
+        color = colors.card,
+        shadowElevation = 3.dp
     ) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(thickness = 1.dp, color = colors.cardBorder)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(64.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                TopTab.entries.forEach { tab ->
-                    val selected = currentRoute == tab.route
-                    val tint = if (selected) colors.primary else colors.inkMuted
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelect(tab) }
-                            )
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(52.dp)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) colors.primarySoft else Color.Transparent),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                contentDescription = tab.label,
-                                tint = tint,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            if (tab == TopTab.INBOX && inboxUnreadCount > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(end = 4.dp, top = 1.dp)
-                                        .background(colors.rose, RoundedCornerShape(999.dp))
-                                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (inboxUnreadCount > 99) "99+" else "$inboxUnreadCount",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 10.sp),
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) colors.primary else colors.inkSecondary
+        Row(
+            modifier = Modifier.selectableGroup().padding(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            TopTab.entries.forEach { tab ->
+                val selected = tab.route == currentRoute
+                val tint = if (selected) Color.White else colors.inkSecondary
+                Column(
+                    modifier = Modifier.weight(1f)
+                        .clip(RoundedCornerShape(19.dp))
+                        .then(if (selected) Modifier.background(accent) else Modifier)
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(tab) })
+                        .heightIn(min = 54.dp)
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Box(Modifier.width(56.dp).height(26.dp), contentAlignment = Alignment.BottomCenter) {
+                        Icon(
+                            if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = null, tint = tint, modifier = Modifier.size(22.dp)
                         )
+                        if (tab == TopTab.INBOX && inboxUnreadCount > 0) {
+                            val badge = RoundedCornerShape(50)
+                            Text(
+                                if (inboxUnreadCount > 99) "99+" else inboxUnreadCount.toString(),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.align(Alignment.TopEnd)
+                                    .background(Color(0xFFD81B51), badge)
+                                    .border(1.dp, colors.card, badge)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            )
+                        }
                     }
+                    Spacer(Modifier.height(2.dp))
+                    Text(tab.label, color = tint, maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                 }
             }
         }

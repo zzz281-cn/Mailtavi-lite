@@ -31,9 +31,10 @@ class BatchAccountImporter @Inject constructor(
         rawText: String,
         targetGroupId: Long,
         defaultTier: SyncTier,
-        proxyUrlOverride: String?
+        proxyUrlOverride: String?,
+        delimiter: String = "----"
     ): BatchImportSummary = withContext(Dispatchers.IO) {
-        val parseResult = BatchImportParser.parse(rawText)
+        val parseResult = BatchImportParser.parse(rawText, delimiter)
         val cleanProxy = proxyUrlOverride?.trim()?.takeIf { it.isNotEmpty() }
         var imported = 0
         var duplicates = 0

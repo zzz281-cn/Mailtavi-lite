@@ -14,3 +14,17 @@
 captures/
 .externalNativeBuild/
 .cxx/
+.kotlin/
+*.jks
+*.keystore
+*.p12
+*.pem
+key.properties
+keystore.properties
+signing.properties
+.env
+.env.*
+*.zmailbak
+*.db
+*.db-shm
+*.db-wal

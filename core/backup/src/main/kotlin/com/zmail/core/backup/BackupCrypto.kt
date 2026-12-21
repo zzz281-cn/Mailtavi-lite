@@ -83,7 +83,7 @@ object BackupCrypto {
         val buf = ByteBuffer.wrap(header)
         val magic = ByteArray(4).also { buf.get(it) }
         if (!magic.contentEquals(MAGIC)) {
-            throw BackupDecryptionException("非有效的 zmail 备份文件")
+            throw BackupDecryptionException("非有效的 Mailtavi lite 备份文件")
         }
         val version = buf.get()
         if (version != FORMAT_VERSION) {

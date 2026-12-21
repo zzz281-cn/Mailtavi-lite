@@ -8,6 +8,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.Request
 import java.io.IOException
@@ -58,7 +61,8 @@ class OutlookOAuthClient(
         redirectUri: String = DEFAULT_REDIRECT_URI,
         codeChallenge: String,
         state: String,
-        imapScopeMode: Boolean = false
+        imapScopeMode: Boolean = false,
+        loginHint: String? = null
     ): String {
         val scope = if (imapScopeMode) IMAP_SCOPE else GRAPH_SCOPE
         return buildString {
@@ -72,6 +76,9 @@ class OutlookOAuthClient(
             append("&code_challenge_method=S256")
             append("&state=").append(enc(state))
             append("&prompt=select_account")
+            if (!loginHint.isNullOrBlank()) {
+                append("&login_hint=").append(enc(loginHint.trim()))
+            }
         }
     }
 
@@ -163,5 +170,21 @@ class OutlookOAuthClient(
 
         const val GRAPH_SCOPE = "offline_access Mail.Read Mail.ReadWrite Mail.Send User.Read"
         const val IMAP_SCOPE = "offline_access https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send"
+
+        fun extractEmailFromJwt(jwt: String): String? {
+            val parts = jwt.split('.')
+            if (parts.size < 2) return null
+            return runCatching {
+                val payloadBytes = Base64.getUrlDecoder().decode(parts[1])
+                val obj = Json { ignoreUnknownKeys = true }
+                    .parseToJsonElement(String(payloadBytes, StandardCharsets.UTF_8))
+                    .jsonObject
+                listOf("preferred_username", "upn", "email", "unique_name")
+                    .firstNotNullOfOrNull { key ->
+                        obj[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { '@' in it }
+                    }
+                    ?.lowercase()
+            }.getOrNull()
+        }
     }
 }

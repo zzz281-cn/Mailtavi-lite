@@ -42,15 +42,30 @@ class MailRulesViewModel @Inject constructor(
         action: MailRuleAction,
         target: String,
         secret: String
-    ) {
+    ): Boolean {
         val cleanName = name.trim().ifBlank { "${action.displayName} 规则" }
         val cleanTarget = target.trim()
+        val cleanSecret = secret.trim()
         if (cleanTarget.isBlank()) {
             _message.value = "请填写推送目标或转发邮箱"
-            return
+            return false
+        }
+        when (action) {
+            MailRuleAction.TELEGRAM -> if (cleanSecret.isBlank()) {
+                _message.value = "请填写 Telegram Bot Token"
+                return false
+            }
+            MailRuleAction.WEBHOOK -> if (!cleanTarget.startsWith("https://") && !cleanTarget.startsWith("http://")) {
+                _message.value = "Webhook URL 必须以 https:// 或 http:// 开头"
+                return false
+            }
+            MailRuleAction.FORWARD -> if ('@' !in cleanTarget) {
+                _message.value = "请填写有效的转发目标邮箱"
+                return false
+            }
         }
         viewModelScope.launch {
-            val cipher = runCatching { ruleEngine.encryptSecret(secret) }.getOrNull()
+            val cipher = runCatching { ruleEngine.encryptSecret(cleanSecret) }.getOrNull()
             database.mailRuleDao().insert(
                 MailRuleEntity(
                     name = cleanName,
@@ -66,6 +81,7 @@ class MailRulesViewModel @Inject constructor(
             )
             _message.value = "已创建规则：$cleanName"
         }
+        return true
     }
 
     fun toggleRule(id: Long, enabled: Boolean) {

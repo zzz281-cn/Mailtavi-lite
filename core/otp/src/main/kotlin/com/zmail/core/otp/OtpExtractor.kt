@@ -18,8 +18,8 @@ object OtpExtractor {
         Regex("(?:验证码|校验码|动态码|安全码|登录码|确认码|一次性密码|激活码)\\s*(?:为|是|:|：|\\s)\\s*([A-Za-z]-?\\d{4,8}|\\d{4,8}|[A-Za-z0-9]{6,8})(?=[^A-Za-z0-9]|$)"),
         // Chinese reverse: 123456 为您的验证码
         Regex("(?:^|[^A-Za-z0-9])(\\d{4,8})(?:\\s*(?:为|是)?\\s*(?:您的|本次)?(?:验证码|校验码|动态码|安全码))"),
-        // English: verification code: 123456 / OTP is 849201 / code is G-123456
-        Regex("(?i)(?:verification\\s+code|security\\s+code|one[- ]time\\s+(?:password|passcode|code)|passcode|confirm(?:ation)?\\s+code|login\\s+code|auth\\s+code|2fa\\s+code|\\botp\\b)\\s*(?:is|:|=|\\s)\\s*([A-Za-z]-?\\d{4,8}|\\d{4,8})(?=[^A-Za-z0-9]|$)")
+        // English: verification code: 123456 / OTP is 849201 / your code is 818283 / code is G-123456
+        Regex("(?i)(?:verification\\s+code|security\\s+code|sign[- ]?in\\s+code|one[- ]time\\s+(?:password|passcode|code)|passcode|confirm(?:ation)?\\s+code|login\\s+code|auth\\s+code|2fa\\s+code|your\\s+code|use\\s+code|\\botp\\b)\\s*(?:is|:|=|\\s)\\s*([A-Za-z]-?\\d{4,8}|\\d{4,8})(?=[^A-Za-z0-9]|$)")
     )
 
     private val FALLBACK_CODE_TOKEN = Regex("(?<![A-Za-z0-9.#/$-])([A-Z]-?\\d{4,8}|\\d{4,8})(?![A-Za-z0-9%])")

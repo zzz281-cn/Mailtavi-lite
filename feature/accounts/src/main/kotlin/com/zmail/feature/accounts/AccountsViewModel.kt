@@ -13,6 +13,7 @@ import com.zmail.core.model.ConnectionTestResult
 import com.zmail.core.model.FolderRole
 import com.zmail.core.model.MailAccount
 import com.zmail.core.model.MailProtocol
+import com.zmail.core.model.PreferredChannel
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.SecretType
 import com.zmail.core.model.SyncTier
@@ -33,6 +34,8 @@ import com.zmail.core.sync.BackupCoordinator
 import com.zmail.core.sync.BatchAccountImporter
 import com.zmail.core.sync.BatchImportSummary
 import com.zmail.core.sync.BatchSyncProgress
+import com.zmail.core.sync.HybridMailBackend
+import com.zmail.core.sync.MailServerProbeResult
 import com.zmail.core.sync.TieredSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -52,6 +55,45 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+
+data class AddAccountRequest(
+    val email: String,
+    val displayName: String = "",
+    val password: String = "",
+    val preset: ProviderPreset,
+    val protocol: MailProtocol = if (preset == ProviderPreset.OUTLOOK) MailProtocol.OUTLOOK_GRAPH else MailProtocol.IMAP_SMTP,
+    val imapHost: String = preset.imapHost,
+    val imapPort: Int = preset.imapPort,
+    val imapUseTls: Boolean = preset.imapUseTls,
+    val smtpHost: String = preset.smtpHost,
+    val smtpPort: Int = preset.smtpPort,
+    val smtpUseTls: Boolean = preset.smtpUseTls,
+    val groupId: Long = 1L,
+    val tier: SyncTier = SyncTier.P0_PINNED,
+    val proxyOverride: String? = null,
+    val clientId: String = "",
+    val refreshToken: String = "",
+    val preferredChannel: PreferredChannel = PreferredChannel.AUTO
+)
+
+data class EditLoginRequest(
+    val accountId: Long,
+    val email: String,
+    val displayName: String,
+    val preset: ProviderPreset,
+    val protocol: MailProtocol,
+    val newPassword: String = "",
+    val newRefreshToken: String = "",
+    val clientId: String = "",
+    val preferredChannel: PreferredChannel = PreferredChannel.AUTO,
+    val imapHost: String,
+    val imapPort: Int,
+    val imapUseTls: Boolean,
+    val smtpHost: String,
+    val smtpPort: Int,
+    val smtpUseTls: Boolean,
+    val proxyOverride: String? = null
+)
 
 enum class AccountStatusFilter(val displayName: String, val sqlMode: String?) {
     ALL("全部状态", null),
@@ -133,6 +175,12 @@ class AccountsViewModel @Inject constructor(
 
     private val _testResult = MutableStateFlow<ConnectionTestResult?>(null)
     val testResult: StateFlow<ConnectionTestResult?> = _testResult.asStateFlow()
+
+    private val _isTestingConnection = MutableStateFlow(false)
+    val isTestingConnection: StateFlow<Boolean> = _isTestingConnection.asStateFlow()
+
+    private val _isProbingServer = MutableStateFlow(false)
+    val isProbingServer: StateFlow<Boolean> = _isProbingServer.asStateFlow()
 
     val groups: StateFlow<List<GroupWithCount>> = database.groupDao()
         .observeGroupsWithCounts()
@@ -475,43 +523,93 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
-    fun testSingleConnection(
-        email: String,
-        password: String,
-        preset: ProviderPreset,
-        imapHost: String,
-        imapPort: Int,
-        useTls: Boolean,
-        groupId: Long,
-        proxyOverride: String?
-    ) {
+    fun validateAddRequest(req: AddAccountRequest): String? {
+        val cleanEmail = req.email.trim().lowercase()
+        val domain = cleanEmail.substringAfter('@', "")
+        if (cleanEmail.isEmpty() || '@' !in cleanEmail || '.' !in domain || ' ' in cleanEmail) {
+            return "请输入有效的邮箱地址"
+        }
+        val proxyErr = validateProxyTemplate(req.proxyOverride)
+        if (proxyErr != null) {
+            return "代理格式无效：$proxyErr"
+        }
+        if (req.protocol == MailProtocol.OUTLOOK_GRAPH) {
+            if (req.refreshToken.trim().isEmpty()) {
+                return "请输入 Outlook Refresh Token，或切换至「浏览器 OAuth 授权」"
+            }
+        } else {
+            val cleanPw = req.preset.normalizeCredential(req.password)
+            if (cleanPw.isEmpty()) {
+                return "请输入${req.preset.credentialLabel}"
+            }
+            if (req.imapHost.trim().isEmpty()) {
+                return "请填写 IMAP 服务器地址"
+            }
+            if (req.imapPort !in 1..65535) {
+                return "IMAP 端口需在 1–65535 范围内"
+            }
+            if (req.smtpPort !in 1..65535) {
+                return "SMTP 端口需在 1–65535 范围内"
+            }
+        }
+        return null
+    }
+
+    fun testSingleConnection(req: AddAccountRequest) {
+        if (_isTestingConnection.value) return
+        val validationErr = validateAddRequest(req)
+        if (validationErr != null) {
+            _testResult.value = ConnectionTestResult(false, validationErr)
+            return
+        }
         _testResult.value = null
+        _isTestingConnection.value = true
         viewModelScope.launch {
+            val cleanEmail = req.email.trim().lowercase()
+            val isOutlook = req.protocol == MailProtocol.OUTLOOK_GRAPH
+            val cleanPassword = if (isOutlook) req.password.trim().ifEmpty { null } else req.preset.normalizeCredential(req.password)
+            val resolvedClientId = if (isOutlook) req.clientId.trim().ifBlank { DEFAULT_OUTLOOK_CLIENT_ID } else null
+            val resolvedRt = if (isOutlook) req.refreshToken.trim() else null
+            val resolvedSmtpHost = req.smtpHost.trim().ifBlank {
+                if (req.imapHost.isNotBlank()) req.imapHost.trim().replaceFirst("imap.", "smtp.") else req.preset.smtpHost
+            }
             val draftAccount = MailAccount(
                 id = 0L,
-                groupId = groupId,
-                email = email.trim(),
-                displayName = email.substringBefore('@'),
-                providerPreset = preset.id,
-                protocol = MailProtocol.IMAP_SMTP,
-                syncTier = SyncTier.P1_ACTIVE,
+                groupId = req.groupId,
+                email = cleanEmail,
+                displayName = req.displayName.trim().ifBlank { cleanEmail.substringBefore('@') },
+                providerPreset = req.preset.id,
+                protocol = req.protocol,
+                syncTier = req.tier,
                 status = AccountStatus.ACTIVE,
-                proxyUrlOverride = proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
-                imapHost = imapHost.trim(),
-                imapPort = imapPort,
-                imapUseTls = useTls
+                proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                imapHost = if (isOutlook) ProviderPreset.OUTLOOK.imapHost else req.imapHost.trim(),
+                imapPort = if (isOutlook) ProviderPreset.OUTLOOK.imapPort else req.imapPort,
+                imapUseTls = if (isOutlook) ProviderPreset.OUTLOOK.imapUseTls else req.imapUseTls,
+                smtpHost = if (isOutlook) ProviderPreset.OUTLOOK.smtpHost else resolvedSmtpHost,
+                smtpPort = if (isOutlook) ProviderPreset.OUTLOOK.smtpPort else req.smtpPort,
+                smtpUseTls = if (isOutlook) ProviderPreset.OUTLOOK.smtpUseTls else req.smtpUseTls,
+                clientId = resolvedClientId,
+                preferredChannel = req.preferredChannel
             )
             try {
                 val result = syncCoordinator.testConnection(
                     account = draftAccount,
-                    credentials = AccountCredentials(email = email.trim(), password = password),
-                    groupId = groupId
+                    credentials = AccountCredentials(
+                        email = cleanEmail,
+                        password = cleanPassword,
+                        refreshToken = resolvedRt,
+                        clientId = resolvedClientId
+                    ),
+                    groupId = req.groupId
                 )
                 _testResult.value = result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _testResult.value = ConnectionTestResult(false, e.message ?: "连接测试失败")
+            } finally {
+                _isTestingConnection.value = false
             }
         }
     }
@@ -520,56 +618,246 @@ class AccountsViewModel @Inject constructor(
         _testResult.value = null
     }
 
-    fun addSingleAccount(
+    fun probeServer(
         email: String,
-        password: String,
-        preset: ProviderPreset,
-        imapHost: String,
-        imapPort: Int,
-        useTls: Boolean,
-        groupId: Long,
-        tier: SyncTier,
         proxyOverride: String?,
-        smtpHost: String = preset.smtpHost,
-        smtpPort: Int = preset.smtpPort,
-        smtpUseTls: Boolean = preset.smtpUseTls
+        groupId: Long,
+        onResult: (MailServerProbeResult) -> Unit
     ) {
+        if (_isProbingServer.value) return
+        val proxyErr = validateProxyTemplate(proxyOverride)
+        if (proxyErr != null) {
+            onResult(MailServerProbeResult(false, message = "代理格式无效：$proxyErr"))
+            return
+        }
+        _isProbingServer.value = true
         viewModelScope.launch {
-            val cleanEmail = email.trim().lowercase()
-            if (cleanEmail.isEmpty() || '@' !in cleanEmail) {
-                _message.value = "请输入有效邮箱地址"
+            try {
+                val res = syncCoordinator.probeCustomMailServer(
+                    email = email,
+                    proxyOverride = proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                    groupId = groupId
+                )
+                onResult(res)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onResult(MailServerProbeResult(false, message = e.message ?: "自动探测失败"))
+            } finally {
+                _isProbingServer.value = false
+            }
+        }
+    }
+
+    suspend fun loadAccountForLoginEdit(accountId: Long): AccountEntity? =
+        database.accountDao().getById(accountId)
+
+    private fun validateEditLoginRequest(req: EditLoginRequest): String? {
+        val proxyErr = validateProxyTemplate(req.proxyOverride)
+        if (proxyErr != null) return "代理格式无效：$proxyErr"
+        if (req.protocol != MailProtocol.OUTLOOK_GRAPH) {
+            if (req.imapHost.trim().isEmpty()) return "请填写 IMAP 服务器地址"
+            if (req.imapPort !in 1..65535) return "IMAP 端口需在 1–65535 范围内"
+            if (req.smtpPort !in 1..65535) return "SMTP 端口需在 1–65535 范围内"
+        }
+        return null
+    }
+
+    fun testExistingAccountLogin(req: EditLoginRequest) {
+        if (_isTestingConnection.value) return
+        val validationErr = validateEditLoginRequest(req)
+        if (validationErr != null) {
+            _testResult.value = ConnectionTestResult(false, validationErr)
+            return
+        }
+        _testResult.value = null
+        _isTestingConnection.value = true
+        viewModelScope.launch {
+            try {
+                val existing = database.accountDao().getById(req.accountId)
+                if (existing == null) {
+                    _testResult.value = ConnectionTestResult(false, "账号不存在")
+                    return@launch
+                }
+                val savedCreds = secretRepository.loadCredentials(existing)
+                val isOutlook = req.protocol == MailProtocol.OUTLOOK_GRAPH
+                val resolvedClientId = if (isOutlook) {
+                    req.clientId.trim().ifBlank { existing.clientId ?: DEFAULT_OUTLOOK_CLIENT_ID }
+                } else null
+                val resolvedRt = if (isOutlook) {
+                    req.newRefreshToken.trim().ifEmpty { savedCreds.refreshToken.orEmpty() }
+                } else null
+                val resolvedPw = if (isOutlook) {
+                    req.newPassword.trim().ifEmpty { savedCreds.password }
+                } else {
+                    if (req.newPassword.isNotBlank()) req.preset.normalizeCredential(req.newPassword)
+                    else savedCreds.password
+                }
+                val resolvedSmtpHost = req.smtpHost.trim().ifBlank {
+                    if (req.imapHost.isNotBlank()) req.imapHost.trim().replaceFirst("imap.", "smtp.") else req.preset.smtpHost
+                }
+                val draftAccount = MailAccount(
+                    id = 0L, // Use req.preferredChannel directly without reading stale DB column
+                    groupId = existing.groupId,
+                    email = existing.email,
+                    displayName = req.displayName.trim().ifBlank { existing.displayName },
+                    providerPreset = req.preset.id,
+                    protocol = req.protocol,
+                    syncTier = runCatching { SyncTier.valueOf(existing.syncTier) }.getOrDefault(SyncTier.P1_ACTIVE),
+                    status = AccountStatus.ACTIVE,
+                    proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                    imapHost = if (isOutlook) ProviderPreset.OUTLOOK.imapHost else req.imapHost.trim(),
+                    imapPort = if (isOutlook) ProviderPreset.OUTLOOK.imapPort else req.imapPort,
+                    imapUseTls = if (isOutlook) ProviderPreset.OUTLOOK.imapUseTls else req.imapUseTls,
+                    smtpHost = if (isOutlook) ProviderPreset.OUTLOOK.smtpHost else resolvedSmtpHost,
+                    smtpPort = if (isOutlook) ProviderPreset.OUTLOOK.smtpPort else req.smtpPort,
+                    smtpUseTls = if (isOutlook) ProviderPreset.OUTLOOK.smtpUseTls else req.smtpUseTls,
+                    clientId = resolvedClientId,
+                    preferredChannel = req.preferredChannel
+                )
+                val result = syncCoordinator.testConnection(
+                    account = draftAccount,
+                    credentials = AccountCredentials(
+                        email = existing.email,
+                        password = resolvedPw,
+                        refreshToken = resolvedRt,
+                        clientId = resolvedClientId,
+                        accessToken = if (isOutlook && req.newRefreshToken.isBlank()) savedCreds.accessToken else null
+                    ),
+                    groupId = existing.groupId
+                )
+                _testResult.value = result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _testResult.value = ConnectionTestResult(false, e.message ?: "连接测试失败")
+            } finally {
+                _isTestingConnection.value = false
+            }
+        }
+    }
+
+    fun updateAccountLogin(
+        req: EditLoginRequest,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val validationErr = validateEditLoginRequest(req)
+        if (validationErr != null) {
+            onError(validationErr)
+            return
+        }
+        viewModelScope.launch {
+            val existing = database.accountDao().getById(req.accountId)
+            if (existing == null) {
+                onError("账号不存在")
                 return@launch
             }
-            val proxyErr = validateProxyTemplate(proxyOverride)
-            if (proxyErr != null) {
-                _message.value = "代理格式无效：$proxyErr"
-                return@launch
+            val now = System.currentTimeMillis()
+            val isOutlook = req.protocol == MailProtocol.OUTLOOK_GRAPH
+            val resolvedClientId = if (isOutlook) {
+                req.clientId.trim().ifBlank { existing.clientId ?: DEFAULT_OUTLOOK_CLIENT_ID }
+            } else existing.clientId
+            val resolvedImapHost = if (isOutlook) existing.imapHost else req.imapHost.trim()
+            val resolvedSmtpHost = if (isOutlook) existing.smtpHost else req.smtpHost.trim().ifBlank {
+                if (resolvedImapHost.isNotBlank()) resolvedImapHost.replaceFirst("imap.", "smtp.") else req.preset.smtpHost
             }
-            val resolvedSmtpHost = smtpHost.trim().ifBlank {
-                if (imapHost.isNotBlank()) imapHost.trim().replaceFirst("imap.", "smtp.") else preset.smtpHost
+            val newRtProvided = isOutlook && req.newRefreshToken.trim().isNotEmpty()
+            database.accountDao().update(
+                existing.copy(
+                    displayName = req.displayName.trim().ifBlank { existing.displayName },
+                    imapHost = resolvedImapHost,
+                    imapPort = if (isOutlook) existing.imapPort else req.imapPort,
+                    imapUseTls = if (isOutlook) existing.imapUseTls else req.imapUseTls,
+                    smtpHost = resolvedSmtpHost,
+                    smtpPort = if (isOutlook) existing.smtpPort else req.smtpPort,
+                    smtpUseTls = if (isOutlook) existing.smtpUseTls else req.smtpUseTls,
+                    proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                    clientId = resolvedClientId,
+                    preferredChannel = if (isOutlook) req.preferredChannel.name else existing.preferredChannel,
+                    status = AccountStatus.ACTIVE.name,
+                    lastSyncError = null,
+                    rtExpiresAt = if (newRtProvided) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else existing.rtExpiresAt,
+                    accessTokenExpiresAt = if (newRtProvided) null else existing.accessTokenExpiresAt,
+                    updatedAt = now
+                )
+            )
+            if (isOutlook) {
+                if (newRtProvided) {
+                    secretRepository.putSecret(existing.id, SecretType.REFRESH_TOKEN, req.newRefreshToken.trim())
+                }
+                if (req.newPassword.trim().isNotEmpty()) {
+                    secretRepository.putSecret(existing.id, SecretType.PASSWORD, req.newPassword.trim())
+                }
+            } else if (req.newPassword.isNotBlank()) {
+                secretRepository.putSecret(
+                    existing.id,
+                    SecretType.PASSWORD,
+                    req.preset.normalizeCredential(req.newPassword)
+                )
             }
+            _message.value = "已更新登录设置：${existing.email}"
+            onSuccess()
+        }
+    }
+
+    fun addSingleAccount(
+        req: AddAccountRequest,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {}
+    ) {
+        val validationErr = validateAddRequest(req)
+        if (validationErr != null) {
+            onError(validationErr)
+            return
+        }
+        viewModelScope.launch {
+            val cleanEmail = req.email.trim().lowercase()
+            val isOutlook = req.protocol == MailProtocol.OUTLOOK_GRAPH
+            val now = System.currentTimeMillis()
+            val resolvedClientId = if (isOutlook) req.clientId.trim().ifBlank { DEFAULT_OUTLOOK_CLIENT_ID } else null
+            val resolvedImapHost = if (isOutlook) ProviderPreset.OUTLOOK.imapHost else req.imapHost.trim()
+            val resolvedImapPort = if (isOutlook) ProviderPreset.OUTLOOK.imapPort else req.imapPort
+            val resolvedImapUseTls = if (isOutlook) ProviderPreset.OUTLOOK.imapUseTls else req.imapUseTls
+            val resolvedSmtpHost = if (isOutlook) ProviderPreset.OUTLOOK.smtpHost else req.smtpHost.trim().ifBlank {
+                if (resolvedImapHost.isNotBlank()) resolvedImapHost.replaceFirst("imap.", "smtp.") else req.preset.smtpHost
+            }
+            val resolvedSmtpPort = if (isOutlook) ProviderPreset.OUTLOOK.smtpPort else req.smtpPort
+            val resolvedSmtpUseTls = if (isOutlook) ProviderPreset.OUTLOOK.smtpUseTls else req.smtpUseTls
+
             val entity = AccountEntity(
-                groupId = groupId,
+                groupId = req.groupId,
                 email = cleanEmail,
-                displayName = cleanEmail.substringBefore('@'),
-                providerPreset = preset.id,
-                protocol = MailProtocol.IMAP_SMTP.name,
-                syncTier = tier.name,
+                displayName = req.displayName.trim().ifBlank { cleanEmail.substringBefore('@') },
+                providerPreset = req.preset.id,
+                protocol = req.protocol.name,
+                syncTier = req.tier.name,
                 status = AccountStatus.ACTIVE.name,
-                proxyUrlOverride = proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
-                imapHost = imapHost.trim(),
-                imapPort = imapPort,
-                imapUseTls = useTls,
+                proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                imapHost = resolvedImapHost,
+                imapPort = resolvedImapPort,
+                imapUseTls = resolvedImapUseTls,
                 smtpHost = resolvedSmtpHost,
-                smtpPort = smtpPort,
-                smtpUseTls = smtpUseTls
+                smtpPort = resolvedSmtpPort,
+                smtpUseTls = resolvedSmtpUseTls,
+                clientId = resolvedClientId,
+                preferredChannel = if (isOutlook) req.preferredChannel.name else PreferredChannel.AUTO.name,
+                rtExpiresAt = if (isOutlook) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else null
             )
             val id = database.accountDao().insertIgnore(entity)
             if (id <= 0L) {
-                _message.value = "该邮箱已存在：$cleanEmail"
+                onError("该邮箱已存在：$cleanEmail")
                 return@launch
             }
-            secretRepository.putSecret(id, SecretType.PASSWORD, password)
+            if (isOutlook) {
+                secretRepository.putSecret(id, SecretType.REFRESH_TOKEN, req.refreshToken.trim())
+                val optionalPw = req.password.trim()
+                if (optionalPw.isNotEmpty()) {
+                    secretRepository.putSecret(id, SecretType.PASSWORD, optionalPw)
+                }
+            } else {
+                secretRepository.putSecret(id, SecretType.PASSWORD, req.preset.normalizeCredential(req.password))
+            }
             database.folderDao().insertIgnore(
                 FolderEntity(
                     accountId = id,
@@ -579,6 +867,7 @@ class AccountsViewModel @Inject constructor(
                 )
             )
             _message.value = "已添加账号：$cleanEmail"
+            onSuccess()
         }
     }
 
@@ -587,10 +876,20 @@ class AccountsViewModel @Inject constructor(
         groupId: Long,
         tier: SyncTier,
         proxyOverride: String?,
+        delimiter: String = "----",
         onDone: (BatchImportSummary) -> Unit
     ) {
+        if (rawText.isBlank()) {
+            _message.value = "请先粘贴账号列表或选择导入文件"
+            return
+        }
+        val proxyErr = validateProxyTemplate(proxyOverride)
+        if (proxyErr != null) {
+            _message.value = "代理格式无效：$proxyErr"
+            return
+        }
         viewModelScope.launch {
-            val summary = batchImporter.importLines(rawText, groupId, tier, proxyOverride)
+            val summary = batchImporter.importLines(rawText, groupId, tier, proxyOverride, delimiter)
             _message.value = "导入成功 ${summary.importedCount}，重复跳过 ${summary.skippedDuplicateCount}，格式错误 ${summary.errors.size}"
             onDone(summary)
         }
@@ -654,5 +953,6 @@ class AccountsViewModel @Inject constructor(
 
     companion object {
         const val EXPIRING_WINDOW_MS = 7L * 24 * 60 * 60 * 1000L
+        const val DEFAULT_OUTLOOK_CLIENT_ID = "24d9a0ed-8787-4584-883c-2fd79308940a"
     }
 }

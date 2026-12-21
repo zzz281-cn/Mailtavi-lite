@@ -1,6 +1,7 @@
 package com.zmail.core.sync
 
 import com.zmail.core.graph.OAuthInvalidGrantException
+import com.zmail.core.graph.OutlookGraphClient
 import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.FolderRole
@@ -49,6 +50,7 @@ class TokenRefreshCoordinator @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository,
     private val oauthClient: OutlookOAuthClient,
+    private val graphClient: OutlookGraphClient,
     private val proxyResolver: ProxyResolverHelper,
     private val rateLimiter: BucketedRateLimiter,
     private val hybridBackend: HybridMailBackend,
@@ -187,9 +189,8 @@ class TokenRefreshCoordinator @Inject constructor(
         imapScopeMode: Boolean = false
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
-            val email = emailHint.trim().lowercase()
-            require('@' in email) { "请输入有效的 Outlook/Hotmail 邮箱地址" }
-            val proxy = proxyResolver.resolveFor(email, null, groupId)
+            val hintClean = emailHint.trim().lowercase()
+            val proxy = proxyResolver.resolveFor(hintClean, null, groupId)
             val outcome = oauthClient.exchangeCode(
                 clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
                 code = authCode,
@@ -198,6 +199,12 @@ class TokenRefreshCoordinator @Inject constructor(
                 proxy = proxy,
                 imapScopeMode = imapScopeMode
             )
+            val email = when {
+                '@' in hintClean -> hintClean
+                !imapScopeMode -> graphClient.fetchUserEmail(outcome.accessToken, proxy)
+                    ?: OutlookOAuthClient.extractEmailFromJwt(outcome.accessToken)
+                else -> OutlookOAuthClient.extractEmailFromJwt(outcome.accessToken)
+            } ?: throw IllegalArgumentException("未能自动识别 Outlook 邮箱地址，请在授权前手动填写邮箱")
             val now = System.currentTimeMillis()
             val channel = if (imapScopeMode) PreferredChannel.IMAP.name else PreferredChannel.GRAPH.name
             val scopeTag = if (imapScopeMode) "IMAP" else "GRAPH"

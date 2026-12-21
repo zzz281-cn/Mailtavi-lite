@@ -182,8 +182,8 @@ class ImapMailBackend(
                 client.login(credentials, preset)
                 client.examine(folderRemoteName)
                 for (uid in uids.take(MAX_PREVIEW_BATCH)) {
-                    val raw = client.fetchTextPreview(uid) ?: continue
-                    val preview = MimeParser.extractPreviewFromRawText(raw)
+                    val raw = client.fetchMessagePrefix(uid) ?: continue
+                    val preview = MimeParser.extractPreview(raw)
                     if (preview.isNotBlank()) result[uid] = preview
                 }
                 client.logoutQuietly()

@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -44,6 +45,14 @@ data class ComposerAttachmentItem(
     val blobKey: String? = null
 )
 
+private data class ComposerSnapshot(
+    val to: String = "",
+    val cc: String = "",
+    val subject: String = "",
+    val body: String = "",
+    val attachmentSignature: List<String> = emptyList()
+)
+
 @HiltViewModel
 class ComposerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
@@ -52,13 +61,12 @@ class ComposerViewModel @Inject constructor(
     private val outboxCoordinator: OutboxCoordinator
 ) : ViewModel() {
 
-    private val mode: ComposeMode = runCatching {
-        ComposeMode.valueOf(savedStateHandle.get<String>("mode") ?: ComposeMode.NEW.name)
-    }.getOrDefault(ComposeMode.NEW)
-    private val replyMessageId: Long = savedStateHandle.get<Long>("replyMessageId") ?: -1L
+    private var thread = ComposerThread(
+        ComposeMode.entries.firstOrNull { it.name == savedStateHandle.get<String>("mode") } ?: ComposeMode.NEW,
+        savedStateHandle.get<Long>("replyMessageId")?.takeIf { it > 0 }
+    )
+    val composeMode: ComposeMode get() = thread.mode
     private var draftId: Long? = null
-    private var inReplyTo: String? = null
-    private var references: String? = null
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -91,12 +99,48 @@ class ComposerViewModel @Inject constructor(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _recentRecipients = MutableStateFlow<List<String>>(emptyList())
+    val recentRecipients: StateFlow<List<String>> = _recentRecipients.asStateFlow()
+
+    private val _baseline = MutableStateFlow(ComposerSnapshot())
+
+    val hasUnsavedChanges: StateFlow<Boolean> = combine(
+        _toInput,
+        _ccInput,
+        _subject,
+        _body,
+        _attachments,
+        _baseline
+    ) { values ->
+        val to = values[0] as String
+        val cc = values[1] as String
+        val subj = values[2] as String
+        val b = values[3] as String
+        @Suppress("UNCHECKED_CAST")
+        val atts = values[4] as List<ComposerAttachmentItem>
+        val base = values[5] as ComposerSnapshot
+        val hasContent = to.isNotBlank() || cc.isNotBlank() || subj.isNotBlank() || b.isNotBlank() || atts.isNotEmpty()
+        if (!hasContent) return@combine false
+        val current = ComposerSnapshot(
+            to = to,
+            cc = cc,
+            subject = subj,
+            body = b,
+            attachmentSignature = atts.map { "${it.filename}:${it.bytes.size}" }
+        )
+        current != base
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
     private val tasks = ComposerTasks(viewModelScope) { _statusMessage.value = it.message ?: "操作失败" }
     val busy = tasks.busy
 
     init {
         tasks.start {
-            if (replyMessageId > 0L) {
+            _recentRecipients.value = withContext(Dispatchers.IO) {
+                database.messageDao().getRecentSenderEmails(12)
+            }
+            val replyMessageId = thread.sourceId
+            if (replyMessageId != null) {
                 prefillFromMessage(replyMessageId)
             } else {
                 val first = database.accountDao().getActiveByTier("P0_PINNED").firstOrNull()
@@ -106,18 +150,27 @@ class ComposerViewModel @Inject constructor(
         }
     }
 
+    private fun captureBaseline() {
+        _baseline.value = ComposerSnapshot(
+            to = _toInput.value,
+            cc = _ccInput.value,
+            subject = _subject.value,
+            body = _body.value,
+            attachmentSignature = _attachments.value.map { "${it.filename}:${it.bytes.size}" }
+        )
+    }
+
     private suspend fun prefillFromMessage(msgId: Long) {
         val msg = database.messageDao().getById(msgId) ?: return
         _selectedAccountId.value = msg.accountId
-        inReplyTo = msg.messageId
-        references = msg.messageId
+        thread = thread.withSource(msg)
 
         val quotedPlain = withContext(Dispatchers.IO) {
             blobStore.read(msg.bodyPlainBlob)?.toString(StandardCharsets.UTF_8).orEmpty().take(4000)
         }
         val headerPrefix = "\n\n--- 原始邮件 ---\n发件人: ${msg.fromName.ifBlank { msg.fromAddr }}\n主题: ${msg.subject}\n\n$quotedPlain"
 
-        when (mode) {
+        when (thread.mode) {
             ComposeMode.REPLY -> {
                 _toInput.value = msg.fromAddr
                 _subject.value = if (msg.subject.startsWith("Re:", ignoreCase = true)) msg.subject else "Re: ${msg.subject}"
@@ -148,6 +201,7 @@ class ComposerViewModel @Inject constructor(
             }
             ComposeMode.NEW -> Unit
         }
+        captureBaseline()
     }
 
     fun selectAccount(accountId: Long) { _selectedAccountId.value = accountId }
@@ -203,22 +257,24 @@ class ComposerViewModel @Inject constructor(
 
     fun loadDraft(draft: DraftEntity) {
         tasks.load(read = {
-            withContext(Dispatchers.IO) {
+            val restoredThread = ComposerThread.restore(draft) { database.messageDao().getById(it) }
+            val items = withContext(Dispatchers.IO) {
                 parseDraftAttachmentRefs(draft.attachmentsJson).map { (name, mime, key) ->
                     val bytes = blobStore.read(key) ?: error("无法载入草稿附件：$name")
                     ComposerAttachmentItem(name, mime, bytes, blobKey = key)
                 }
             }
-        }) { restored ->
+            restoredThread to items
+        }) { (restoredThread, restored) ->
             draftId = draft.id
-            inReplyTo = null
-            references = null
+            thread = restoredThread
             _selectedAccountId.value = draft.accountId
             _toInput.value = draft.toJson
             _ccInput.value = draft.ccJson
             _subject.value = draft.subject
             _body.value = draft.bodyText
             _attachments.value = restored
+            captureBaseline()
             _statusMessage.value = "已载入草稿"
         }
     }
@@ -241,7 +297,7 @@ class ComposerViewModel @Inject constructor(
         }
     }
 
-    fun saveDraft() {
+    fun saveDraft(onSaved: (() -> Unit)? = null) {
         val accId = _selectedAccountId.value ?: return
         tasks.start {
             val updatedAttachments = withContext(Dispatchers.IO) {
@@ -278,8 +334,8 @@ class ComposerViewModel @Inject constructor(
                 DraftEntity(
                     id = draftId ?: 0L,
                     accountId = accId,
-                    replyToMessageId = replyMessageId.takeIf { it > 0L },
-                    mode = mode.name,
+                    replyToMessageId = thread.sourceId,
+                    mode = thread.mode.name,
                     toJson = _toInput.value,
                     ccJson = _ccInput.value,
                     subject = _subject.value,
@@ -288,7 +344,9 @@ class ComposerViewModel @Inject constructor(
                     revision = nextRev
                 )
             )
+            captureBaseline()
             _statusMessage.value = "草稿已保存"
+            onSaved?.invoke()
         }
     }
 
@@ -315,8 +373,8 @@ class ComposerViewModel @Inject constructor(
                     cc = ccList,
                     subject = _subject.value.ifBlank { "(无主题)" },
                     plainBody = _body.value,
-                    inReplyTo = inReplyTo,
-                    references = references,
+                    inReplyTo = thread.inReplyTo,
+                    references = thread.references,
                     attachments = _attachments.value.map { OutgoingAttachment(it.filename, it.mimeType, it.bytes) }
                 )
                 outboxCoordinator.enqueueSend(account.id, outgoing, draftId = draftId)

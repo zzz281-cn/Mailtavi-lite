@@ -18,6 +18,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -97,6 +100,32 @@ class OutlookGraphClient(
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val graphHost = "graph.microsoft.com"
+
+    suspend fun fetchUserEmail(
+        accessToken: String,
+        proxy: ProxyConfig
+    ): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            rateLimiter.withPermit(proxy.bucketIdentity, graphHost) {
+                val client = RoutedOkHttpFactory.getOrCreate(proxy, socketFactory)
+                val req = Request.Builder()
+                    .url("$graphBaseUrl/me?\$select=mail,userPrincipalName")
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withPermit null
+                    val body = resp.body?.string().orEmpty()
+                    val obj = json.parseToJsonElement(body).jsonObject
+                    val mail = obj["mail"]?.jsonPrimitive?.contentOrNull?.trim()
+                    val upn = obj["userPrincipalName"]?.jsonPrimitive?.contentOrNull?.trim()
+                    listOfNotNull(mail, upn)
+                        .firstOrNull { '@' in it }
+                        ?.lowercase()
+                }
+            }
+        }.getOrNull()
+    }
 
     suspend fun listFolders(
         accessToken: String,

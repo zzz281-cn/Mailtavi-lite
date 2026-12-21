@@ -1,30 +1,29 @@
 package com.zmail.feature.maintenance
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,15 +33,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,13 +52,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.zmail.core.designsystem.ZmailCircleIconButton
+import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCleanTextField
 import com.zmail.core.designsystem.ZmailEmptyState
+import com.zmail.core.designsystem.ZmailFilterPill
+import com.zmail.core.designsystem.ZmailIconTile
+import com.zmail.core.designsystem.ZmailMessageEffect
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSegmentedTabs
-import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.ZmailSnackbarHost
 import com.zmail.core.designsystem.zmailSwitchColors
+import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.sync.MailRuleAction
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -72,15 +74,13 @@ fun MailRulesScreen(
 ) {
     val colors = ZmailTheme.colors
     val rules by viewModel.rules.collectAsStateWithLifecycle()
+    val accounts by viewModel.accounts.collectAsStateWithLifecycle()
+    val accountEmailById = remember(accounts) { accounts.associate { it.id to it.email } }
     val message by viewModel.message.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showCreateSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(message) {
-        val msg = message ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(msg)
-        viewModel.consumeMessage()
-    }
+    ZmailMessageEffect(message, snackbarHostState, viewModel::consumeMessage)
 
     Scaffold(
         containerColor = colors.canvas,
@@ -97,7 +97,7 @@ fun MailRulesScreen(
                 }
             }
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { ZmailSnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
@@ -106,30 +106,13 @@ fun MailRulesScreen(
                 .statusBarsPadding()
                 .padding(bottom = padding.calculateBottomPadding())
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                ZmailCircleIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                    containerColor = colors.card
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("规则推送与转发", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
-                    Text("纯本地规则（零 AI）· TG / Webhook / 自动转发", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
-                }
-            }
+            ZmailTopBar("邮件规则与转发", onBack = onBack)
 
             if (rules.isEmpty()) {
                 ZmailEmptyState(
                     icon = Icons.Default.NotificationsActive,
-                    title = "暂无推送或转发规则",
-                    subtitle = "可按发件人、主题关键词或「仅验证码」\n自动推送到 Telegram / 飞书 / 钉钉或转发到主邮箱",
+                    title = "还没有邮件规则",
+                    subtitle = "按发件人、主题或验证码筛选新邮件，再自动推送或转发。",
                     actions = {
                         Button(
                             onClick = { showCreateSheet = true },
@@ -159,9 +142,8 @@ fun MailRulesScreen(
 
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(18.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.cardBorder)
+                            shape = ZmailCardShape,
+                            color = colors.card
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -171,6 +153,7 @@ fun MailRulesScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    ZmailIconTile(Icons.Default.NotificationsActive, badgeFg)
                                     Text(
                                         text = rule.name,
                                         style = MaterialTheme.typography.titleSmall,
@@ -198,7 +181,14 @@ fun MailRulesScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (rule.accountId != null) {
+                                        ZmailPillBadge(
+                                            text = accountEmailById[rule.accountId] ?: "账号 #${rule.accountId}",
+                                            containerColor = colors.primarySoft,
+                                            contentColor = colors.primary
+                                        )
+                                    }
                                     ZmailPillBadge(
                                         text = "已触发 ${rule.triggerCount} 次",
                                         containerColor = colors.surfaceSoft,
@@ -236,6 +226,7 @@ fun MailRulesScreen(
 
     if (showCreateSheet) {
         var name by remember { mutableStateOf("") }
+        var selectedAccountId by remember { mutableStateOf<Long?>(null) }
         var senderKw by remember { mutableStateOf("") }
         var subjectKw by remember { mutableStateOf("") }
         var otpOnly by remember { mutableStateOf(true) }
@@ -267,6 +258,26 @@ fun MailRulesScreen(
                     onSelect = { actionIdx = it }
                 )
                 ZmailCleanTextField(value = name, onValueChange = { name = it }, label = "规则名称", placeholder = "如：GitHub 验证码推 TG")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("作用账号范围", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ZmailFilterPill(
+                            label = "全部账号",
+                            selected = selectedAccountId == null,
+                            onClick = { selectedAccountId = null }
+                        )
+                        accounts.forEach { acc ->
+                            ZmailFilterPill(
+                                label = acc.email,
+                                selected = selectedAccountId == acc.id,
+                                onClick = { selectedAccountId = acc.id }
+                            )
+                        }
+                    }
+                }
                 ZmailCleanTextField(value = senderKw, onValueChange = { senderKw = it }, label = "发件人包含（可选）", placeholder = "github.com")
                 ZmailCleanTextField(value = subjectKw, onValueChange = { subjectKw = it }, label = "主题包含（可选）", placeholder = "验证码")
                 Row(
@@ -319,9 +330,9 @@ fun MailRulesScreen(
                 }
                 Button(
                     onClick = {
-                        viewModel.createRule(
+                        val saved = viewModel.createRule(
                             name = name,
-                            accountId = null,
+                            accountId = selectedAccountId,
                             senderContains = senderKw,
                             subjectContains = subjectKw,
                             requireOtpOnly = otpOnly,
@@ -329,7 +340,7 @@ fun MailRulesScreen(
                             target = target,
                             secret = secret
                         )
-                        showCreateSheet = false
+                        if (saved) showCreateSheet = false
                     },
                     enabled = canSave,
                     shape = RoundedCornerShape(999.dp),

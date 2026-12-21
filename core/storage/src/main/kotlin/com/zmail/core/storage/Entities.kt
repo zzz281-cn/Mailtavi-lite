@@ -362,7 +362,8 @@ data class GroupWithCount(
     @ColumnInfo(name = "sort_order") val sortOrder: Int,
     @ColumnInfo(name = "proxy_url") val proxyUrl: String?,
     @ColumnInfo(name = "default_sync_tier") val defaultSyncTier: String,
-    @ColumnInfo(name = "account_count") val accountCount: Int
+    @ColumnInfo(name = "account_count") val accountCount: Int,
+    @ColumnInfo(name = "unread_count") val unreadCount: Int = 0
 )
 
 data class MessageSyncRef(

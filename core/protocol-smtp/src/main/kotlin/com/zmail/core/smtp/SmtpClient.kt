@@ -146,6 +146,74 @@ class SmtpClient(
         }
     }
 
+    suspend fun verifyAuth(
+        account: MailAccount,
+        credentials: AccountCredentials,
+        effectiveProxy: ProxyConfig
+    ): Result<String> = withContext(Dispatchers.IO) {
+        if (account.smtpHost.isBlank()) {
+            return@withContext Result.failure(IOException("未配置 SMTP 服务器"))
+        }
+        try {
+            rateLimiter.withPermit(effectiveProxy.bucketIdentity, account.smtpHost) {
+                var stream: RoutedStream? = null
+                try {
+                    var current = socketFactory.openTcp(
+                        targetHost = account.smtpHost,
+                        targetPort = account.smtpPort,
+                        proxy = effectiveProxy,
+                        useImplicitTls = account.smtpUseTls
+                    )
+                    stream = current
+
+                    val greeting = readReply(current)
+                    if (greeting.code !in 200..299) {
+                        return@withPermit Result.failure(IOException("SMTP 握手失败: ${greeting.raw}"))
+                    }
+
+                    var ehlo = sendCommand(current, "EHLO zmail.local")
+                    if (ehlo.code !in 200..299) {
+                        ehlo = sendCommand(current, "HELO zmail.local")
+                        if (ehlo.code !in 200..299) {
+                            return@withPermit Result.failure(IOException("EHLO 失败: ${ehlo.raw}"))
+                        }
+                    }
+
+                    if (!account.smtpUseTls) {
+                        if (ehlo.containsCapability("STARTTLS")) {
+                            val tlsResp = sendCommand(current, "STARTTLS")
+                            if (tlsResp.code !in 200..299) {
+                                return@withPermit Result.failure(IOException("STARTTLS 被拒绝: ${tlsResp.raw}"))
+                            }
+                            current = current.upgradeToTls(account.smtpHost, account.smtpPort)
+                            stream = current
+                            ehlo = sendCommand(current, "EHLO zmail.local")
+                            if (ehlo.code !in 200..299) {
+                                return@withPermit Result.failure(IOException("TLS 后 EHLO 失败: ${ehlo.raw}"))
+                            }
+                        } else if (!isLoopbackHost(account.smtpHost)) {
+                            return@withPermit Result.failure(IOException("SMTP 服务器不支持 STARTTLS，已拒绝明文认证"))
+                        }
+                    }
+
+                    val authFailure = authenticate(current, ehlo, credentials)
+                    runCatching { sendCommand(current, "QUIT") }
+                    if (authFailure != null) {
+                        Result.failure(IOException(authFailure.reason))
+                    } else {
+                        Result.success("SMTP 认证成功")
+                    }
+                } finally {
+                    stream?.closeQuietly()
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(IOException(e.message ?: "SMTP 连接失败", e))
+        }
+    }
+
     private fun authenticate(
         stream: RoutedStream,
         ehlo: SmtpReply,
@@ -167,23 +235,16 @@ class SmtpClient(
             if (ehlo.containsCapability("PLAIN") || !ehlo.containsCapability("LOGIN")) {
                 val sasl = "\u0000${credentials.email}\u0000$password"
                 val token = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
-                sendCommand(stream, "AUTH PLAIN $token")
+                val plainResp = sendCommand(stream, "AUTH PLAIN $token")
+                if (plainResp.code !in 200..299 && ehlo.containsCapability("LOGIN")) {
+                    authenticateLogin(stream, credentials.email, password)
+                        ?: return SendOutcome.Failed("SMTP 认证失败: ${plainResp.raw}", retryable = false)
+                } else {
+                    plainResp
+                }
             } else {
-                val start = sendCommand(stream, "AUTH LOGIN")
-                if (start.code !in 300..399) {
-                    return SendOutcome.Failed("AUTH LOGIN 被拒绝: ${start.raw}", retryable = false)
-                }
-                val uResp = sendCommand(
-                    stream,
-                    Base64.getEncoder().encodeToString(credentials.email.toByteArray(StandardCharsets.UTF_8))
-                )
-                if (uResp.code !in 300..399) {
-                    return SendOutcome.Failed("AUTH LOGIN 用户名失败: ${uResp.raw}", retryable = false)
-                }
-                sendCommand(
-                    stream,
-                    Base64.getEncoder().encodeToString(password.toByteArray(StandardCharsets.UTF_8))
-                )
+                authenticateLogin(stream, credentials.email, password)
+                    ?: return SendOutcome.Failed("AUTH LOGIN 被拒绝", retryable = false)
             }
         }
 
@@ -191,6 +252,24 @@ class SmtpClient(
             return SendOutcome.Failed("SMTP 认证失败: ${resp.raw}", retryable = false)
         }
         return null
+    }
+
+    private fun authenticateLogin(
+        stream: RoutedStream,
+        email: String,
+        password: String
+    ): SmtpReply? {
+        val start = sendCommand(stream, "AUTH LOGIN")
+        if (start.code !in 300..399) return start
+        val uResp = sendCommand(
+            stream,
+            Base64.getEncoder().encodeToString(email.toByteArray(StandardCharsets.UTF_8))
+        )
+        if (uResp.code !in 300..399) return uResp
+        return sendCommand(
+            stream,
+            Base64.getEncoder().encodeToString(password.toByteArray(StandardCharsets.UTF_8))
+        )
     }
 
     private fun sendCommand(stream: RoutedStream, command: String): SmtpReply {

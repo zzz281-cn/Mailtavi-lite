@@ -1,6 +1,7 @@
 package com.zmail.core.storage
 
 import androidx.paging.PagingSource
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -9,12 +10,16 @@ import androidx.room.RawQuery
 import androidx.room.Update
 import androidx.sqlite.db.SimpleSQLiteQuery
 import androidx.sqlite.db.SupportSQLiteQuery
+import com.zmail.core.model.AccountStatus
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+
+// Only sync retries transient failures. Sender selection still requires ACTIVE.
+internal val SYNC_STATUSES = listOf(AccountStatus.ACTIVE.name, AccountStatus.ERROR.name)
 
 object DraftAttachmentRefs {
     private val json = Json { ignoreUnknownKeys = true }
@@ -29,12 +34,18 @@ object DraftAttachmentRefs {
     }
 }
 
+data class MessageAccountPair(
+    @ColumnInfo(name = "id") val id: Long,
+    @ColumnInfo(name = "account_id") val accountId: Long
+)
+
 @Dao
 interface GroupDao {
     @Query(
         """
         SELECT g.id, g.parent_id, g.name, g.sort_order, g.proxy_url, g.default_sync_tier,
-               COUNT(a.id) AS account_count
+               COUNT(a.id) AS account_count,
+               COALESCE(SUM(a.unread_count), 0) AS unread_count
         FROM groups g
         LEFT JOIN accounts a ON a.group_id = g.id
         GROUP BY g.id
@@ -60,6 +71,12 @@ interface GroupDao {
 
     @Query("UPDATE groups SET parent_id = NULL WHERE parent_id = :deletedParentId")
     suspend fun detachChildren(deletedParentId: Long)
+
+    @Query("UPDATE groups SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String)
+
+    @Query("UPDATE groups SET sort_order = :sortOrder WHERE id = :id")
+    suspend fun updateSortOrder(id: Long, sortOrder: Int)
 }
 
 @Dao
@@ -152,6 +169,12 @@ interface AccountDao {
 
     @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status = 'ACTIVE' ORDER BY id ASC")
     suspend fun getActiveByTier(tier: String): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status IN (:statuses) ORDER BY id ASC")
+    suspend fun getForTierSync(tier: String, statuses: List<String> = SYNC_STATUSES): List<AccountEntity>
+
+    @Query("SELECT * FROM accounts WHERE group_id IN (:groupIds) AND status IN (:statuses) ORDER BY id ASC")
+    suspend fun getForGroupSync(groupIds: List<Long>, statuses: List<String> = SYNC_STATUSES): List<AccountEntity>
 
     @Query("SELECT * FROM accounts WHERE sync_tier = 'P0_PINNED' ORDER BY email ASC")
     fun observePinnedAccounts(): Flow<List<AccountEntity>>
@@ -321,6 +344,26 @@ interface MessageDao {
                (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier = 'P0_PINNED'
+          AND m.extracted_otp IS NOT NULL
+          AND m.extracted_otp != ''
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingOtpP0Inbox(): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
         WHERE m.is_local_deleted = 0
           AND m.is_starred = 1
         ORDER BY m.date_utc DESC
@@ -467,6 +510,9 @@ interface MessageDao {
     @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND is_local_deleted = 0")
     suspend fun getSyncRefsForFolder(accountId: Long, folderId: Long): List<MessageSyncRef>
 
+    @Query("UPDATE messages SET preview_text = :preview WHERE id = :id")
+    suspend fun updatePreview(id: Long, preview: String)
+
     @Query("SELECT body_html_blob FROM messages WHERE body_html_blob IS NOT NULL AND account_id IN (:accountIds)")
     suspend fun getHtmlBlobKeysForAccounts(accountIds: List<Long>): List<String>
 
@@ -478,6 +524,60 @@ interface MessageDao {
 
     @Query("UPDATE messages SET body_state = 'NONE' WHERE id IN (:messageIds)")
     suspend fun resetBodyStateForIds(messageIds: List<Long>)
+
+    @Query(
+        """
+        SELECT m.id, m.account_id
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier = 'P0_PINNED'
+        """
+    )
+    suspend fun getUnreadP0MessagePairs(): List<MessageAccountPair>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.group_id IN (:groupIds)
+        """
+    )
+    suspend fun getUnreadGroupMessagePairs(groupIds: List<Long>): List<MessageAccountPair>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id
+        FROM messages m
+        WHERE m.is_local_deleted = 0
+          AND m.is_seen = 0
+          AND m.account_id = :accountId
+          AND m.folder_id = :folderId
+        """
+    )
+    suspend fun getUnreadAccountFolderMessagePairs(accountId: Long, folderId: Long): List<MessageAccountPair>
+
+    @Query(
+        """
+        SELECT from_addr
+        FROM messages
+        WHERE from_addr != ''
+          AND is_local_deleted = 0
+        GROUP BY LOWER(from_addr)
+        ORDER BY MAX(date_utc) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentSenderEmails(limit: Int = 12): List<String>
 }
 
 @Dao

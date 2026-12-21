@@ -14,19 +14,22 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -34,40 +37,60 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.zmail.core.designsystem.ZmailBrandMark
+import com.zmail.core.designsystem.ZmailBrandPanel
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.storage.AppLockPinHasher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AppLockOverlay(
     pinHash: String,
     pinSalt: String,
+    pinLength: Int = 0,
     onUnlocked: () -> Unit
 ) {
     val colors = ZmailTheme.colors
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var enteredPin by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var verifying by remember { mutableStateOf(false) }
+    var activeBioSignal by remember { mutableStateOf<CancellationSignal?>(null) }
     val hasPin = pinHash.isNotBlank() && pinSalt.isNotBlank()
+    val dotCount = if (pinLength in 4..6) pinLength else 6
     val canBiometric = remember(context) { isBiometricAvailable(context) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            activeBioSignal?.cancel()
+            activeBioSignal = null
+        }
+    }
 
     fun triggerBiometric() {
         val activity = context as? Activity ?: return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        activeBioSignal?.cancel()
+        val signal = CancellationSignal()
+        activeBioSignal = signal
         val builder = BiometricPrompt.Builder(activity)
-            .setTitle("解锁 zmail")
+            .setTitle("解锁 Mailtavi lite")
             .setSubtitle("验证身份以访问本地邮箱账号与密钥")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(
@@ -79,13 +102,15 @@ fun AppLockOverlay(
         val prompt = builder.build()
         runCatching {
             prompt.authenticate(
-                CancellationSignal(),
+                signal,
                 activity.mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        activeBioSignal = null
                         onUnlocked()
                     }
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                        if (activeBioSignal === signal) activeBioSignal = null
                         if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
                             errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
                         ) {
@@ -94,6 +119,27 @@ fun AppLockOverlay(
                     }
                 }
             )
+        }
+    }
+
+    fun verifyPinAsync(candidate: String) {
+        val exactMode = pinLength in 4..6
+        val shouldVerify = if (exactMode) candidate.length == pinLength else candidate.length in 4..6
+        if (!shouldVerify || verifying) return
+        verifying = true
+        coroutineScope.launch {
+            val ok = withContext(Dispatchers.Default) {
+                AppLockPinHasher.verifyPin(candidate, pinHash, pinSalt)
+            }
+            verifying = false
+            if (ok) {
+                activeBioSignal?.cancel()
+                activeBioSignal = null
+                onUnlocked()
+            } else if (exactMode || candidate.length >= 6) {
+                errorMsg = "PIN 码不正确，请重试"
+                enteredPin = ""
+            }
         }
     }
 
@@ -114,28 +160,23 @@ fun AppLockOverlay(
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 32.dp),
+            modifier = Modifier.systemBarsPadding().widthIn(max = 440.dp).verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            ZmailBrandMark(size = 56.dp)
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Default.Lock, contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
-                Text("zmail 已锁定", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
-            }
-            Text(
-                text = if (hasPin) "请输入 PIN 码或使用生物识别解锁" else "请使用生物识别或系统锁屏解锁",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkSecondary
+            ZmailBrandPanel(
+                title = "Mailtavi lite 已锁定",
+                description = when {
+                    hasPin && canBiometric -> "输入 PIN 码或使用生物识别"
+                    hasPin -> "输入 PIN 码解锁邮箱"
+                    else -> "使用生物识别或系统锁屏解锁"
+                }
             )
-
             if (hasPin) {
                 // PIN dots indicator
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    repeat(6) { idx ->
+                    repeat(dotCount) { idx ->
                         val filled = idx < enteredPin.length
                         Box(
                             modifier = Modifier
@@ -148,6 +189,8 @@ fun AppLockOverlay(
                 }
                 if (errorMsg != null) {
                     Text(errorMsg!!, style = MaterialTheme.typography.labelSmall, color = colors.rose)
+                } else if (verifying) {
+                    Text("正在验证…", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
                 }
                 Spacer(Modifier.height(4.dp))
                 val rows = listOf(
@@ -180,6 +223,7 @@ fun AppLockOverlay(
                                         Surface(
                                             shape = CircleShape,
                                             color = colors.surfaceSoft,
+                                            enabled = !verifying,
                                             onClick = {
                                                 if (enteredPin.isNotEmpty()) {
                                                     enteredPin = enteredPin.dropLast(1)
@@ -197,16 +241,13 @@ fun AppLockOverlay(
                                         Surface(
                                             shape = CircleShape,
                                             color = colors.card,
+                                            enabled = !verifying,
                                             onClick = {
-                                                if (enteredPin.length < 8) {
-                                                    enteredPin += key
+                                                if (enteredPin.length < dotCount) {
+                                                    val next = enteredPin + key
+                                                    enteredPin = next
                                                     errorMsg = null
-                                                    if (enteredPin.length >= 4 && AppLockPinHasher.verifyPin(enteredPin, pinHash, pinSalt)) {
-                                                        onUnlocked()
-                                                    } else if (enteredPin.length >= 6) {
-                                                        errorMsg = "PIN 码不正确，请重试"
-                                                        enteredPin = ""
-                                                    }
+                                                    verifyPinAsync(next)
                                                 }
                                             },
                                             modifier = Modifier.size(64.dp)
@@ -228,14 +269,22 @@ fun AppLockOverlay(
                 }
             } else {
                 Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = { if (canBiometric) triggerBiometric() else onUnlocked() },
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
-                ) {
-                    Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("生物识别解锁")
+                if (canBiometric) {
+                    Button(
+                        onClick = { triggerBiometric() },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary)
+                    ) {
+                        Icon(Icons.Default.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("生物识别解锁")
+                    }
+                } else {
+                    Text(
+                        text = "当前设备未配置生物识别或 PIN 码",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.rose
+                    )
                 }
             }
         }
@@ -247,12 +296,8 @@ fun isBiometricAvailable(context: Context): Boolean {
     return runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val mgr = context.getSystemService(BiometricManager::class.java) ?: return@runCatching false
-            val auths = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            } else {
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
-            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val auths = BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL
                 mgr.canAuthenticate(auths) == BiometricManager.BIOMETRIC_SUCCESS
             } else {
                 @Suppress("DEPRECATION")

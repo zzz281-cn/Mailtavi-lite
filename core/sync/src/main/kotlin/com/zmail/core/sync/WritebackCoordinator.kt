@@ -110,6 +110,82 @@ class WritebackCoordinator @Inject constructor(
         database.messageDao().getById(messageId)?.let { refreshLocalUnread(it.accountId) }
     }
 
+    suspend fun enqueueBatchSetSeen(items: List<Pair<Long, Long>>, seen: Boolean) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        val payload = if (seen) "true" else "false"
+        val touchedAccounts = mutableSetOf<Long>()
+        for ((accountId, messageId) in items) {
+            database.messageDao().setSeen(messageId, seen)
+            touchedAccounts += accountId
+            database.writebackDao().cancelForMessage(messageId, WritebackAction.SET_SEEN.name)
+            database.writebackDao().insert(
+                WritebackQueueEntity(
+                    accountId = accountId,
+                    messageId = messageId,
+                    action = WritebackAction.SET_SEEN.name,
+                    payloadJson = payload,
+                    executeAfterUtc = now
+                )
+            )
+        }
+        touchedAccounts.forEach { refreshLocalUnread(it) }
+        triggerImmediateDrain()
+    }
+
+    suspend fun enqueueBatchSetStarred(items: List<Pair<Long, Long>>, starred: Boolean) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        val now = System.currentTimeMillis()
+        val payload = if (starred) "true" else "false"
+        for ((accountId, messageId) in items) {
+            database.messageDao().setStarred(messageId, starred)
+            database.writebackDao().cancelForMessage(messageId, WritebackAction.SET_STARRED.name)
+            database.writebackDao().insert(
+                WritebackQueueEntity(
+                    accountId = accountId,
+                    messageId = messageId,
+                    action = WritebackAction.SET_STARRED.name,
+                    payloadJson = payload,
+                    executeAfterUtc = now
+                )
+            )
+        }
+        triggerImmediateDrain()
+    }
+
+    suspend fun enqueueBatchDelete(items: List<Pair<Long, Long>>) = withContext(Dispatchers.IO) {
+        if (items.isEmpty()) return@withContext
+        val executeAfter = System.currentTimeMillis() + UNDO_WINDOW_MS
+        val touchedAccounts = mutableSetOf<Long>()
+        for ((accountId, messageId) in items) {
+            database.messageDao().softDeleteLocal(messageId)
+            touchedAccounts += accountId
+            database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
+            database.writebackDao().insert(
+                WritebackQueueEntity(
+                    accountId = accountId,
+                    messageId = messageId,
+                    action = WritebackAction.DELETE.name,
+                    payloadJson = "{}",
+                    executeAfterUtc = executeAfter
+                )
+            )
+        }
+        touchedAccounts.forEach { refreshLocalUnread(it) }
+        scheduleDelayedDeleteDrain()
+    }
+
+    suspend fun cancelUndoableDeletes(messageIds: List<Long>) = withContext(Dispatchers.IO) {
+        if (messageIds.isEmpty()) return@withContext
+        val touchedAccounts = mutableSetOf<Long>()
+        for (messageId in messageIds.distinct()) {
+            database.writebackDao().cancelForMessage(messageId, WritebackAction.DELETE.name)
+            database.messageDao().undoDeleteLocal(messageId)
+            database.messageDao().getById(messageId)?.let { touchedAccounts += it.accountId }
+        }
+        touchedAccounts.forEach { refreshLocalUnread(it) }
+    }
+
     suspend fun drainDueWritebacks(): Int = withContext(Dispatchers.IO) {
         drainMutex.withLock {
         val now = System.currentTimeMillis()

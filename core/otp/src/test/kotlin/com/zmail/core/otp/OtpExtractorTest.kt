@@ -17,6 +17,8 @@ class OtpExtractorTest {
         assertEquals("193847", OtpExtractor.extract("Your verification code", "Use verification code: 193847 to sign in."))
         assertEquals("G-559201", OtpExtractor.extract(null, "Your Google verification code is G-559201."))
         assertEquals("904122", OtpExtractor.extract("OTP is 904122", "Expires in 10 minutes."))
+        assertEquals("818283", OtpExtractor.extract("Duck Login", "Your code is 818283"))
+        assertEquals("554433", OtpExtractor.extract("Sign in", "Use code 554433 to continue."))
     }
 
     @Test

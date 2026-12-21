@@ -58,7 +58,12 @@ class TempMailViewModel @Inject constructor(
         }
     }
 
-    fun createMailbox(provider: TempMailProvider, customBaseUrl: String, secret: String) {
+    fun createMailbox(
+        provider: TempMailProvider,
+        customBaseUrl: String,
+        secret: String,
+        onSuccess: () -> Unit = {}
+    ) {
         if (_busy.value) return
         _busy.value = true
         viewModelScope.launch {
@@ -68,6 +73,7 @@ class TempMailViewModel @Inject constructor(
                     onSuccess = { box ->
                         _selectedMailboxId.value = box.id
                         _statusMessage.value = "已创建临时邮箱：${box.address}"
+                        onSuccess()
                     },
                     onFailure = { err ->
                         _statusMessage.value = "创建失败：${err.message}"

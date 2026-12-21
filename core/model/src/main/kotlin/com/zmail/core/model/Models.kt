@@ -42,6 +42,7 @@ data class MailAccount(
     val smtpPort: Int = 465,
     val smtpUseTls: Boolean = true,
     val clientId: String? = null,
+    val preferredChannel: PreferredChannel = PreferredChannel.AUTO,
     val remarks: String = "",
     val unreadCount: Int = 0,
     val lastSyncError: String? = null,

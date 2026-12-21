@@ -10,6 +10,11 @@ import java.nio.file.Files
 
 class StorageUnitTest {
     @Test
+    fun syncRetriesErrorsButSkipsDisabledAndExpiredAccounts() {
+        assertEquals(setOf("ACTIVE", "ERROR"), SYNC_STATUSES.toSet())
+    }
+
+    @Test
     fun `cjk tokenizer creates overlapping bigrams and preserves ascii`() {
         val tokens = CjkFtsTokenizer.tokenizeForIndex("GitHub 安全验证码 482910")
         assertTrue("github" in tokens)
@@ -87,5 +92,11 @@ class StorageUnitTest {
         assertFalse(AppLockPinHasher.verifyPin("258018", hash1, salt1))
         assertFalse(AppLockPinHasher.verifyPin("258019", "", salt1))
         assertFalse(AppLockPinHasher.verifyPin("258019", hash1, ""))
+        assertFalse(AppLockPinHasher.verifyPin("258019", "not-base64!!!", salt1))
+
+        val (h4, s4) = AppLockPinHasher.hashPin("1234")
+        assertTrue(AppLockPinHasher.verifyPin("1234", h4, s4))
+        assertFalse(AppLockPinHasher.verifyPin("12345", h4, s4))
+        assertFalse(AppLockPinHasher.verifyPin("9999", h4, s4))
     }
 }

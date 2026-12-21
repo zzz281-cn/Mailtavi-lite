@@ -71,10 +71,19 @@ class ImapClient(
             sendCommand("AUTHENTICATE XOAUTH2 $encoded", DEFAULT_BUDGET_BYTES)
         } else {
             val pass = credentials.password ?: throw ImapAuthException("缺少登录密码/授权码或 OAuth 令牌")
-            sendCommand(
-                "LOGIN ${ImapResponseParser.quoteImapString(credentials.email)} ${ImapResponseParser.quoteImapString(pass)}",
-                DEFAULT_BUDGET_BYTES
-            )
+            if ("LOGINDISABLED" in capabilities && "AUTH=PLAIN" in capabilities) {
+                authenticatePlain(credentials.email, pass)
+            } else {
+                val loginResp = sendCommand(
+                    "LOGIN ${ImapResponseParser.quoteImapString(credentials.email)} ${ImapResponseParser.quoteImapString(pass)}",
+                    DEFAULT_BUDGET_BYTES
+                )
+                if (!loginResp.isOk && "AUTH=PLAIN" in capabilities) {
+                    authenticatePlain(credentials.email, pass)
+                } else {
+                    loginResp
+                }
+            }
         }
 
         if (!result.isOk) {
@@ -215,11 +224,11 @@ class ImapClient(
         return resp.untagged.mapNotNull { ImapResponseParser.parseFetchItem(it) }
     }
 
-    fun fetchTextPreview(uid: Long): ByteArray? {
-        val cmd = "UID FETCH $uid (UID BODY.PEEK[TEXT]<0.16384>)"
+    fun fetchMessagePrefix(uid: Long): ByteArray? {
+        val cmd = "UID FETCH $uid (UID BODY.PEEK[]<0.16384>)"
         val resp = runCatching { sendCommand(cmd, PREVIEW_FALLBACK_BUDGET_BYTES) }.getOrNull() ?: return null
         if (!resp.isOk) return null
-        val bytes = resp.untagged.mapNotNull { ImapResponseParser.parseFetchItem(it)?.textPreviewBytes }.firstOrNull()
+        val bytes = resp.untagged.mapNotNull { ImapResponseParser.parseFetchItem(it)?.bodyBytes }.firstOrNull()
         return bytes?.let { if (it.size > 16384) it.copyOf(16384) else it }
     }
 
@@ -264,6 +273,51 @@ class ImapClient(
         }
         if (tokens.isNotEmpty()) {
             capabilities = capabilities + tokens
+        }
+    }
+
+    private fun authenticatePlain(email: String, password: String): ImapTaggedResult {
+        val sasl = "\u0000$email\u0000$password"
+        val encoded = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
+        return if ("SASL-IR" in capabilities) {
+            sendCommand("AUTHENTICATE PLAIN $encoded", DEFAULT_BUDGET_BYTES)
+        } else {
+            sendCommandWithContinuation("AUTHENTICATE PLAIN", encoded, DEFAULT_BUDGET_BYTES)
+        }
+    }
+
+    private fun sendCommandWithContinuation(
+        command: String,
+        continuationPayload: String,
+        maxBudgetBytes: Long
+    ): ImapTaggedResult {
+        val s = stream ?: throw IOException("IMAP 连接已关闭")
+        val tag = "A${tagSeq.incrementAndGet()}"
+        s.sink.writeUtf8("$tag $command\r\n")
+        s.sink.flush()
+
+        val untagged = mutableListOf<ImapLine>()
+        val counter = longArrayOf(0L)
+        var payloadSent = false
+        while (true) {
+            val line = ImapResponseParser.readLineWithLiterals(s.source, maxBudgetBytes, counter)
+            if (line.text.startsWith("$tag ")) {
+                val rest = line.text.removePrefix("$tag ").trim()
+                val status = rest.substringBefore(' ')
+                val msg = rest.substringAfter(' ', "")
+                return ImapTaggedResult(tag = tag, status = status, text = msg, untagged = untagged)
+            }
+            if (line.text.startsWith("* ")) {
+                untagged += line
+            } else if (line.text.startsWith("+")) {
+                if (!payloadSent) {
+                    payloadSent = true
+                    s.sink.writeUtf8("$continuationPayload\r\n")
+                } else {
+                    s.sink.writeUtf8("\r\n")
+                }
+                s.sink.flush()
+            }
         }
     }
 

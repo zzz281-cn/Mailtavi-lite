@@ -1,30 +1,33 @@
 package com.zmail.core.designsystem
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.Icons
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,28 +39,27 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.abs
 
 private val AvatarPaletteLight = listOf(
     Color(0xFF2563EB) to Color(0xFFEAF1FF),
@@ -83,7 +85,7 @@ private val AvatarPaletteDark = listOf(
 
 fun avatarAccentColor(seed: String, isDark: Boolean): Color {
     val list = if (isDark) AvatarPaletteDark else AvatarPaletteLight
-    return list[abs(seed.hashCode() % list.size)].first
+    return list[Math.floorMod(seed.hashCode(), list.size)].first
 }
 
 @Composable
@@ -135,7 +137,7 @@ fun SenderAvatar(
 ) {
     val colors = ZmailTheme.colors
     val palette = if (colors.isDark) AvatarPaletteDark else AvatarPaletteLight
-    val pair = palette[abs(seed.hashCode() % palette.size)]
+    val pair = palette[Math.floorMod(seed.hashCode(), palette.size)]
     val initial = label.trim().firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "@"
 
     Box(modifier = Modifier.size(size)) {
@@ -324,13 +326,11 @@ fun ZmailFilterPill(
     val colors = ZmailTheme.colors
     val bg by animateColorAsState(if (selected) selectedContainerColor else colors.card, label = "pillBg")
     val fg by animateColorAsState(if (selected) selectedContentColor else colors.inkSecondary, label = "pillFg")
-    val borderColor = if (selected) selectedContainerColor else colors.cardBorder
 
     Surface(
         modifier = modifier.height(34.dp),
         shape = RoundedCornerShape(999.dp),
         color = bg,
-        border = BorderStroke(1.dp, borderColor),
         onClick = onClick
     ) {
         Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
@@ -501,12 +501,7 @@ fun ZmailSectionCard(
     val colors = ZmailTheme.colors
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.inkPrimary,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-            )
+            ZmailGroupTitle(title)
             if (!subtitle.isNullOrBlank()) {
                 Text(
                     text = subtitle,
@@ -519,9 +514,8 @@ fun ZmailSectionCard(
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            color = colors.card,
-            border = BorderStroke(1.dp, colors.cardBorder)
+            shape = ZmailCardShape,
+            color = colors.card
         ) {
             Column(
                 modifier = Modifier
@@ -544,7 +538,8 @@ fun ZmailCleanTextField(
     singleLine: Boolean = true,
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
-    visualTransformation: VisualTransformation = VisualTransformation.None
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    trailingIcon: (@Composable () -> Unit)? = null
 ) {
     val colors = ZmailTheme.colors
     TextField(
@@ -554,6 +549,7 @@ fun ZmailCleanTextField(
         placeholder = if (placeholder.isNotEmpty()) {
             { Text(placeholder, color = colors.inkMuted, style = MaterialTheme.typography.bodyMedium) }
         } else null,
+        trailingIcon = trailingIcon,
         singleLine = singleLine,
         minLines = minLines,
         maxLines = maxLines,
@@ -579,18 +575,21 @@ fun ZmailEmptyState(
     title: String,
     subtitle: String,
     modifier: Modifier = Modifier,
+    inset: Dp = 16.dp,
     actions: @Composable (() -> Unit)? = null
 ) {
     val colors = ZmailTheme.colors
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    BoxWithConstraints(modifier = modifier.fillMaxSize().padding(horizontal = inset), contentAlignment = Alignment.Center) {
+        val scrolling = if (constraints.hasBoundedHeight) Modifier.verticalScroll(rememberScrollState()) else Modifier
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.padding(horizontal = 32.dp)
+            modifier = Modifier.fillMaxWidth().then(scrolling).background(colors.card, ZmailCardShape)
+                .padding(horizontal = 18.dp, vertical = 24.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
+                    .size(58.dp)
+                    .clip(RoundedCornerShape(18.dp))
                     .background(colors.primarySoft),
                 contentAlignment = Alignment.Center
             ) {
@@ -598,10 +597,10 @@ fun ZmailEmptyState(
                     imageVector = icon,
                     contentDescription = null,
                     tint = colors.primary,
-                    modifier = Modifier.size(34.dp)
+                    modifier = Modifier.size(28.dp)
                 )
             }
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium,

@@ -34,6 +34,13 @@ dependencies {
     implementation(project(":core:backup"))
     implementation(project(":core:storage"))
     implementation(project(":core:sync"))
+    implementation(project(":core:network"))
+    implementation(project(":core:protocol-graph"))
+    implementation(libs.okhttp)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.core.ktx)
+    testImplementation(libs.junit)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

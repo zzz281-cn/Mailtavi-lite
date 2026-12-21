@@ -82,7 +82,9 @@ object MimeParser {
         )
     }
 
-    fun parseFullBody(rawBytes: ByteArray): FetchedMessageBody {
+    fun parseFullBody(rawBytes: ByteArray) = parseBody(rawBytes, includeAttachments = true)
+
+    private fun parseBody(rawBytes: ByteArray, includeAttachments: Boolean): FetchedMessageBody {
         val builder = DefaultMessageBuilder().apply {
             setMimeEntityConfig(STRICT_CONFIG)
             setDecodeMonitor(DecodeMonitor.SILENT)
@@ -98,7 +100,7 @@ object MimeParser {
             partPath = "1",
             plainParts = plainParts,
             htmlParts = htmlParts,
-            attachments = attachments
+            attachments = if (includeAttachments) attachments else null
         )
 
         val plain = plainParts.joinToString("\n\n").trim()
@@ -111,16 +113,24 @@ object MimeParser {
         )
     }
 
-    fun extractPreviewFromRawText(rawTextBytes: ByteArray, maxChars: Int = 180): String {
-        val raw = String(rawTextBytes, StandardCharsets.UTF_8)
-        val cleaned = raw
-            .replace(Regex("(?is)<style[^>]*>.*?</style>"), " ")
-            .replace(Regex("(?is)<script[^>]*>.*?</script>"), " ")
-            .replace(Regex("<[^>]+>"), " ")
-            .replace(Regex("(?m)^--\\S+.*$"), " ")
-            .replace(Regex("(?im)^Content-(Type|Transfer-Encoding|Disposition):.*$"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    /** The bounded BODY[] prefix includes MIME headers. Never display undecoded wire data. */
+    fun extractPreview(prefix: ByteArray, maxChars: Int = 180): String {
+        // The prefix can end inside a long header block or a MIME part.
+        val wire = prefix.toString(StandardCharsets.ISO_8859_1)
+        if ("\r\n\r\n" !in wire && "\n\n" !in wire) return ""
+        val body = try {
+            parseBody(prefix, includeAttachments = false)
+        } catch (_: Exception) {
+            return ""
+        }
+        val text = body.plainText.ifBlank {
+            body.htmlBody.orEmpty()
+                .replace(Regex("(?is)<(style|script)\\b[^>]*>.*?</\\1>"), " ")
+                .replace(Regex("<[^>]+>"), " ")
+                .replace("&nbsp;", " ", ignoreCase = true)
+                .replace("&amp;", "&", ignoreCase = true)
+        }
+        val cleaned = text.replace(Regex("\\s+"), " ").trim()
         return if (cleaned.length > maxChars) cleaned.take(maxChars) + "…" else cleaned
     }
 
@@ -129,8 +139,10 @@ object MimeParser {
         partPath: String,
         plainParts: MutableList<String>,
         htmlParts: MutableList<String>,
-        attachments: MutableList<AttachmentPart>
+        attachments: MutableList<AttachmentPart>?
     ) {
+        if (attachments == null && (entity.dispositionType.equals("attachment", ignoreCase = true) ||
+                !entity.filename.isNullOrBlank())) return
         val body = entity.body
         if (body is Multipart) {
             body.bodyParts.forEachIndexed { index, part ->
@@ -150,6 +162,7 @@ object MimeParser {
         val isInlineImage = disposition != "attachment" && (disposition == "inline" || cid != null) && mimeType.startsWith("image/")
 
         if (isAttachment || isInlineImage) {
+            if (attachments == null) return
             val bytes = readEntityBytes(body)
             attachments += AttachmentPart(
                 partId = partPath,

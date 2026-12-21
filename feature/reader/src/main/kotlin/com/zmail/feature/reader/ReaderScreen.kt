@@ -1,8 +1,8 @@
 package com.zmail.feature.reader
 
 import android.annotation.SuppressLint
-import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ClipData
 import android.content.Intent
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
@@ -10,35 +10,43 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.ReplyAll
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import com.zmail.core.designsystem.LocalMailLayout
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,10 +54,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -59,83 +67,104 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zmail.core.designsystem.SenderAvatar
+import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailOtpCapsule
 import com.zmail.core.designsystem.ZmailPillBadge
+import com.zmail.core.designsystem.ZmailSnackbarHost
 import com.zmail.core.designsystem.ZmailTheme
+import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.model.ComposeMode
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.security.HtmlSanitizer
-import kotlinx.coroutines.launch
-import org.json.JSONArray
 import java.io.ByteArrayInputStream
+import java.time.format.DateTimeFormatter
 import java.time.Instant
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
+import org.json.JSONArray
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReaderScreen(
     onBack: () -> Unit,
+    onOpenThreadMessage: (Long) -> Unit,
+    focusReading: Boolean,
+    onToggleFocus: () -> Unit,
     onReply: (Long, ComposeMode) -> Unit = { _, _ -> },
     viewModel: ReaderViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
     val uiState by viewModel.state.collectAsStateWithLifecycle()
     val threadMessages by viewModel.threadMessages.collectAsStateWithLifecycle()
+    val textZoom by viewModel.readerTextZoom.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = colors.canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) }
+        snackbarHost = { ZmailSnackbarHost(snackbarHostState) }
     ) { padding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = padding.calculateBottomPadding())
         ) {
-            // Sleek top bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ZmailCircleIconButton(
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回",
-                    onClick = onBack,
-                    containerColor = colors.card
-                )
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = "邮件详情",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+            ZmailTopBar("邮件详情", Modifier.statusBarsPadding(), onBack = onBack, compact = true) {
+                if (LocalMailLayout.current.split) {
+                    ZmailCircleIconButton(
+                        if (focusReading) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        if (focusReading) "恢复分栏" else "专注阅读",
+                        onToggleFocus, containerColor = colors.card
+                    )
+                }
                 val loaded = (uiState as? ReaderUiState.Loaded)?.payload?.message
                 if (loaded != null) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            modifier = Modifier.height(36.dp),
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.card,
+                            onClick = {
+                                val next = viewModel.cycleTextZoom()
+                                coroutineScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar("正文字号：${next}%")
+                                }
+                            }
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${textZoom}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (textZoom != 100) colors.primary else colors.inkPrimary
+                                )
+                            }
+                        }
                         ZmailCircleIconButton(
                             icon = Icons.Default.MarkEmailUnread,
                             contentDescription = "标为未读",
@@ -145,7 +174,7 @@ fun ReaderScreen(
                         ZmailCircleIconButton(
                             icon = Icons.Default.DeleteOutline,
                             contentDescription = "删除邮件",
-                            onClick = { viewModel.deleteMessage(onBack) },
+                            onClick = { showDeleteConfirm = true },
                             containerColor = colors.card,
                             tint = colors.rose
                         )
@@ -166,7 +195,7 @@ fun ReaderScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             CircularProgressIndicator(color = colors.primary, strokeWidth = 3.dp)
                             Spacer(Modifier.height(14.dp))
-                            Text("正在安全净化并加载正文…", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                            Text("正在加载正文…", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                         }
                     }
                 }
@@ -175,9 +204,8 @@ fun ReaderScreen(
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Surface(
                             modifier = Modifier.padding(24.dp),
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.cardBorder)
+                            shape = ZmailCardShape,
+                            color = colors.card
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -201,12 +229,13 @@ fun ReaderScreen(
                     val payload = s.payload
                     val msg = payload.message
                     val senderLabel = msg.fromName.ifBlank { msg.fromAddr.ifBlank { "未知发件人" } }
+                    var recipientsExpanded by remember(msg.id) { mutableStateOf(false) }
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp),
+                            .padding(horizontal = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Thread switcher strip when multiple messages share the conversation
@@ -230,7 +259,7 @@ fun ReaderScreen(
                                         shape = RoundedCornerShape(999.dp),
                                         color = if (selected) colors.primary else colors.card,
                                         border = if (selected) null else BorderStroke(1.dp, colors.cardBorder),
-                                        onClick = { viewModel.switchToMessage(tMsg.id) }
+                                        onClick = { onOpenThreadMessage(tMsg.id) }
                                     ) {
                                         Text(
                                             text = "#${idx + 1} · $shortFrom",
@@ -249,18 +278,31 @@ fun ReaderScreen(
                         // Header Card
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.cardBorder)
+                            shape = ZmailCardShape,
+                            color = colors.card
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Text(
                                     text = msg.subject.ifBlank { "(无主题)" },
-                                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 19.sp, lineHeight = 25.sp),
+                                    style = MaterialTheme.typography.titleLarge,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(Modifier.height(12.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable(enabled = msg.fromAddr.isNotBlank()) {
+                                            val cm = context.getSystemService(ClipboardManager::class.java)
+                                            cm?.setPrimaryClip(ClipData.newPlainText("发件人邮箱", msg.fromAddr))
+                                            coroutineScope.launch {
+                                                snackbarHostState.currentSnackbarData?.dismiss()
+                                                snackbarHostState.showSnackbar("已复制发件人：${msg.fromAddr}")
+                                            }
+                                        }
+                                        .padding(vertical = 2.dp)
+                                ) {
                                     SenderAvatar(
                                         label = senderLabel,
                                         seed = msg.fromAddr.ifBlank { senderLabel },
@@ -268,20 +310,33 @@ fun ReaderScreen(
                                     )
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = senderLabel,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.inkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = msg.fromAddr,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        if (senderLabel != msg.fromAddr) {
+                                            Text(
+                                                text = senderLabel,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        if (msg.fromAddr.isNotBlank()) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                val addressOnly = senderLabel == msg.fromAddr
+                                                Text(
+                                                    text = msg.fromAddr,
+                                                    style = if (addressOnly) MaterialTheme.typography.titleSmall else MaterialTheme.typography.labelSmall,
+                                                    color = if (addressOnly) colors.inkPrimary else colors.inkSecondary,
+                                                    maxLines = if (addressOnly) 2 else 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Icon(Icons.Default.ContentCopy, "复制发件人邮箱",
+                                                    tint = colors.inkMuted, modifier = Modifier.size(14.dp))
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.width(8.dp))
                                     Text(
@@ -292,31 +347,61 @@ fun ReaderScreen(
                                 }
                                 val toSummary = remember(msg.id, msg.toJson) { formatRecipientSummary(msg.toJson) }
                                 val ccSummary = remember(msg.id, msg.ccJson) { formatRecipientSummary(msg.ccJson) }
+                                val hasDetails = toSummary.isNotEmpty() || ccSummary.isNotEmpty()
                                 Spacer(Modifier.height(10.dp))
-                                ZmailPillBadge(
-                                    text = "收件：${payload.accountEmail}",
-                                    containerColor = colors.surfaceSoft,
-                                    contentColor = colors.inkSecondary
-                                )
-                                if (toSummary.isNotEmpty()) {
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = "发给：$toSummary",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkSecondary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    ZmailPillBadge(
+                                        text = "收件：${payload.accountEmail}",
+                                        containerColor = colors.surfaceSoft,
+                                        contentColor = colors.inkSecondary,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
+                                    if (hasDetails) {
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(start = 8.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable { recipientsExpanded = !recipientsExpanded }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = if (recipientsExpanded) "收起" else "详情",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.primary
+                                            )
+                                            Icon(
+                                                imageVector = if (recipientsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                tint = colors.primary,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                    }
                                 }
-                                if (ccSummary.isNotEmpty()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = "抄送：$ccSummary",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                AnimatedVisibility(visible = recipientsExpanded && hasDetails) {
+                                    Column(modifier = Modifier.padding(top = 6.dp)) {
+                                        if (toSummary.isNotEmpty()) {
+                                            Text(
+                                                text = "发给：$toSummary",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkSecondary
+                                            )
+                                        }
+                                        if (ccSummary.isNotEmpty()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = "抄送：$ccSummary",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -425,20 +510,20 @@ fun ReaderScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.card,
-                            border = BorderStroke(1.dp, colors.cardBorder)
+                            shape = ZmailCardShape,
+                            color = colors.card
                         ) {
                             IsolatedMailWebView(
                                 token = payload.bodyToken,
                                 tokenStore = viewModel.bodyTokenStore,
                                 isDark = colors.isDark,
+                                textZoom = textZoom,
                                 onFetchRemoteImage = { remoteUrl ->
                                     viewModel.fetchRemoteImageBlocking(msg.accountId, remoteUrl)
                                 },
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .clip(RoundedCornerShape(20.dp)),
+                                    .clip(ZmailCardShape),
                                 onOpenExternalLink = { url ->
                                     runCatching {
                                         context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
@@ -459,9 +544,8 @@ fun ReaderScreen(
                             ) {
                                 payload.attachments.forEach { att ->
                                     Surface(
-                                        shape = RoundedCornerShape(999.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         color = colors.card,
-                                        border = BorderStroke(1.dp, colors.cardBorder),
                                         onClick = {
                                             coroutineScope.launch {
                                                 val file = viewModel.exportAttachmentToCache(context.cacheDir, att)
@@ -541,6 +625,30 @@ fun ReaderScreen(
             }
         }
     }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = colors.card,
+            title = { Text("删除邮件", color = colors.inkPrimary) },
+            text = { Text("确认将这封邮件移出收件箱？", color = colors.inkSecondary) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        viewModel.deleteMessage(onBack)
+                    }
+                ) {
+                    Text("删除", color = colors.rose, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("取消", color = colors.inkSecondary)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -555,7 +663,7 @@ private fun ReaderActionPill(
     Surface(
         modifier = modifier.height(42.dp),
         shape = RoundedCornerShape(999.dp),
-        color = if (primary) colors.primarySoft else colors.surfaceSoft,
+        color = if (primary) colors.primary else colors.surfaceSoft,
         onClick = onClick
     ) {
         Row(
@@ -565,8 +673,8 @@ private fun ReaderActionPill(
         ) {
             Icon(
                 icon,
-                contentDescription = label,
-                tint = if (primary) colors.primary else colors.inkPrimary,
+                contentDescription = null,
+                tint = if (primary) colors.onPrimary else colors.inkPrimary,
                 modifier = Modifier.size(17.dp)
             )
             Spacer(Modifier.width(5.dp))
@@ -574,7 +682,7 @@ private fun ReaderActionPill(
                 label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (primary) colors.primary else colors.inkPrimary
+                color = if (primary) colors.onPrimary else colors.inkPrimary
             )
         }
     }
@@ -586,6 +694,7 @@ private fun IsolatedMailWebView(
     token: String,
     tokenStore: BodyTokenStore,
     isDark: Boolean,
+    textZoom: Int,
     onFetchRemoteImage: (String) -> Pair<String, ByteArray>?,
     modifier: Modifier = Modifier,
     onOpenExternalLink: (String) -> Unit
@@ -627,6 +736,7 @@ private fun IsolatedMailWebView(
                     displayZoomControls = false
                     useWideViewPort = true
                     loadWithOverviewMode = true
+                    this.textZoom = textZoom
                 }
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(
@@ -728,6 +838,9 @@ private fun IsolatedMailWebView(
             }
         },
         update = { webView ->
+            if (webView.settings.textZoom != textZoom) {
+                webView.settings.textZoom = textZoom
+            }
             if (lastLoadedUrl != targetUrl) {
                 lastLoadedUrl = targetUrl
                 webView.loadUrl(targetUrl)
@@ -767,7 +880,7 @@ private fun formatRecipientSummary(rawJson: String): String {
 }
 
 private fun formatSize(bytes: Long): String = when {
-    bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / (1024.0 * 1024.0))
-    bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+    bytes >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
     else -> "$bytes B"
 }

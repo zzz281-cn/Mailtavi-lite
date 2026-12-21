@@ -198,7 +198,7 @@ class P0SyncWorker(
         ZmailNotifications.ensureChannels(applicationContext)
         val notification = NotificationCompat.Builder(applicationContext, ZmailNotifications.CHANNEL_MAINTENANCE)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("zmail 后台同步")
+            .setContentTitle("Mailtavi lite 后台同步")
             .setContentText("正在处理邮件队列与主力收件箱")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -297,7 +297,7 @@ class TokenRefreshForegroundService : Service() {
     private fun buildProgressNotification(text: String, progress: Int, max: Int) =
         NotificationCompat.Builder(this, ZmailNotifications.CHANNEL_MAINTENANCE)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
-            .setContentTitle("zmail 批量刷新 Token")
+            .setContentTitle("Mailtavi lite 批量刷新 Token")
             .setContentText(text)
             .setOngoing(true)
             .setProgress(max, progress, max == 0)
@@ -316,7 +316,7 @@ class TokenRefreshForegroundService : Service() {
     private fun buildDoneNotification(text: String) =
         NotificationCompat.Builder(this, ZmailNotifications.CHANNEL_MAINTENANCE)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
-            .setContentTitle("zmail Token 续期")
+            .setContentTitle("Mailtavi lite Token 续期")
             .setContentText(text)
             .setAutoCancel(true)
             .build()

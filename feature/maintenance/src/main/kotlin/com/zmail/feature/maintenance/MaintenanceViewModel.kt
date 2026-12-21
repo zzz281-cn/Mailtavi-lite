@@ -128,7 +128,8 @@ class MaintenanceViewModel @Inject constructor(
             redirectUri = redirect,
             codeChallenge = pkce.codeChallenge,
             state = state,
-            imapScopeMode = imapScopeMode
+            imapScopeMode = imapScopeMode,
+            loginHint = emailHint.trim().takeIf { '@' in it }
         )
     }
 
