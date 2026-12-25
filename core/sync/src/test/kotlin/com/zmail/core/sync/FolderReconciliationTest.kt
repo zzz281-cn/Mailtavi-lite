@@ -9,6 +9,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FolderReconciliationTest {
+    @Test fun previewFetchUsesActualSyncProtocol() {
+        assertTrue(result(SyncWindow.IMAP_FULL).hasImapUids())
+        assertTrue(result(SyncWindow.IMAP_INCREMENTAL).hasImapUids())
+        assertFalse(result(SyncWindow.GRAPH_PAGE).hasImapUids())
+        assertFalse(result(SyncWindow.STATUS_ONLY).hasImapUids())
+    }
+
     private val folder = FolderEntity(accountId = 1, remoteName = "INBOX", displayName = "Inbox")
     private fun result(window: SyncWindow) = FolderSyncOutcome(
         window, "INBOX", 9, 102, 3, 1,

@@ -6,6 +6,16 @@ import org.junit.Test
 
 class BatchImportParserTest {
     @Test
+    fun outlookImportPreservesLiteralPunctuation() {
+        val client = "00000000-0000-4000-8000-000000000000"
+        val samples = listOf("placeholder*value", "placeholder\\*value")
+        for (sample in samples) {
+            val result = BatchImportParser.parse("demo@outlook.com----dummy----$client----$sample")
+            assertEquals(sample, result.parsed.single().refreshToken)
+        }
+    }
+
+    @Test
     fun `parses outlook 4-column formats in either token order`() {
         val input = """
             # comment line

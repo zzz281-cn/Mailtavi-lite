@@ -1,6 +1,7 @@
 package com.zmail.core.graph
 
 import com.zmail.core.model.ProxyConfig
+import com.zmail.core.model.OutlookGrant
 import com.zmail.core.model.TokenRefreshOutcome
 import com.zmail.core.network.RoutedSocketFactory
 import kotlinx.coroutines.Dispatchers
@@ -20,7 +21,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 
-class OAuthInvalidGrantException(message: String) : IOException(message)
+class OAuthInvalidGrantException(message: String, val scopeDenied: Boolean = false) : IOException(message)
 
 data class PkcePair(
     val codeVerifier: String,
@@ -143,7 +144,13 @@ class OutlookOAuthClient(
                     ?: parsed?.error
                     ?: "HTTP ${resp.code}"
                 if (errCode in setOf("invalid_grant", "interaction_required", "consent_required", "unauthorized_client")) {
-                    throw OAuthInvalidGrantException("授权失效 ($errCode): $errMsg")
+                    val denied = errCode == "invalid_grant" && OutlookGrant.scopeDenied(parsed?.errorDescription.orEmpty())
+                    val hint = when {
+                        denied -> OutlookGrant.SCOPE_HINT
+                        errCode == "unauthorized_client" -> "请检查应用客户端 ID 和授权配置"
+                        else -> OutlookGrant.LOGIN_HINT
+                    }
+                    throw OAuthInvalidGrantException("$hint ($errCode)", scopeDenied = denied)
                 }
                 throw IOException("OAuth Token 请求失败: $errMsg")
             }

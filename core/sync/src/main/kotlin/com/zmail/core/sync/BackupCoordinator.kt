@@ -167,10 +167,20 @@ class BackupCoordinator @Inject constructor(
             val oldToNewGroupId = mutableMapOf<Long, Long>(1L to 1L)
 
             val backupDefault = payload.groups.firstOrNull { it.oldId == 1L }
-            if (backupDefault != null && !backupDefault.proxyUrl.isNullOrBlank()) {
+            if (backupDefault != null) {
                 val curDefault = groupDao.getById(1L)
-                if (curDefault != null && curDefault.proxyUrl.isNullOrBlank()) {
-                    groupDao.update(curDefault.copy(proxyUrl = backupDefault.proxyUrl))
+                if (curDefault != null) {
+                    val restoredName = backupDefault.name.trim().takeIf { name ->
+                        name.isNotEmpty() && curDefault.name == "默认分组" &&
+                            existingGroups.values.none { it.id != 1L && it.parentId == null && it.name.equals(name, true) }
+                    } ?: curDefault.name
+                    val restored = curDefault.copy(
+                        name = restoredName,
+                        proxyUrl = curDefault.proxyUrl?.takeIf { it.isNotBlank() } ?: backupDefault.proxyUrl
+                    )
+                    groupDao.update(restored)
+                    existingGroups.remove(null to curDefault.name)
+                    existingGroups[null to restored.name] = restored
                 }
             }
 

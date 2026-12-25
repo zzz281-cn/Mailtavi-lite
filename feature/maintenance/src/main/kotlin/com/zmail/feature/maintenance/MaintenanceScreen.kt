@@ -90,6 +90,9 @@ import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.model.OutboxState
+import com.zmail.core.model.OutlookGrant
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.OutboxItemView
 import java.time.format.DateTimeFormatter
@@ -119,7 +122,7 @@ fun MaintenanceScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var showOAuthDialog by remember { mutableStateOf(false) }
     var prefilledOAuthEmail by remember { mutableStateOf("") }
 
@@ -161,7 +164,7 @@ fun MaintenanceScreen(
                 ZmailCircleIconButton(
                     icon = Icons.Default.Key,
                     contentDescription = "Outlook OAuth 授权",
-                    onClick = { showOAuthDialog = true },
+                    onClick = { prefilledOAuthEmail = ""; showOAuthDialog = true },
                     size = 42.dp,
                     containerColor = colors.card
                 )
@@ -182,7 +185,7 @@ fun MaintenanceScreen(
                             viewModel.startExpiringRefreshService(context)
                         }
                     },
-                    onStartOAuth = { showOAuthDialog = true },
+                    onStartOAuth = { prefilledOAuthEmail = it; showOAuthDialog = true },
                     onRefreshSingle = { viewModel.refreshSingleToken(it) }
                 )
             }
@@ -235,8 +238,14 @@ fun MaintenanceScreen(
 
     if (showOAuthDialog) {
         var emailHint by remember(prefilledOAuthEmail) { mutableStateOf(prefilledOAuthEmail) }
-        var clientId by remember { mutableStateOf(OutlookOAuthClient.DEFAULT_CLIENT_ID) }
-        var imapMode by remember { mutableStateOf(false) }
+        val target = outlookAccounts.firstOrNull { it.email.equals(prefilledOAuthEmail, ignoreCase = true) }
+        var clientId by remember(target?.id) {
+            mutableStateOf(target?.clientId?.takeIf { it.isNotBlank() } ?: OutlookOAuthClient.DEFAULT_CLIENT_ID)
+        }
+        var imapMode by remember(target?.id) {
+            mutableStateOf(target?.preferredChannel == "IMAP" ||
+                (target?.preferredChannel == "AUTO" && target.tokenScopePref == "IMAP"))
+        }
         var callbackPaste by remember { mutableStateOf("") }
 
         AlertDialog(
@@ -262,14 +271,14 @@ fun MaintenanceScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.primarySoft,
                         border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.2f))
                     ) {
                         Text(
-                            text = "使用系统 Chrome Custom Tabs + PKCE 安全登录，绝不在内嵌 WebView 中输入密码。",
+                            text = "请在微软页面登录与下方邮箱一致的账号，并确认授权范围。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.primary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -364,14 +373,14 @@ private fun TokenHealthTab(
     onOpenRules: () -> Unit,
     onOpenTempMail: () -> Unit,
     onStartBatchRefresh: () -> Unit,
-    onStartOAuth: () -> Unit,
+    onStartOAuth: (String) -> Unit,
     onRefreshSingle: (Long) -> Unit
 ) {
     val colors = ZmailTheme.colors
     val now = System.currentTimeMillis()
     val weekAhead = now + 7L * 24 * 60 * 60 * 1000L
-    val expiring = accounts.count { it.rtExpiresAt != null && it.rtExpiresAt!! <= weekAhead }
-    val unknownAnchor = accounts.count { it.rtExpiresAt == null }
+    val expiring = accounts.count { it.status !in setOf("AUTH_EXPIRED", "ERROR") && it.rtExpiresAt != null && it.rtExpiresAt!! <= weekAhead }
+    val unknownAnchor = accounts.count { it.rtExpiresAt == null && it.status !in setOf("AUTH_EXPIRED", "ERROR") }
     val broken = accounts.count { it.status == "AUTH_EXPIRED" || it.status == "ERROR" }
 
     LazyColumn(
@@ -410,7 +419,7 @@ private fun TokenHealthTab(
                     shape = RoundedCornerShape(999.dp),
                     color = colors.primarySoft,
                     border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
-                    onClick = onStartOAuth,
+                    onClick = { onStartOAuth("") },
                     modifier = Modifier.height(44.dp)
                 ) {
                     Row(
@@ -455,7 +464,7 @@ private fun TokenHealthTab(
                     else -> colors.emeraldSoft to colors.emerald
                 }
                 val statusLabel = when {
-                    acc.status == "AUTH_EXPIRED" -> "授权失效"
+                    acc.status == "AUTH_EXPIRED" -> "需授权"
                     acc.status == "ERROR" -> "连接异常"
                     isExpiring -> "即将到期"
                     acc.rtExpiresAt == null -> "到期日未知"
@@ -483,10 +492,10 @@ private fun TokenHealthTab(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = acc.email,
+                                text = acc.email.replace("@", "\u200B@"),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.inkPrimary,
-                                maxLines = 1,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Row(
@@ -504,7 +513,7 @@ private fun TokenHealthTab(
                                     contentColor = colors.inkSecondary
                                 )
                             }
-                            Row(
+                            if (!isError || acc.rtExpiresAt != null || acc.lastRotatedAt != null) Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -524,22 +533,30 @@ private fun TokenHealthTab(
                             }
                             if (!acc.lastSyncError.isNullOrBlank()) {
                                 Text(
-                                    text = acc.lastSyncError!!,
+                                    text = OutlookGrant.displayError(acc.lastSyncError!!),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.rose,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        ZmailCircleIconButton(
-                            icon = Icons.Default.Refresh,
-                            contentDescription = "刷新 Token",
-                            onClick = { onRefreshSingle(acc.id) },
-                            tint = colors.primary,
-                            containerColor = colors.primarySoft
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (acc.status == "AUTH_EXPIRED") ZmailCircleIconButton(
+                                icon = Icons.Default.Key,
+                                contentDescription = "重新授权",
+                                onClick = { onStartOAuth(acc.email) },
+                                tint = colors.primary, containerColor = colors.primarySoft
+                            )
+                            ZmailCircleIconButton(
+                                icon = Icons.Default.Refresh,
+                                contentDescription = "刷新 Token",
+                                onClick = { onRefreshSingle(acc.id) },
+                                tint = colors.inkSecondary,
+                                containerColor = colors.surfaceSoft
+                            )
+                        }
                     }
                 }
             }

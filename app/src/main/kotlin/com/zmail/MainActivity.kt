@@ -53,6 +53,8 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -75,7 +77,6 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavType
 import com.zmail.core.designsystem.zmailAccentGradient
 import com.zmail.core.designsystem.ZmailDesignTheme
@@ -83,7 +84,6 @@ import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.model.ComposeMode
 import com.zmail.core.model.ThemeMode
 import com.zmail.core.storage.AppPreferences
-import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.storage.ZmailSettingsSnapshot
 import com.zmail.core.sync.ZmailNotifications
 import com.zmail.feature.accounts.AccountsScreen
@@ -106,15 +106,16 @@ internal enum class TopTab(
     val unselectedIcon: ImageVector
 ) {
     INBOX("inbox", "收件箱", Icons.Rounded.Inbox, Icons.Outlined.Inbox),
-    ACCOUNTS("accounts", "账号库", Icons.Rounded.ManageAccounts, Icons.Outlined.ManageAccounts),
+    ACCOUNTS("accounts", "邮箱库", Icons.Rounded.ManageAccounts, Icons.Outlined.ManageAccounts),
     MAINTENANCE("maintenance", "维护", Icons.Rounded.Build, Icons.Outlined.Build),
     SETTINGS("settings", "设置", Icons.Rounded.Settings, Icons.Outlined.Settings)
 }
 
+private const val HOME_ROUTE = "home"
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var appPreferences: AppPreferences
-    @Inject lateinit var database: ZmailDatabase
     private var pendingOAuthCallback by mutableStateOf<String?>(null)
     private var pendingOpenMessageId by mutableStateOf<Long?>(null)
 
@@ -211,40 +212,23 @@ class MainActivity : ComponentActivity() {
                     Box(modifier = Modifier.fillMaxSize().background(ZmailTheme.colors.canvas))
                     return@ZmailDesignTheme
                 }
-                val p0UnreadCount by database.messageDao().observeP0UnreadCount()
-                    .collectAsStateWithLifecycle(initialValue = 0)
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
-                val currentRoute = backStack?.destination?.route
-                var pendingOpenAccount by remember { mutableStateOf<Pair<Long, String>?>(null) }
+                var homeTab by rememberSaveable { mutableStateOf(TopTab.INBOX) }
+                val destination = backStack?.destination?.route
+                val currentRoute = if (destination == HOME_ROUTE) homeTab.route else destination
                 var pendingOAuthEmailHint by remember { mutableStateOf<String?>(null) }
                 val inboxModel: InboxViewModel = hiltViewModel()
+                val p0UnreadCount by inboxModel.p0UnreadCount.collectAsStateWithLifecycle()
                 val listState = rememberLazyListState()
                 var focusReading by rememberSaveable { mutableStateOf(false) }
                 LaunchedEffect(currentRoute) {
                     if (currentRoute != READER_ROUTE) focusReading = false
                 }
                 fun selectTab(tab: TopTab) {
-                    val activeRoute = navController.currentDestination?.route
-                    if (tab.route == activeRoute) return
-                    if (tab == TopTab.INBOX) {
-                        if (!navController.popBackStack(TopTab.INBOX.route, inclusive = false)) {
-                            navController.navigate(TopTab.INBOX.route) {
-                                popUpTo(navController.graph.findStartDestination().id) {
-                                    saveState = activeRoute != READER_ROUTE
-                                }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
-                        }
-                        return
-                    }
-                    navController.navigate(tab.route) {
-                        popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = activeRoute != READER_ROUTE
-                        }
-                        launchSingleTop = true
-                        restoreState = true
+                    homeTab = tab
+                    if (navController.currentDestination?.route != HOME_ROUTE) {
+                        navController.popBackStack(HOME_ROUTE, inclusive = false)
                     }
                 }
                 fun composeMail() {
@@ -264,8 +248,6 @@ class MainActivity : ComponentActivity() {
                         onCompose = ::composeMail,
                         onOpenTempMail = { navController.navigate("tempmail") },
                         onOpenRules = { navController.navigate("rules") },
-                        pendingOpenAccount = pendingOpenAccount,
-                        onConsumeOpenAccount = { pendingOpenAccount = null },
                         folderWidth = folderWidth,
                         readingId = backStack?.arguments?.getLong("messageId")?.takeIf { it > 0 },
                         onDismissReader = {
@@ -278,11 +260,7 @@ class MainActivity : ComponentActivity() {
 
                 LaunchedEffect(pendingOAuthCallback) {
                     if (pendingOAuthCallback != null && currentRoute != TopTab.MAINTENANCE.route) {
-                        navController.navigate(TopTab.MAINTENANCE.route) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
+                        selectTab(TopTab.MAINTENANCE)
                     }
                 }
 
@@ -299,11 +277,51 @@ class MainActivity : ComponentActivity() {
                     TabletFrame(currentRoute, p0UnreadCount, { selectTab(it) }, { composeMail() }, inbox, focusReading) {
                         NavHost(
                             navController = navController,
-                            startDestination = TopTab.INBOX.route
+                            startDestination = HOME_ROUTE
                         ) {
-                            composable(TopTab.INBOX.route) {
-                                if (LocalMailLayout.current.split) ReadingPlaceholder(::composeMail)
-                                else inbox(0)
+                            composable(HOME_ROUTE) {
+                                // Tabs share the home ViewModelStore. Keep each tab's scroll
+                                // position and saveable controls without four navigation stacks.
+                                val pages = rememberSaveableStateHolder()
+                                BackHandler(enabled = homeTab != TopTab.INBOX) {
+                                    homeTab = TopTab.INBOX
+                                }
+                                pages.SaveableStateProvider(homeTab.route) {
+                                    when (homeTab) {
+                                        TopTab.INBOX -> {
+                                            if (LocalMailLayout.current.split) ReadingPlaceholder(::composeMail)
+                                            else inbox(0)
+                                        }
+                                        TopTab.ACCOUNTS -> {
+                                            AccountsScreen(
+                                                onOpenAccount = { accountId, email ->
+                                                    inboxModel.selectAccount(accountId, email, fromLibrary = true)
+                                                    selectTab(TopTab.INBOX)
+                                                },
+                                                onOpenOutlookOAuth = { emailHint ->
+                                                    pendingOAuthEmailHint = emailHint
+                                                    selectTab(TopTab.MAINTENANCE)
+                                                }
+                                            )
+                                        }
+                                        TopTab.MAINTENANCE -> {
+                                            MaintenanceScreen(
+                                                pendingOAuthCallbackUrl = pendingOAuthCallback,
+                                                onConsumeOAuthCallback = { pendingOAuthCallback = null },
+                                                pendingOAuthEmailHint = pendingOAuthEmailHint,
+                                                onConsumeOAuthEmailHint = { pendingOAuthEmailHint = null },
+                                                onOpenTempMail = { navController.navigate("tempmail") },
+                                                onOpenRules = { navController.navigate("rules") }
+                                            )
+                                        }
+                                        TopTab.SETTINGS -> {
+                                            SettingsScreen(
+                                                onOpenTempMail = { navController.navigate("tempmail") },
+                                                onOpenRules = { navController.navigate("rules") }
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             composable(
                                 route = READER_ROUTE,
@@ -335,40 +353,6 @@ class MainActivity : ComponentActivity() {
                                 )
                             ) {
                                 ComposerScreen(onClose = { navController.popBackStack() })
-                            }
-                            composable(TopTab.ACCOUNTS.route) {
-                                AccountsScreen(
-                                    onOpenAccount = { accountId, email ->
-                                        pendingOpenAccount = accountId to email
-                                        navController.popBackStack(TopTab.INBOX.route, inclusive = false)
-                                    },
-                                    onOpenOutlookOAuth = { emailHint ->
-                                        pendingOAuthEmailHint = emailHint
-                                        navController.navigate(TopTab.MAINTENANCE.route) {
-                                            popUpTo(navController.graph.findStartDestination().id) {
-                                                saveState = true
-                                            }
-                                            launchSingleTop = true
-                                            restoreState = true
-                                        }
-                                    }
-                                )
-                            }
-                            composable(TopTab.MAINTENANCE.route) {
-                                MaintenanceScreen(
-                                    pendingOAuthCallbackUrl = pendingOAuthCallback,
-                                    onConsumeOAuthCallback = { pendingOAuthCallback = null },
-                                    pendingOAuthEmailHint = pendingOAuthEmailHint,
-                                    onConsumeOAuthEmailHint = { pendingOAuthEmailHint = null },
-                                    onOpenTempMail = { navController.navigate("tempmail") },
-                                    onOpenRules = { navController.navigate("rules") }
-                                )
-                            }
-                            composable(TopTab.SETTINGS.route) {
-                                SettingsScreen(
-                                    onOpenTempMail = { navController.navigate("tempmail") },
-                                    onOpenRules = { navController.navigate("rules") }
-                                )
                             }
                             composable("tempmail") {
                                 TempMailScreen(onBack = { navController.popBackStack() })

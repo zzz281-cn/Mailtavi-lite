@@ -153,7 +153,31 @@ class CopyOtpReceiver : BroadcastReceiver() {
     }
 }
 
+class MailboxRenewWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result {
+        val entry = EntryPointAccessors.fromApplication(applicationContext, SyncWorkerEntryPoint::class.java)
+        val dao = entry.database().accountDao()
+        val ids = dao.autoRenewCandidates(System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1))
+        for (id in ids) {
+            val current = dao.getById(id) ?: continue
+            if (current.autoRenew && current.status in setOf("ACTIVE", "ERROR")) {
+                entry.tokenRefreshCoordinator().refreshSingleAccount(id)
+            }
+        }
+        return Result.success()
+    }
+}
+
 object BackgroundScheduler {
+    fun ensureMailboxRenewals(context: Context) {
+        val req = PeriodicWorkRequestBuilder<MailboxRenewWorker>(24, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            "mailbox_auto_renew", ExistingPeriodicWorkPolicy.KEEP, req
+        )
+    }
+
     private const val WORK_PERIODIC_SYNC = "zmail_p0_periodic_sync"
     private const val WORK_DRAIN_NOW = "zmail_background_drain"
     private const val WORK_OUTBOX_WAKEUP = "zmail_outbox_retry_wakeup"
@@ -262,6 +286,7 @@ class P0SyncWorker(
                 shouldRetry = true
             }
             for (r in reports) {
+                if (r.newlyArrivedUnread.isEmpty() || entry.database().accountDao().getById(r.accountId)?.mailAlerts != true) continue
                 for (msg in r.newlyArrivedUnread) {
                     ZmailNotifications.showNewMailNotification(applicationContext, r.email, msg)
                 }

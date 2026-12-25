@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import com.zmail.core.designsystem.LocalMailLayout
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -111,7 +112,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.toColorInt
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
@@ -125,7 +133,7 @@ import com.zmail.core.designsystem.ZmailCleanTextField
 import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailMessageEffect
-import com.zmail.core.designsystem.ZmailMetric
+import androidx.compose.ui.unit.sp
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
 import com.zmail.core.designsystem.ZmailSegmentedTabs
@@ -144,7 +152,6 @@ import com.zmail.core.storage.AccountCategoryCounts
 import com.zmail.core.storage.AccountListItem
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.ProviderCountItem
-import com.zmail.core.storage.TagWithCount
 import com.zmail.core.sync.MailServerProbeResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -193,11 +200,12 @@ fun AccountsScreen(
     var showBatchMoveDialog by remember { mutableStateOf(false) }
     var showBatchTagDialog by remember { mutableStateOf(false) }
     var showBatchExportDialog by remember { mutableStateOf(false) }
+    var logAccount by remember { mutableStateOf<AccountListItem?>(null) }
+    var shareAccount by remember { mutableStateOf<AccountListItem?>(null) }
+    var deleteAccount by remember { mutableStateOf<AccountListItem?>(null) }
     var editingAccount by remember { mutableStateOf<AccountListItem?>(null) }
     var editingLoginAccountId by remember { mutableStateOf<Long?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showDirectorySheet by remember { mutableStateOf(false) }
-    var directoryInitialTab by remember { mutableIntStateOf(0) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
 
@@ -391,13 +399,18 @@ fun AccountsScreen(
                     }
                 }
             } else {
-                ZmailTopBar("账号库", Modifier.statusBarsPadding()) {
-                    ZmailCircleIconButton(Icons.AutoMirrored.Outlined.Label, "标签管理",
-                        { showTagDialog = true }, containerColor = colors.card, size = 42.dp)
-                    ZmailCircleIconButton(Icons.Outlined.Folder, "分组管理",
-                        { showGroupDialog = true }, containerColor = colors.card, size = 42.dp)
-                    ZmailCircleIconButton(Icons.Outlined.Checklist, "批量多选",
-                        { viewModel.toggleSelectionMode() }, containerColor = colors.card, size = 42.dp)
+                val actions: @Composable RowScope.() -> Unit = {
+                    AccountAction("标签", Icons.AutoMirrored.Outlined.Label) { showTagDialog = true }
+                    AccountAction("分组", Icons.Outlined.Folder) { showGroupDialog = true }
+                    AccountAction("多选", Icons.Outlined.Checklist) { viewModel.toggleSelectionMode() }
+                }
+                val window = LocalMailLayout.current
+                if (window.content < 164 + 176 * window.fontScale) {
+                    ZmailTopBar("邮箱库", Modifier.statusBarsPadding())
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, content = actions)
+                } else {
+                    ZmailTopBar("邮箱库", Modifier.statusBarsPadding(), actions = actions)
                 }
             }
 
@@ -433,47 +446,52 @@ fun AccountsScreen(
             }
 
             val layout = LocalMailLayout.current
-            val scrollFilters = layout.scrollAccountFilters
+            val scrollFilters = layout.scrollAccountFilters || layout.height < 690 || layout.fontScale >= 1.3f
+            val filterInset = if (scrollFilters) 0.dp else 16.dp
             val filters: @Composable () -> Unit = {
                 Column {
                     val allStatuses = filter.statusFilter == AccountStatusFilter.ALL
-                    if (!searching) ZmailBanner(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    if (!searching) ZmailBanner(Modifier.padding(horizontal = filterInset, vertical = 4.dp)) {
                         if (layout.fontScale >= 1.5f) {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    ZmailMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
+                                    MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
                                         viewModel.selectQuickViewAll()
                                     }
-                                    ZmailMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                    MailboxMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
                                         viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    ZmailMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
+                                    MailboxMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
                                         viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE)
                                     }
-                                    ZmailMetric("异常", categoryCounts.issueCount,
+                                    MailboxMetric("异常", categoryCounts.issueCount,
                                         filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null, alert = true) {
                                         viewModel.selectQuickViewIssues()
                                     }
                                 }
                             }
                         } else {
-                            ZmailMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
-                                viewModel.selectQuickViewAll()
-                            }
-                            ZmailMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
-                                viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
-                            }
-                            ZmailMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
-                                viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE)
-                            }
-                            ZmailMetric("异常", categoryCounts.issueCount,
-                                filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null, alert = true) {
-                                viewModel.selectQuickViewIssues()
+                            Row(Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
+                                    viewModel.selectQuickViewAll()
+                                }
+                                MailboxMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                    viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
+                                }
+                                MailboxMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
+                                    viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE)
+                                }
+                                MailboxMetric("异常", categoryCounts.issueCount,
+                                    filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null, alert = true) {
+                                    viewModel.selectQuickViewIssues()
+                                }
                             }
                         }
                     }
@@ -481,7 +499,7 @@ fun AccountsScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                            .padding(horizontal = filterInset, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -532,119 +550,6 @@ fun AccountsScreen(
                         }
                     }
 
-                    val selectedGroupName = groups.firstOrNull { it.id == filter.groupId }?.name
-                    val selectedProviderName = filter.providerPreset?.let { ProviderPreset.fromId(it).displayName }
-                    val selectedTagName = tagsWithCounts.firstOrNull { it.id == filter.tagId }?.name
-                    val directoryLabel = buildList {
-                        if (selectedGroupName != null) add(selectedGroupName)
-                        if (selectedProviderName != null) add(selectedProviderName)
-                        if (selectedTagName != null) add("#$selectedTagName")
-                    }.joinToString(" · ").ifBlank { "分类目录" }
-                    val hasDirectoryFilter = selectedGroupName != null || selectedProviderName != null || selectedTagName != null
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (hasDirectoryFilter) colors.primarySoft else colors.card,
-                                border = BorderStroke(1.dp, if (hasDirectoryFilter) colors.primary.copy(alpha = 0.45f) else colors.cardBorder),
-                                onClick = {
-                                    directoryInitialTab = when {
-                                        selectedTagName != null -> 2
-                                        selectedProviderName != null -> 1
-                                        else -> 0
-                                    }
-                                    showDirectorySheet = true
-                                },
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = if (hasDirectoryFilter) colors.primary else colors.inkSecondary,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = directoryLabel,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = if (hasDirectoryFilter) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (hasDirectoryFilter) colors.primary else colors.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = if (hasDirectoryFilter) colors.primary else colors.inkMuted,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                }
-                            }
-                        }
-                        Box {
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = colors.card,
-                                border = BorderStroke(1.dp, colors.cardBorder),
-                                onClick = { showSortMenu = true },
-                                modifier = Modifier.height(32.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.Sort,
-                                        contentDescription = "排序",
-                                        tint = colors.inkSecondary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = filter.sortMode.displayName,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.inkSecondary,
-                                        maxLines = 1
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                }
-                            }
-                            DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
-                                AccountSortMode.entries.forEach { mode ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = mode.displayName,
-                                                color = if (filter.sortMode == mode) colors.primary else colors.inkPrimary,
-                                                fontWeight = if (filter.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        },
-                                        onClick = {
-                                            viewModel.setSortMode(mode)
-                                            showSortMenu = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
                     // Row 4: Removable Active Filter Chips (shown only when secondary/advanced filters are active)
                     val activeChips = buildList<Triple<String, Color, () -> Unit>> {
                         if (filter.tier == SyncTier.P2_DORMANT) {
@@ -658,15 +563,6 @@ fun AccountsScreen(
                                 else -> colors.inkSecondary
                             }
                             add(Triple(filter.statusFilter.displayName, accent) { viewModel.setStatusFilter(AccountStatusFilter.ALL) })
-                        }
-                        if (selectedGroupName != null) {
-                            add(Triple("分组: $selectedGroupName", colors.primary) { viewModel.setGroupFilter(null) })
-                        }
-                        if (selectedProviderName != null) {
-                            add(Triple("服务商: $selectedProviderName", colors.indigo) { viewModel.setProviderFilter(null) })
-                        }
-                        if (selectedTagName != null) {
-                            add(Triple("#$selectedTagName", colors.primary) { viewModel.setTagFilter(null) })
                         }
                         if (filter.proxyFilter != ProxyFilter.ALL) {
                             add(Triple(filter.proxyFilter.displayName, colors.emerald) { viewModel.setProxyFilter(ProxyFilter.ALL) })
@@ -702,7 +598,7 @@ fun AccountsScreen(
                     ZmailEmptyState(
                         icon = Icons.Default.ManageAccounts,
                         title = "当前筛选无匹配账号",
-                        subtitle = "账号库共有 $totalCount 个账号，可清除筛选条件查看全部",
+                        subtitle = "邮箱库共有 $totalCount 个账号，可清除筛选条件查看全部",
                         actions = {
                             Button(
                                 onClick = { viewModel.resetAllFilters() },
@@ -734,44 +630,148 @@ fun AccountsScreen(
                 }
             }
             if (!scrollFilters) filters()
-            if (empty && !scrollFilters) {
-                emptyState()
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(layout.accountColumns(pagingItems.itemCount)),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp,
-                        bottom = if (searching) WindowInsets.ime.asPaddingValues().calculateBottomPadding() else 92.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    if (scrollFilters) {
-                        item(key = "filters", span = { GridItemSpan(maxLineSpan) }) { filters() }
-                        if (empty) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { emptyState() }
+            val accountGrid = rememberLazyGridState()
+            var wasSearching by remember { mutableStateOf(false) }
+            LaunchedEffect(searching) {
+                if (wasSearching && !searching) accountGrid.scrollToItem(0)
+                wasSearching = searching
+            }
+            LazyVerticalGrid(
+                state = accountGrid,
+                columns = GridCells.Fixed(layout.accountColumns(pagingItems.itemCount)),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp,
+                    bottom = if (searching) WindowInsets.ime.asPaddingValues().calculateBottomPadding() else 92.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (scrollFilters) {
+                    item(key = "filters", span = { GridItemSpan(maxLineSpan) }) { filters() }
+                }
+                // Reserve the first row before Room emits counts so Paging cannot
+                // anchor the first account above the newly inserted categories.
+                if (!searching) {
+                    item(key = "categories", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("邮箱分类", modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelLarge, color = colors.inkSecondary)
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = colors.card,
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        onClick = { showSortMenu = true },
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 11.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Sort,
+                                                contentDescription = "排序",
+                                                tint = colors.inkSecondary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = filter.sortMode.displayName,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.inkSecondary,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.KeyboardArrowDown,
+                                                contentDescription = null,
+                                                tint = colors.inkMuted,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                        AccountSortMode.entries.forEach { mode ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        text = mode.displayName,
+                                                        color = if (filter.sortMode == mode) colors.primary else colors.inkPrimary,
+                                                        fontWeight = if (filter.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal
+                                                    )
+                                                },
+                                                onClick = {
+                                                    viewModel.setSortMode(mode)
+                                                    showSortMenu = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Surface(shape = ZmailCardShape, color = colors.card) {
+                                Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    CategoryLine("分组") {
+                                        CategoryChoice("全部", filter.groupId == null) { viewModel.setGroupFilter(null) }
+                                        val groupTotals = remember(groups) { categoryGroupCounts(groups) }
+                                        remember(groups) { flattenGroupTree(groups) }.forEach { (g, depth) ->
+                                            CategoryChoice("${"└".repeat(depth)}${g.name}  ${groupTotals[g.id]}", filter.groupId == g.id) {
+                                                viewModel.setGroupFilter(g.id.takeUnless { it == filter.groupId })
+                                            }
+                                        }
+                                    }
+                                    CategoryLine("服务商") {
+                                        CategoryChoice("全部", filter.providerPreset == null) { viewModel.setProviderFilter(null) }
+                                        providerCounts.forEach { provider ->
+                                            val id = provider.providerPreset
+                                            CategoryChoice("${ProviderPreset.fromId(id).displayName}  ${provider.count}", filter.providerPreset == id) {
+                                                viewModel.setProviderFilter(id.takeUnless { it == filter.providerPreset })
+                                            }
+                                        }
+                                    }
+                                    CategoryLine("标签") {
+                                        CategoryChoice("全部", filter.tagId == null) { viewModel.setTagFilter(null) }
+                                        tagsWithCounts.forEach { tag ->
+                                            CategoryChoice("#${tag.name}  ${tag.accountCount}", filter.tagId == tag.id) {
+                                                viewModel.setTagFilter(tag.id.takeUnless { it == filter.tagId })
+                                            }
+                                        }
+                                        if (tagsWithCounts.isEmpty()) {
+                                            CategoryChoice("＋ 新建标签", false) { showTagDialog = true }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    items(
-                        count = pagingItems.itemCount,
-                        key = pagingItems.itemKey { it.id }
-                    ) { idx ->
-                        val item = pagingItems[idx] ?: return@items
-                        val checked = item.id in selectedIds
-                        AccountCard(
-                            item = item,
-                            selectionMode = selectionMode,
-                            checked = checked,
-                            onClick = {
-                                if (selectionMode) viewModel.toggleSelect(item.id)
-                                else onOpenAccount(item.id, item.email)
-                            },
-                            onLongClick = { viewModel.toggleSelect(item.id) },
-                            onSync = { viewModel.syncSingleAccount(item.id) },
-                            onEditLogin = {
-                                viewModel.clearTestResult()
-                                editingLoginAccountId = item.id
-                            },
-                            onEditMeta = { editingAccount = item }
-                        )
-                    }
+                }
+                if (empty) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { emptyState() }
+                items(
+                    count = pagingItems.itemCount,
+                    key = pagingItems.itemKey { it.id }
+                ) { idx ->
+                    val item = pagingItems[idx] ?: return@items
+                    val checked = item.id in selectedIds
+                    AccountCard(
+                        item = item,
+                        selectionMode = selectionMode,
+                        checked = checked,
+                        onClick = {
+                            if (selectionMode) viewModel.toggleSelect(item.id)
+                            else onOpenAccount(item.id, item.email)
+                        },
+                        onLongClick = { viewModel.toggleSelect(item.id) },
+                        onSync = { viewModel.syncSingleAccount(item.id) },
+                        onEditLogin = {
+                            viewModel.clearTestResult()
+                            editingLoginAccountId = item.id
+                        },
+                        onEditMeta = { editingAccount = item },
+                        onLogs = { logAccount = item },
+                        onShare = { shareAccount = item },
+                        onToggle = { viewModel.changeEnabled(item.id, item.status == "DISABLED") },
+                        onRenew = { viewModel.toggleRenewal(item.id, !item.autoRenew) },
+                        onDelete = { deleteAccount = item }
+                    )
                 }
             }
         }
@@ -840,7 +840,7 @@ fun AccountsScreen(
             groups = groups,
             onDismiss = { showGroupDialog = false },
             onCreate = { name, parentId, proxy -> viewModel.createGroup(name, parentId, proxy) },
-            onUpdateProxy = { id, proxy -> viewModel.updateGroupProxy(id, proxy) },
+            viewModel = viewModel,
             onDelete = { id -> viewModel.deleteGroup(id) }
         )
     }
@@ -1090,6 +1090,18 @@ fun AccountsScreen(
         }
     }
 
+    deleteAccount?.let { target ->
+        AlertDialog(onDismissRequest = { deleteAccount = null }, title = { Text("删除账号？") },
+            text = { Text("将从本机移除 ${target.email} 及关联的本地邮件、草稿和授权。服务器上的邮件不受影响。") },
+            confirmButton = { TextButton(onClick = {
+                viewModel.deleteOne(target.id)
+                deleteAccount = null
+            }) { Text("删除账号", color = colors.rose) } },
+            dismissButton = { TextButton(onClick = { deleteAccount = null }) { Text("取消") } })
+    }
+    logAccount?.let { target -> ForwardHistory(target, viewModel) { logAccount = null } }
+    shareAccount?.let { target -> ShareMailbox(target, viewModel) { shareAccount = null } }
+
     editingAccount?.let { target ->
         var remarks by remember(target.id) { mutableStateOf("") }
         var aliasesText by remember(target.id) { mutableStateOf("") }
@@ -1137,8 +1149,12 @@ fun AccountsScreen(
 
     editingLoginAccountId?.let { targetId ->
         var editError by remember(targetId) { mutableStateOf<String?>(null) }
+        var existingTags by remember(targetId) { mutableStateOf(emptySet<Long>()) }
+        var existingAliases by remember(targetId) { mutableStateOf("") }
         var loadedAccount by remember(targetId) { mutableStateOf<com.zmail.core.storage.AccountEntity?>(null) }
         LaunchedEffect(targetId) {
+            existingTags = viewModel.tagIds(targetId)
+            existingAliases = viewModel.loadAccountAliasesAndRemarks(targetId).second.joinToString("\n")
             loadedAccount = viewModel.loadAccountForLoginEdit(targetId)
         }
         ModalBottomSheet(
@@ -1160,6 +1176,7 @@ fun AccountsScreen(
                 }
             } else {
                 EditAccountLoginSheetContent(
+                    groups = groups, tags = tags, existingTags = existingTags, existingAliases = existingAliases,
                     account = acc,
                     testResult = testResult,
                     isTesting = isTestingConnection,
@@ -1173,10 +1190,12 @@ fun AccountsScreen(
                         editError = null
                         viewModel.testExistingAccountLogin(req)
                     },
-                    onOpenOutlookOAuth = { emailHint ->
-                        viewModel.clearTestResult()
-                        editingLoginAccountId = null
-                        onOpenOutlookOAuth(emailHint)
+                    onOpenOutlookOAuth = { req ->
+                        viewModel.updateAccountLogin(req, onSuccess = {
+                            viewModel.clearTestResult()
+                            editingLoginAccountId = null
+                            onOpenOutlookOAuth(req.email)
+                        }, onError = { err -> editError = err })
                     },
                     onSave = { req ->
                         editError = null
@@ -1211,40 +1230,6 @@ fun AccountsScreen(
                 ) { Text("删除") }
             },
             dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") } }
-        )
-    }
-
-    if (showDirectorySheet) {
-        CategoryDirectorySheet(
-            initialTab = directoryInitialTab,
-            groups = groups,
-            providerCounts = providerCounts,
-            tags = tagsWithCounts,
-            totalCount = totalCount,
-            selectedGroupId = filter.groupId,
-            selectedProvider = filter.providerPreset,
-            selectedTagId = filter.tagId,
-            onSelectGroup = {
-                viewModel.setGroupFilter(it)
-                showDirectorySheet = false
-            },
-            onSelectProvider = {
-                viewModel.setProviderFilter(it)
-                showDirectorySheet = false
-            },
-            onSelectTag = {
-                viewModel.setTagFilter(it)
-                showDirectorySheet = false
-            },
-            onManageGroups = {
-                showDirectorySheet = false
-                showGroupDialog = true
-            },
-            onManageTags = {
-                showDirectorySheet = false
-                showTagDialog = true
-            },
-            onDismiss = { showDirectorySheet = false }
         )
     }
 
@@ -1300,192 +1285,68 @@ private fun RemovableFilterChip(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CategoryDirectorySheet(
-    initialTab: Int,
-    groups: List<GroupWithCount>,
-    providerCounts: List<ProviderCountItem>,
-    tags: List<TagWithCount>,
-    totalCount: Int,
-    selectedGroupId: Long?,
-    selectedProvider: String?,
-    selectedTagId: Long?,
-    onSelectGroup: (Long?) -> Unit,
-    onSelectProvider: (String?) -> Unit,
-    onSelectTag: (Long?) -> Unit,
-    onManageGroups: () -> Unit,
-    onManageTags: () -> Unit,
-    onDismiss: () -> Unit
+private fun RowScope.MailboxMetric(
+    label: String, count: Int, selected: Boolean, alert: Boolean = false, onClick: () -> Unit
 ) {
-    val colors = ZmailTheme.colors
-    var selectedTab by remember { mutableIntStateOf(initialTab) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.card
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "分类目录",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                if (selectedTab == 0) {
-                    TextButton(onClick = onManageGroups) { Text("管理分组") }
-                } else if (selectedTab == 2) {
-                    TextButton(onClick = onManageTags) { Text("管理标签") }
-                }
-            }
-
-            ZmailSegmentedTabs(
-                tabs = listOf("分组树 (${groups.size})", "服务商 (${providerCounts.size})", "标签 (${tags.size})"),
-                selectedIndex = selectedTab,
-                onSelect = { selectedTab = it }
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(320.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                when (selectedTab) {
-                    0 -> {
-                        DirectoryOptionRow(
-                            title = "全部分组",
-                            count = totalCount,
-                            selected = selectedGroupId == null,
-                            onClick = { onSelectGroup(null) }
-                        )
-                        val orderedTree = remember(groups) { flattenGroupTree(groups) }
-                        orderedTree.forEach { (g, depth) ->
-                            DirectoryOptionRow(
-                                title = if (depth > 0) "${"└ ".repeat(1)}${g.name}" else g.name,
-                                count = g.accountCount,
-                                selected = selectedGroupId == g.id,
-                                indentDp = (depth * 18).dp,
-                                badge = if (!g.proxyUrl.isNullOrBlank()) "代理" else null,
-                                onClick = { onSelectGroup(g.id) }
-                            )
-                        }
-                    }
-                    1 -> {
-                        DirectoryOptionRow(
-                            title = "全部服务商",
-                            count = totalCount,
-                            selected = selectedProvider == null,
-                            onClick = { onSelectProvider(null) }
-                        )
-                        providerCounts.forEach { item ->
-                            val preset = ProviderPreset.fromId(item.providerPreset)
-                            DirectoryOptionRow(
-                                title = preset.displayName,
-                                count = item.count,
-                                selected = selectedProvider == item.providerPreset,
-                                onClick = { onSelectProvider(item.providerPreset) }
-                            )
-                        }
-                    }
-                    else -> {
-                        DirectoryOptionRow(
-                            title = "全部标签",
-                            count = totalCount,
-                            selected = selectedTagId == null,
-                            onClick = { onSelectTag(null) }
-                        )
-                        if (tags.isEmpty()) {
-                            Box(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("暂无标签，点击右上角「管理标签」新建", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
-                            }
-                        } else {
-                            tags.forEach { t ->
-                                val dotColor = runCatching { Color(t.colorHex.toColorInt()) }
-                                    .getOrDefault(colors.primary)
-                                DirectoryOptionRow(
-                                    title = "#${t.name}",
-                                    count = t.accountCount,
-                                    selected = selectedTagId == t.id,
-                                    dotColor = dotColor,
-                                    onClick = { onSelectTag(t.id) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+    val fg = if (selected) Color(0xFF174AB3) else Color.White
+    val bg = when {
+        selected -> Color.White
+        alert && count > 0 -> Color.White.copy(alpha = .15f)
+        else -> Color.Transparent
+    }
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    Column(Modifier.weight(1f).clip(RoundedCornerShape(15.dp)).background(bg)
+        .clickable(onClick = onClick).padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.height((27 * scale).dp), contentAlignment = Alignment.Center) {
+            Text(count.toString(), color = fg, maxLines = 1, fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"))
+        }
+        Box(Modifier.height((19 * scale).dp), contentAlignment = Alignment.Center) {
+            Text(label, color = fg, maxLines = 1, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
 
 @Composable
-private fun DirectoryOptionRow(
-    title: String,
-    count: Int,
-    selected: Boolean,
-    indentDp: androidx.compose.ui.unit.Dp = 0.dp,
-    badge: String? = null,
-    dotColor: Color? = null,
-    onClick: () -> Unit
-) {
+private fun AccountAction(label: String, icon: ImageVector, onClick: () -> Unit) {
     val colors = ZmailTheme.colors
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) colors.primarySoft else colors.surfaceSoft,
-        border = BorderStroke(1.dp, if (selected) colors.primary.copy(alpha = 0.4f) else Color.Transparent),
-        onClick = onClick,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = indentDp)
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (dotColor != null) {
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-            }
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) colors.primary else colors.inkPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (badge != null) {
-                ZmailPillBadge(badge, colors.emeraldSoft, colors.emerald)
-            }
-            ZmailPillBadge(
-                text = "$count",
-                containerColor = if (selected) colors.primary else colors.card,
-                contentColor = if (selected) colors.onPrimary else colors.inkSecondary
-            )
+    Surface(onClick = onClick, shape = RoundedCornerShape(20.dp), color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder)) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            Text(label, style = MaterialTheme.typography.labelMedium, color = colors.inkPrimary, maxLines = 1)
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CategoryLine(label: String, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+        Box(Modifier.width((48 * LocalDensity.current.fontScale.coerceIn(1f, 1.8f)).dp).heightIn(min = 40.dp),
+            contentAlignment = Alignment.CenterStart) {
+            Text(label, color = ZmailTheme.colors.inkSecondary, style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Medium, modifier = Modifier.padding(vertical = 7.dp))
+        }
+        FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides 40.dp) { content() }
+        }
+    }
+}
+
+@Composable
+private fun CategoryChoice(text: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = ZmailTheme.colors
+    Surface(selected = selected, onClick = onClick, shape = RoundedCornerShape(10.dp),
+        color = if (selected) colors.primarySoft else colors.surfaceSoft) {
+        Text(text, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            color = if (selected) colors.primary else colors.inkSecondary,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
@@ -1711,7 +1572,12 @@ private fun AccountCard(
     onLongClick: () -> Unit,
     onSync: () -> Unit,
     onEditLogin: () -> Unit,
-    onEditMeta: () -> Unit
+    onEditMeta: () -> Unit,
+    onLogs: () -> Unit,
+    onShare: () -> Unit,
+    onToggle: () -> Unit,
+    onRenew: () -> Unit,
+    onDelete: () -> Unit
 ) {
     val colors = ZmailTheme.colors
     val tier = runCatching { SyncTier.valueOf(item.syncTier) }.getOrDefault(SyncTier.P1_ACTIVE)
@@ -1759,7 +1625,7 @@ private fun AccountCard(
 
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = item.email,
+                    text = item.email.replace("@", "\u200B@"),
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkPrimary,
                     maxLines = 2,
@@ -1776,7 +1642,14 @@ private fun AccountCard(
                     }
                     ZmailPillBadge(tierLabel, tierBg, tierFg)
                     ZmailPillBadge(
-                        text = if (item.protocol == "OUTLOOK_GRAPH") "Graph" else "IMAP",
+                        text = when {
+                            item.protocol != "OUTLOOK_GRAPH" -> "IMAP"
+                            item.preferredChannel == "IMAP" -> "IMAP"
+                            item.preferredChannel == "GRAPH" -> "Graph"
+                            item.tokenScopePref == "IMAP" -> "IMAP"
+                            item.tokenScopePref == "GRAPH" -> "Graph"
+                            else -> "Outlook"
+                        },
                         containerColor = colors.surfaceSoft,
                         contentColor = colors.inkSecondary
                     )
@@ -1796,7 +1669,7 @@ private fun AccountCard(
                 }
                 if (!item.lastSyncError.isNullOrBlank()) {
                     Text(
-                        text = item.lastSyncError!!,
+                        text = com.zmail.core.model.OutlookGrant.displayError(item.lastSyncError!!),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.rose,
                         maxLines = 2,
@@ -1831,33 +1704,37 @@ private fun AccountCard(
                 ZmailPillBadge("${item.unreadCount}", colors.primary, colors.onPrimary)
                 Spacer(Modifier.width(4.dp))
             }
-            if (!selectionMode && LocalMailLayout.current.rail == 0) {
+            if (!selectionMode) {
+                val context = LocalContext.current
                 var expanded by remember(item.id) { mutableStateOf(false) }
                 Box {
                     IconButton(onClick = { expanded = true }) {
-                        Icon(Icons.Default.MoreVert, "账号操作", tint = colors.inkSecondary)
+                        Icon(Icons.Default.MoreVert, "邮箱操作", tint = colors.inkSecondary)
                     }
                     DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        DropdownMenuItem(text = { Text("同步此账号") },
-                            leadingIcon = { Icon(Icons.Default.Sync, null) },
-                            onClick = { expanded = false; onSync() })
-                        DropdownMenuItem(text = { Text("登录设置") },
-                            leadingIcon = { Icon(Icons.Default.Key, null) },
-                            onClick = { expanded = false; onEditLogin() })
-                        DropdownMenuItem(text = { Text("别名与备注") },
-                            leadingIcon = { Icon(Icons.Default.Edit, null) },
-                            onClick = { expanded = false; onEditMeta() })
+                        val actions = buildList<Pair<String, () -> Unit>> {
+                            add("复制邮箱" to {
+                                context.getSystemService(ClipboardManager::class.java)
+                                    ?.setPrimaryClip(ClipData.newPlainText("邮箱地址", item.email))
+                                Unit
+                            })
+                            add("分享邮箱" to onShare)
+                            add("转发日志" to onLogs)
+                            if (status != AccountStatus.DISABLED) add("同步此邮箱" to onSync)
+                            add((if (status == AccountStatus.DISABLED) "启用账号" else "停用账号") to onToggle)
+                            if (item.protocol == "OUTLOOK_GRAPH") {
+                                add((if (item.autoRenew) "移出自动授权" else "加入自动授权") to onRenew)
+                            }
+                            add("编辑账号" to onEditLogin)
+                            add("别名与备注" to onEditMeta)
+                            add("删除账号" to onDelete)
+                        }
+                        actions.forEach { (label, action) ->
+                            DropdownMenuItem(text = {
+                                Text(label, color = if (label == "删除账号") colors.rose else colors.inkPrimary)
+                            }, onClick = { expanded = false; action() })
+                        }
                     }
-                }
-            } else if (!selectionMode) {
-                IconButton(onClick = onSync, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Sync, contentDescription = "同步此账号", tint = colors.primary, modifier = Modifier.size(17.dp))
-                }
-                IconButton(onClick = onEditLogin, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Key, contentDescription = "登录设置", tint = colors.inkSecondary, modifier = Modifier.size(16.dp))
-                }
-                IconButton(onClick = onEditMeta, modifier = Modifier.size(30.dp)) {
-                    Icon(Icons.Default.Edit, contentDescription = "编辑别名", tint = colors.inkMuted, modifier = Modifier.size(16.dp))
                 }
             }
         }
@@ -2497,7 +2374,12 @@ private fun AddAccountSheetContent(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun EditAccountLoginSheetContent(
+    groups: List<GroupWithCount>,
+    tags: List<com.zmail.core.storage.TagEntity>,
+    existingTags: Set<Long>,
+    existingAliases: String,
     account: com.zmail.core.storage.AccountEntity,
     testResult: ConnectionTestResult?,
     isTesting: Boolean,
@@ -2506,7 +2388,7 @@ private fun EditAccountLoginSheetContent(
     onClearError: () -> Unit,
     onProbeServer: (String, String?, Long, (MailServerProbeResult) -> Unit) -> Unit,
     onTest: (EditLoginRequest) -> Unit,
-    onOpenOutlookOAuth: (String) -> Unit,
+    onOpenOutlookOAuth: (EditLoginRequest) -> Unit,
     onSave: (EditLoginRequest) -> Unit
 ) {
     val colors = ZmailTheme.colors
@@ -2534,7 +2416,22 @@ private fun EditAccountLoginSheetContent(
     var proxyOverride by remember(account.id) { mutableStateOf(account.proxyUrlOverride.orEmpty()) }
     var probeFeedback by remember(account.id) { mutableStateOf<Pair<Boolean, String>?>(null) }
 
+    var groupId by remember { mutableStateOf(account.groupId) }
+    var disabled by remember { mutableStateOf(account.status == "DISABLED") }
+    var alerts by remember { mutableStateOf(account.mailAlerts) }
+    var order by remember { mutableStateOf(account.sortOrder.toString()) }
+    var selectedTags by remember { mutableStateOf(existingTags) }
+    var aliases by remember { mutableStateOf(existingAliases) }
+    var notes by remember { mutableStateOf(account.remarks) }
+    var scopeMode by remember { mutableStateOf(account.scopeMode) }
+    var showAuth by remember { mutableStateOf(account.status == "AUTH_EXPIRED") }
+    var showProxy by remember { mutableStateOf(false) }
+    var showMeta by remember { mutableStateOf(false) }
+    var showAlerts by remember { mutableStateOf(false) }
+    var groupMenu by remember { mutableStateOf(false) }
     fun buildRequest() = EditLoginRequest(
+        groupId = groupId, sortOrder = order.toIntOrNull() ?: -1, disabled = disabled, alerts = alerts,
+        tagIds = selectedTags, remarks = notes, aliases = aliases, scopeMode = scopeMode,
         accountId = account.id,
         email = account.email,
         displayName = displayName,
@@ -2562,13 +2459,48 @@ private fun EditAccountLoginSheetContent(
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("更新登录设置", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            ZmailPillBadge(account.email, colors.primarySoft, colors.primary)
-            ZmailPillBadge(preset.displayName, colors.surfaceSoft, colors.inkSecondary)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("编辑邮箱账号", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            TextButton(enabled = !isTesting, onClick = { onSave(buildRequest()) }) { Text("保存") }
+        }
+        Text(account.email, style = MaterialTheme.typography.titleMedium, color = colors.primary)
+        Text("邮箱类型 · ${if (isOutlook) "Outlook OAuth" else preset.displayName + " · IMAP"}",
+            style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+        EditorSection("此邮箱的通知设置", showAlerts) { showAlerts = !showAlerts }
+        if (showAlerts) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("新邮件通知", Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked = alerts, onCheckedChange = { alerts = it })
+            }
+            Text("跟随全局后台同步与系统通知权限，仅主力 P0 邮箱会定期收信。",
+                style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+        }
+        ZmailCleanTextField(displayName, { displayName = it }, "发件人昵称")
+        Box {
+            OutlinedButton(onClick = { groupMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                Text("所属分组 · ${groups.firstOrNull { it.id == groupId }?.name.orEmpty()}", Modifier.weight(1f))
+                Icon(Icons.Default.KeyboardArrowDown, null)
+            }
+            DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
+                flattenGroupTree(groups).forEach { (g, depth) ->
+                    DropdownMenuItem(text = { Text("${"└".repeat(depth)}${g.name}") },
+                        onClick = { groupId = g.id; groupMenu = false })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("启用账号", Modifier.weight(1f))
+            androidx.compose.material3.Switch(checked = !disabled, onCheckedChange = { disabled = !it })
+        }
+        ZmailCleanTextField(order, { if (it.all(Char::isDigit)) order = it }, "排序值（越小越靠前，0 不参与）")
+        Text("标签", style = MaterialTheme.typography.labelLarge)
+        if (tags.isEmpty()) Text("暂无标签，可在邮箱库顶部新建", color = colors.inkSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            tags.forEach { tag ->
+                CategoryChoice(tag.name, tag.id in selectedTags) {
+                    selectedTags = if (tag.id in selectedTags) selectedTags - tag.id else selectedTags + tag.id
+                }
+            }
         }
         if (!account.lastSyncError.isNullOrBlank()) {
             Surface(
@@ -2578,7 +2510,7 @@ private fun EditAccountLoginSheetContent(
                 border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f))
             ) {
                 Text(
-                    text = "上次异常：${account.lastSyncError}",
+                    text = "上次异常：${com.zmail.core.model.OutlookGrant.displayError(account.lastSyncError.orEmpty())}",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.amber,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -2586,219 +2518,233 @@ private fun EditAccountLoginSheetContent(
             }
         }
 
-        if (isOutlook) {
-            Button(
-                onClick = { onOpenOutlookOAuth(account.email) },
-                shape = RoundedCornerShape(999.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
-                modifier = Modifier.fillMaxWidth().height(42.dp)
-            ) {
-                Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("浏览器重新 OAuth 授权")
-            }
-            ZmailCleanTextField(
-                value = newRefreshToken,
-                onValueChange = { raw ->
-                    onClearError()
-                    val isPaste = (raw.length - newRefreshToken.length) >= 6
-                    val parsed = if (isPaste) BatchImportParser.parseSingleOutlookLine(raw) else null
-                    if (parsed != null) {
-                        newRefreshToken = parsed.refreshToken.orEmpty()
-                        parsed.clientId?.let { clientId = it }
-                        parsed.password?.let { newPassword = it }
-                    } else {
-                        newRefreshToken = raw
+        EditorSection("认证信息", showAuth) { showAuth = !showAuth }
+        if (showAuth) {
+            if (isOutlook) {
+                Button(
+                    onClick = { onOpenOutlookOAuth(buildRequest()) },
+                    enabled = !disabled && newRefreshToken.isBlank() && !isTesting,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存并重新授权")
+                }
+                ZmailCleanTextField(
+                    value = newRefreshToken,
+                    onValueChange = { raw ->
+                        onClearError()
+                        val isPaste = (raw.length - newRefreshToken.length) >= 6
+                        val parsed = if (isPaste) BatchImportParser.parseSingleOutlookLine(raw) else null
+                        if (parsed != null) {
+                            newRefreshToken = parsed.refreshToken.orEmpty()
+                            parsed.clientId?.let { clientId = it }
+                            parsed.password?.let { newPassword = it }
+                        } else {
+                            newRefreshToken = raw
+                        }
+                    },
+                    label = "新 Refresh Token（留空保持不变）",
+                    placeholder = "0.AXEA... / M.C...",
+                    visualTransformation = if (rtVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { rtVisible = !rtVisible }) {
+                            Icon(
+                                imageVector = if (rtVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (rtVisible) "隐藏" else "显示",
+                                tint = colors.inkMuted
+                            )
+                        }
                     }
-                },
-                label = "新 Refresh Token（留空保持不变）",
-                placeholder = "0.AXEA... / M.C...",
-                visualTransformation = if (rtVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { rtVisible = !rtVisible }) {
-                        Icon(
-                            imageVector = if (rtVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (rtVisible) "隐藏" else "显示",
-                            tint = colors.inkMuted
+                )
+                ZmailCleanTextField(
+                    value = clientId,
+                    onValueChange = { clientId = it },
+                    label = "Client ID"
+                )
+                Text("Graph 权限范围 · Token Scope", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("AUTO" to "自动", "FULL" to "完整", "READ" to "只读", "DEFAULT" to ".default").forEach { (id, title) ->
+                        CategoryChoice(title, id == scopeMode) {
+                            scopeMode = id
+                            if (id == "READ") preferredChannel = PreferredChannel.GRAPH
+                        }
+                    }
+                }
+                Text("自动模式记住成功范围。只读不含发信和写回权限。更换令牌保存后会验证授权。",
+                    style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                Text("首选通道", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        PreferredChannel.AUTO to "自动 (优先 Graph)",
+                        PreferredChannel.GRAPH to "仅 Graph API",
+                        PreferredChannel.IMAP to "仅 IMAP"
+                    ).forEach { (ch, label) ->
+                        ZmailFilterPill(
+                            label = label,
+                            selected = preferredChannel == ch,
+                            onClick = {
+                                preferredChannel = ch
+                                if (ch != PreferredChannel.GRAPH && scopeMode == "READ") scopeMode = "AUTO"
+                            }
                         )
                     }
                 }
-            )
-            ZmailCleanTextField(
-                value = clientId,
-                onValueChange = { clientId = it },
-                label = "Client ID"
-            )
-            Text("首选通道", style = MaterialTheme.typography.labelMedium, color = colors.inkSecondary)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    PreferredChannel.AUTO to "自动 (优先 Graph)",
-                    PreferredChannel.GRAPH to "仅 Graph API",
-                    PreferredChannel.IMAP to "仅 IMAP"
-                ).forEach { (ch, label) ->
+                ZmailCleanTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it },
+                    label = "新邮箱密码（可选，留空保持不变）",
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (passwordVisible) "隐藏" else "显示",
+                                tint = colors.inkMuted
+                            )
+                        }
+                    }
+                )
+            } else {
+                ZmailCleanTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        onClearError()
+                    },
+                    label = "新${preset.credentialLabel}（留空保持不变）",
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (passwordVisible) "隐藏" else "显示",
+                                tint = colors.inkMuted
+                            )
+                        }
+                    }
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ZmailCleanTextField(
+                        value = imapHost,
+                        onValueChange = { imapHost = it; onClearError() },
+                        label = "IMAP 主机",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ZmailCleanTextField(
+                        value = imapPort,
+                        onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) imapPort = it },
+                        label = "端口",
+                        modifier = Modifier.width(88.dp)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("IMAP 加密：", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
                     ZmailFilterPill(
-                        label = label,
-                        selected = preferredChannel == ch,
-                        onClick = { preferredChannel = ch }
+                        label = "SSL/TLS",
+                        selected = imapUseTls,
+                        onClick = {
+                            imapUseTls = true
+                            if (imapPort == "143") imapPort = "993"
+                        }
+                    )
+                    ZmailFilterPill(
+                        label = "STARTTLS",
+                        selected = !imapUseTls,
+                        onClick = {
+                            imapUseTls = false
+                            if (imapPort == "993") imapPort = "143"
+                        }
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ZmailCleanTextField(
+                        value = smtpHost,
+                        onValueChange = { smtpHost = it; onClearError() },
+                        label = "SMTP 主机",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ZmailCleanTextField(
+                        value = smtpPort,
+                        onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) smtpPort = it },
+                        label = "端口",
+                        modifier = Modifier.width(88.dp)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("SMTP 加密：", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
+                    ZmailFilterPill(
+                        label = "SSL/TLS",
+                        selected = smtpUseTls,
+                        onClick = {
+                            smtpUseTls = true
+                            if (smtpPort == "587" || smtpPort == "25") smtpPort = "465"
+                        }
+                    )
+                    ZmailFilterPill(
+                        label = "STARTTLS",
+                        selected = !smtpUseTls,
+                        onClick = {
+                            smtpUseTls = false
+                            if (smtpPort == "465") smtpPort = "587"
+                        }
+                    )
+                }
+                OutlinedButton(
+                    enabled = !isProbing,
+                    onClick = {
+                        probeFeedback = null
+                        onProbeServer(account.email, proxyOverride, account.groupId) { res ->
+                            probeFeedback = res.found to res.message
+                            if (res.found) {
+                                imapHost = res.imapHost
+                                imapPort = res.imapPort.toString()
+                                imapUseTls = res.imapUseTls
+                                smtpHost = res.smtpHost
+                                smtpPort = res.smtpPort.toString()
+                                smtpUseTls = res.smtpUseTls
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.fillMaxWidth().height(38.dp)
+                ) {
+                    if (isProbing) {
+                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("正在探测服务器…", style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("自动探测 IMAP/SMTP 服务器", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                probeFeedback?.let { (ok, msg) ->
+                    Text(
+                        text = (if (ok) "✅ " else "⚠️ ") + msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (ok) colors.emerald else colors.amber
                     )
                 }
             }
-            ZmailCleanTextField(
-                value = newPassword,
-                onValueChange = { newPassword = it },
-                label = "新邮箱密码（可选，留空保持不变）",
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                        Icon(
-                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (passwordVisible) "隐藏" else "显示",
-                            tint = colors.inkMuted
-                        )
-                    }
-                }
-            )
-        } else {
-            ZmailCleanTextField(
-                value = newPassword,
-                onValueChange = {
-                    newPassword = it
-                    onClearError()
-                },
-                label = "新${preset.credentialLabel}（留空保持不变）",
-                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = {
-                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                        Icon(
-                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                            contentDescription = if (passwordVisible) "隐藏" else "显示",
-                            tint = colors.inkMuted
-                        )
-                    }
-                }
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ZmailCleanTextField(
-                    value = imapHost,
-                    onValueChange = { imapHost = it; onClearError() },
-                    label = "IMAP 主机",
-                    modifier = Modifier.weight(1f)
-                )
-                ZmailCleanTextField(
-                    value = imapPort,
-                    onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) imapPort = it },
-                    label = "端口",
-                    modifier = Modifier.width(88.dp)
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("IMAP 加密：", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                ZmailFilterPill(
-                    label = "SSL/TLS",
-                    selected = imapUseTls,
-                    onClick = {
-                        imapUseTls = true
-                        if (imapPort == "143") imapPort = "993"
-                    }
-                )
-                ZmailFilterPill(
-                    label = "STARTTLS",
-                    selected = !imapUseTls,
-                    onClick = {
-                        imapUseTls = false
-                        if (imapPort == "993") imapPort = "143"
-                    }
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ZmailCleanTextField(
-                    value = smtpHost,
-                    onValueChange = { smtpHost = it; onClearError() },
-                    label = "SMTP 主机",
-                    modifier = Modifier.weight(1f)
-                )
-                ZmailCleanTextField(
-                    value = smtpPort,
-                    onValueChange = { if (it.length <= 5 && it.all(Char::isDigit)) smtpPort = it },
-                    label = "端口",
-                    modifier = Modifier.width(88.dp)
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("SMTP 加密：", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                ZmailFilterPill(
-                    label = "SSL/TLS",
-                    selected = smtpUseTls,
-                    onClick = {
-                        smtpUseTls = true
-                        if (smtpPort == "587" || smtpPort == "25") smtpPort = "465"
-                    }
-                )
-                ZmailFilterPill(
-                    label = "STARTTLS",
-                    selected = !smtpUseTls,
-                    onClick = {
-                        smtpUseTls = false
-                        if (smtpPort == "465") smtpPort = "587"
-                    }
-                )
-            }
-            OutlinedButton(
-                enabled = !isProbing,
-                onClick = {
-                    probeFeedback = null
-                    onProbeServer(account.email, proxyOverride, account.groupId) { res ->
-                        probeFeedback = res.found to res.message
-                        if (res.found) {
-                            imapHost = res.imapHost
-                            imapPort = res.imapPort.toString()
-                            imapUseTls = res.imapUseTls
-                            smtpHost = res.smtpHost
-                            smtpPort = res.smtpPort.toString()
-                            smtpUseTls = res.smtpUseTls
-                        }
-                    }
-                },
-                shape = RoundedCornerShape(999.dp),
-                modifier = Modifier.fillMaxWidth().height(38.dp)
-            ) {
-                if (isProbing) {
-                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.primary)
-                    Spacer(Modifier.width(6.dp))
-                    Text("正在探测服务器…", style = MaterialTheme.typography.labelMedium)
-                } else {
-                    Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("自动探测 IMAP/SMTP 服务器", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            probeFeedback?.let { (ok, msg) ->
-                Text(
-                    text = (if (ok) "✅ " else "⚠️ ") + msg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (ok) colors.emerald else colors.amber
-                )
-            }
+
         }
-
-        ZmailCleanTextField(
-            value = displayName,
-            onValueChange = { displayName = it },
-            label = "发件人昵称"
-        )
-        ZmailCleanTextField(
-            value = proxyOverride,
-            onValueChange = { proxyOverride = it; onClearError() },
-            label = "独立代理（留空继承分组/全局）",
-            placeholder = "socks5h://user.{mail}:pw@host:2260"
-        )
-
+        EditorSection("代理设置", showProxy) { showProxy = !showProxy }
+        if (showProxy) ZmailCleanTextField(proxyOverride, { proxyOverride = it; onClearError() },
+            "独立代理（留空继承分组或全局）")
+        EditorSection("备注与别名", showMeta) { showMeta = !showMeta }
+        if (showMeta) {
+            ZmailCleanTextField(notes, { notes = it }, "备注")
+            ZmailCleanTextField(aliases, { aliases = it }, "别名邮箱（每行一个）", singleLine = false, minLines = 2)
+        }
         if (!inlineError.isNullOrBlank()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -3063,7 +3009,7 @@ private fun GroupManagerDialog(
     groups: List<GroupWithCount>,
     onDismiss: () -> Unit,
     onCreate: (String, Long?, String?) -> Unit,
-    onUpdateProxy: (Long, String?) -> Unit,
+    viewModel: AccountsViewModel,
     onDelete: (Long) -> Unit
 ) {
     val colors = ZmailTheme.colors
@@ -3072,6 +3018,8 @@ private fun GroupManagerDialog(
     var parentId by remember { mutableStateOf<Long?>(null) }
     var editingGroup by remember { mutableStateOf<GroupWithCount?>(null) }
     var editProxyDraft by remember { mutableStateOf("") }
+    var editName by remember { mutableStateOf("") }
+    var moving by remember { mutableStateOf<GroupWithCount?>(null) }
     var deletingGroup by remember { mutableStateOf<GroupWithCount?>(null) }
 
     val parentMap = remember(groups) { groups.associateBy { it.id } }
@@ -3085,35 +3033,58 @@ private fun GroupManagerDialog(
         return d
     }
 
+    moving?.let { source ->
+        MoveMailboxes(source, groups, viewModel) { moving = null }
+        return
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
-        title = { Text("管理分组与代理") },
+        title = { Text("邮箱分组管理") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                groups.forEach { g ->
+                flattenGroupTree(groups).forEachIndexed { index, (g, _) ->
+                    if (index > 0) HorizontalDivider(color = colors.cardBorder)
                     val prefix = "  ".repeat(depthOf(g)) + if (g.parentId != null) "└ " else ""
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("$prefix${g.name} (${g.accountCount})", fontWeight = FontWeight.Medium, color = colors.inkPrimary)
+                            Text("$prefix${g.name} · ${g.accountCount} 个邮箱", fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
                             if (!g.proxyUrl.isNullOrBlank()) {
                                 Text("已配置分组代理", style = MaterialTheme.typography.labelSmall, color = colors.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
-                        IconButton(onClick = {
-                            editingGroup = g
-                            editProxyDraft = g.proxyUrl.orEmpty()
-                        }) {
-                            Icon(Icons.Default.Edit, contentDescription = "编辑分组代理", tint = colors.inkSecondary)
-                        }
+                        if (g.id == 1L) ZmailPillBadge("默认", colors.primarySoft, colors.primary)
                         if (g.id != 1L) {
                             IconButton(onClick = { deletingGroup = g }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除分组", tint = colors.rose)
                             }
                         }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp), onClick = {
+                            editingGroup = g
+                            editName = g.name
+                            editProxyDraft = g.proxyUrl.orEmpty()
+                        }) {
+                            Icon(Icons.Default.Edit, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("改名与代理")
+                        }
+                        TextButton(modifier = Modifier.weight(1f), contentPadding = PaddingValues(0.dp),
+                            enabled = g.accountCount > 0 && groups.size > 1,
+                            onClick = { moving = g }) {
+                            Icon(Icons.Outlined.Folder, null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("移动邮箱")
+                        }
+                    }
+                    if (groups.size == 1 && g.accountCount > 0) {
+                        Text("先在下方新建目标分组", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                     }
                 }
                 HorizontalDivider(color = colors.cardBorder)
@@ -3136,7 +3107,12 @@ private fun GroupManagerDialog(
                     }
                 }
                 ZmailCleanTextField(value = proxy, onValueChange = { proxy = it }, label = "分组代理模板（支持 {mail}）")
+                val createError = groupNameError(name, null, parentId, groups)
+                val invalidProxy = viewModel.validateProxyTemplate(proxy) != null
+                if (invalidProxy) Text("代理格式无效", color = colors.rose)
+                if (name.isNotBlank() && createError != null) Text(createError, color = colors.rose)
                 OutlinedButton(
+                    enabled = createError == null && !invalidProxy,
                     onClick = {
                         if (name.isNotBlank()) {
                             onCreate(name, parentId, proxy)
@@ -3170,21 +3146,25 @@ private fun GroupManagerDialog(
     }
 
     editingGroup?.let { target ->
+        val nameError = groupNameError(editName, target.id, target.parentId, groups)
+        val proxyError = viewModel.validateProxyTemplate(editProxyDraft)
         AlertDialog(
             onDismissRequest = { editingGroup = null },
             containerColor = colors.card,
-            title = { Text("编辑「${target.name}」代理") },
+            title = { Text("编辑分组") },
             text = {
-                ZmailCleanTextField(
-                    value = editProxyDraft,
-                    onValueChange = { editProxyDraft = it },
-                    label = "代理模板（留空清除并继承上级/全局）"
-                )
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ZmailCleanTextField(editName, { editName = it }, "分组名称")
+                    if (nameError != null) Text(nameError, color = colors.rose)
+                    ZmailCleanTextField(editProxyDraft, { editProxyDraft = it }, "代理模板（留空继承）")
+                    if (proxyError != null) Text("代理格式无效", color = colors.rose)
+                }
             },
             confirmButton = {
                 Button(
+                    enabled = nameError == null && proxyError == null,
                     onClick = {
-                        onUpdateProxy(target.id, editProxyDraft)
+                        viewModel.updateGroup(target.id, editName, editProxyDraft)
                         editingGroup = null
                     },
                     shape = RoundedCornerShape(999.dp)
@@ -3193,4 +3173,147 @@ private fun GroupManagerDialog(
             dismissButton = { TextButton(onClick = { editingGroup = null }) { Text("取消") } }
         )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MoveMailboxes(
+    source: GroupWithCount,
+    groups: List<GroupWithCount>,
+    viewModel: AccountsViewModel,
+    onDismiss: () -> Unit
+) {
+    val colors = ZmailTheme.colors
+    val accounts by remember(source.id) { viewModel.groupMembers(source.id) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    var selected by remember { mutableStateOf(emptySet<Long>()) }
+    var query by remember { mutableStateOf("") }
+    var destinationId by remember { mutableStateOf<Long?>(null) }
+    var menu by remember { mutableStateOf(false) }
+    val targets = remember(groups, source.id) { flattenGroupTree(groups).filter { it.first.id != source.id } }
+    val destination = targets.firstOrNull { it.first.id == destinationId }?.first
+    val matches = remember(accounts, query) {
+        accounts.filter { it.email.contains(query.trim(), ignoreCase = true) }
+    }
+    val all = matches.isNotEmpty() && matches.all { it.id in selected }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = colors.card
+    ) {
+        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("移动邮箱", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = onDismiss) { Text("取消") }
+                Button(enabled = destination != null && selected.isNotEmpty(), onClick = {
+                    destination?.let { viewModel.moveMembers(source.id, it.id, selected) }
+                    onDismiss()
+                }) { Text("移动 (${selected.size})") }
+            }
+            Box {
+                OutlinedButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
+                    Text(destination?.name?.let { "移至「$it」" } ?: "选择目标分组", modifier = Modifier.weight(1f))
+                    Icon(Icons.Default.KeyboardArrowDown, null)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    targets.forEach { (group, depth) ->
+                        DropdownMenuItem(text = { Text("${"└".repeat(depth)}${group.name}") },
+                            onClick = { destinationId = group.id; menu = false })
+                    }
+                }
+            }
+            ZmailSearchPill(query, { query = it; selected = emptySet() }, "搜索组内邮箱")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${source.name} · ${matches.size} 个邮箱", modifier = Modifier.weight(1f),
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.inkSecondary)
+                TextButton(enabled = matches.isNotEmpty(), onClick = {
+                    selected = if (all) emptySet() else matches.map { it.id }.toSet()
+                }) { Text(if (all) "取消全选" else "全选") }
+            }
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 410.dp)) {
+                items(matches, key = { it.id }) { account ->
+                    val checked = account.id in selected
+                    Row(Modifier.fillMaxWidth().toggleable(checked) {
+                        selected = if (it) selected + account.id else selected - account.id
+                    }.heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = checked, onCheckedChange = null)
+                        Text(account.email, modifier = Modifier.padding(start = 10.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                    }
+                }
+                if (matches.isEmpty()) item { Text("没有匹配的邮箱", color = colors.inkMuted) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorSection(title: String, open: Boolean, toggle: () -> Unit) {
+    val c = ZmailTheme.colors
+    Surface(onClick = toggle, color = c.surfaceSoft, shape = RoundedCornerShape(14.dp)) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = c.inkPrimary)
+            Icon(if (open) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                if (open) "收起" else "展开", tint = c.primary)
+        }
+    }
+}
+
+@Composable
+private fun ForwardHistory(item: AccountListItem, model: AccountsViewModel, close: () -> Unit) {
+    val records by remember(item.id) { model.history(item.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    AlertDialog(onDismissRequest = close, title = { Text("转发日志") },
+        text = {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item { Text(item.email, color = ZmailTheme.colors.primary) }
+                if (records.isEmpty()) item { Text("暂无记录。这里显示新版中由规则发起的邮件转发，显示最近 100 条队列记录。") }
+                items(records, key = { it.id }) { record ->
+                    val state = when (record.state) {
+                        "ACCEPTED" -> "服务器已接受"
+                        "UNKNOWN" -> "投递结果未知"
+                        "FAILED" -> "发送失败"
+                        "SENDING" -> "正在发送"
+                        else -> "排队中"
+                    }
+                    Column {
+                        Text("${record.forwardRule} · $state", fontWeight = FontWeight.SemiBold)
+                        Text(record.toSummary, style = MaterialTheme.typography.bodyMedium)
+                        Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(record.createdAt)),
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }, confirmButton = { TextButton(onClick = close) { Text("关闭") } })
+}
+
+@Composable
+private fun ShareMailbox(target: AccountListItem, model: AccountsViewModel, close: () -> Unit) {
+    val context = LocalContext.current
+    var include by remember { mutableStateOf(false) }
+    var preview by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(include) {
+        preview = if (include) model.shareSummary(target.id) else null
+    }
+    AlertDialog(onDismissRequest = close, title = { Text("分享邮箱") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(target.email)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(include, { include = it })
+                    Text("附带最近 5 封收件的发件人和主题")
+                }
+                Text("仅分享下方预览中的信息，不含密码或令牌。请检查主题是否包含验证码等敏感信息。")
+                Text(if (include) preview ?: "正在读取…" else target.email, color = ZmailTheme.colors.primary)
+            }
+        }, confirmButton = {
+            TextButton(enabled = !include || !preview.isNullOrEmpty(), onClick = {
+                val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, if (include) preview else target.email)
+                }
+                context.startActivity(android.content.Intent.createChooser(send, "分享邮箱"))
+                close()
+            }) { Text("选择分享应用") }
+        }, dismissButton = { TextButton(onClick = close) { Text("取消") } })
 }

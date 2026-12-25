@@ -5,6 +5,10 @@ import com.zmail.core.model.SyncWindow
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.MessageSyncRef
 
+// Only IMAP sync results contain UIDs suitable for BODY.PEEK, including Outlook XOAUTH2.
+internal fun FolderSyncOutcome.hasImapUids() =
+    window == SyncWindow.IMAP_FULL || window == SyncWindow.IMAP_INCREMENTAL
+
 internal fun FolderSyncOutcome.coversWindow() =
     window == SyncWindow.IMAP_FULL || window == SyncWindow.GRAPH_PAGE
 

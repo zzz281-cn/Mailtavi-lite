@@ -73,6 +73,9 @@ class TokenRefreshCoordinator @Inject constructor(
         hybridBackend.withAccountTokenLock(accountId) {
             val account = database.accountDao().getById(accountId)
                 ?: return@withAccountTokenLock TokenRefreshItemReport(accountId, "", false, error = "账号不存在")
+            if (account.status == "DISABLED") return@withAccountTokenLock TokenRefreshItemReport(
+                accountId, account.email, false, error = "邮箱已停用"
+            )
             val now = System.currentTimeMillis()
             try {
                 val refreshToken = secretRepository.getSecret(account.id, SecretType.REFRESH_TOKEN)
@@ -84,15 +87,14 @@ class TokenRefreshCoordinator @Inject constructor(
                     cachedGroups = cachedGroups,
                     cachedGlobalProxy = cachedGlobalProxy
                 )
-                val imapScopeMode = account.preferredChannel == PreferredChannel.IMAP.name
-                val scopeTag = if (imapScopeMode) "IMAP" else "GRAPH"
-                val outcome = rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
-                    oauthClient.refreshToken(
-                        clientId = account.clientId,
-                        refreshToken = refreshToken,
-                        imapScopeMode = imapScopeMode,
-                        proxy = proxy
-                    )
+                val (scopeTag, outcome) = refreshChannel(account.preferredChannel, account.tokenScopePref) { imap ->
+                    val (used, token) = requestGraphScope(if (imap) "FULL" else account.scopeMode, account.lastScopeMode) { scope ->
+                        rateLimiter.withPermit(proxy.bucketIdentity, "login.microsoftonline.com") {
+                            oauthClient.refreshToken(account.clientId, refreshToken, scope, imap, proxy)
+                        }
+                    }
+                    if (!imap) database.accountDao().rememberScope(account.id, used)
+                    token
                 }
                 secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)
                 database.accountDao().updateAccessTokenCache(
@@ -197,7 +199,8 @@ class TokenRefreshCoordinator @Inject constructor(
     ): Result<Long> = withContext(Dispatchers.IO) {
         runCatching {
             val hintClean = emailHint.trim().lowercase()
-            val proxy = proxyResolver.resolveFor(hintClean, null, groupId)
+            val target = database.accountDao().getByEmail(hintClean)
+            val proxy = proxyResolver.resolveFor(hintClean, target?.proxyUrlOverride, target?.groupId ?: groupId)
             val outcome = oauthClient.exchangeCode(
                 clientId = clientId.ifBlank { OutlookOAuthClient.DEFAULT_CLIENT_ID },
                 code = authCode,
@@ -206,12 +209,12 @@ class TokenRefreshCoordinator @Inject constructor(
                 proxy = proxy,
                 imapScopeMode = imapScopeMode
             )
-            val email = when {
-                '@' in hintClean -> hintClean
-                !imapScopeMode -> graphClient.fetchUserEmail(outcome.accessToken, proxy)
-                    ?: OutlookOAuthClient.extractEmailFromJwt(outcome.accessToken)
-                else -> OutlookOAuthClient.extractEmailFromJwt(outcome.accessToken)
-            } ?: throw IllegalArgumentException("未能自动识别 Outlook 邮箱地址，请在授权前手动填写邮箱")
+            val signedInEmail = if (imapScopeMode) {
+                OutlookOAuthClient.extractEmailFromJwt(outcome.accessToken)
+            } else {
+                graphClient.fetchUserEmail(outcome.accessToken, proxy)
+            }
+            val email = resolveAuthorizedEmail(hintClean, signedInEmail, imapScopeMode)
             val now = System.currentTimeMillis()
             val channel = if (imapScopeMode) PreferredChannel.IMAP.name else PreferredChannel.GRAPH.name
             val scopeTag = if (imapScopeMode) "IMAP" else "GRAPH"
@@ -270,6 +273,10 @@ class TokenRefreshCoordinator @Inject constructor(
             secretRepository.putSecret(accountId, SecretType.ACCESS_TOKEN, outcome.accessToken)
             outcome.newRefreshToken?.let {
                 secretRepository.putSecret(accountId, SecretType.REFRESH_TOKEN, it)
+            }
+            if (outcome.newRefreshToken != null) {
+                val verified = refreshSingleAccount(accountId)
+                check(verified.success) { "授权已保存，续期验证未通过，请在维护页检查" }
             }
             accountId
         }

@@ -154,7 +154,7 @@ fun TempMailScreen(
                     item {
                         ZmailSectionCard(
                             title = "创建临时邮箱",
-                            subtitle = "使用全局网络设置，临时地址不会加入账号库。"
+                            subtitle = "使用全局网络设置，临时地址不会加入邮箱库。"
                         ) {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),

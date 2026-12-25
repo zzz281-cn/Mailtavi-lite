@@ -417,7 +417,7 @@ fun ComposerScreen(
                                             Spacer(Modifier.width(4.dp))
                                         }
                                         ZmailPillBadge(
-                                            text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
+                                            text = if (AttachmentPolicy.forAccount(selectedAccount) == AttachmentPolicy.GRAPH) "Graph" else "SMTP",
                                             containerColor = colors.primarySoft,
                                             contentColor = colors.primary
                                         )
@@ -439,7 +439,7 @@ fun ComposerScreen(
                                             )
                                         }
                                         ZmailPillBadge(
-                                            text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
+                                            text = if (AttachmentPolicy.forAccount(selectedAccount) == AttachmentPolicy.GRAPH) "Graph" else "SMTP",
                                             containerColor = colors.primarySoft,
                                             contentColor = colors.primary
                                         )

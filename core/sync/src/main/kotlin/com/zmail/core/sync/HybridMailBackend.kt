@@ -214,7 +214,14 @@ class HybridMailBackend @Inject constructor(
         folderRemoteName: String,
         uids: List<Long>
     ): Map<Long, String> {
-        if (account.protocol == MailProtocol.OUTLOOK_GRAPH) return emptyMap()
+        if (uids.isEmpty()) return emptyMap()
+        if (account.protocol == MailProtocol.OUTLOOK_GRAPH) {
+            val token = ensureAccessToken(account, credentials, effectiveProxy, imapScopeMode = true)
+            return imapBackend.fetchPreviews(
+                account, credentials.copy(accessToken = token), effectiveProxy,
+                mapGraphFolderToImap(folderRemoteName), uids
+            )
+        }
         return imapBackend.fetchPreviews(account, credentials, effectiveProxy, folderRemoteName, uids)
     }
 
@@ -337,6 +344,9 @@ class HybridMailBackend @Inject constructor(
         val now = System.currentTimeMillis()
         val desiredScope = if (imapScopeMode) "IMAP" else "GRAPH"
         val existingEntity = if (account.id > 0L) database.accountDao().getById(account.id) else null
+        if (imapScopeMode && existingEntity?.scopeMode == "READ") {
+            throw java.io.IOException("此邮箱仅允许使用 Graph 只读权限")
+        }
         val cachedToken = (if (account.id > 0L) secretRepository.getSecret(account.id, SecretType.ACCESS_TOKEN) else null)
             ?.takeIf { it.isNotBlank() }
             ?: credentials.accessToken?.takeIf { it.isNotBlank() }
@@ -352,12 +362,19 @@ class HybridMailBackend @Inject constructor(
             ?: return@withAccountTokenLock cachedToken
                 ?: throw OAuthInvalidGrantException("缺少 Refresh Token")
 
-        val outcome = oauthClient.refreshToken(
-            clientId = existingEntity?.clientId ?: account.clientId ?: credentials.clientId,
-            refreshToken = refreshToken,
-            imapScopeMode = imapScopeMode,
-            proxy = effectiveProxy
-        )
+        val (used, outcome) = requestGraphScope(
+            if (imapScopeMode) "FULL" else existingEntity?.scopeMode ?: "AUTO",
+            existingEntity?.lastScopeMode ?: "FULL"
+        ) { scope ->
+            oauthClient.refreshToken(
+                clientId = existingEntity?.clientId ?: account.clientId ?: credentials.clientId,
+                refreshToken = refreshToken,
+                scopeOverride = scope,
+                imapScopeMode = imapScopeMode,
+                proxy = effectiveProxy
+            )
+        }
+        if (!imapScopeMode && account.id > 0L) database.accountDao().rememberScope(account.id, used)
         val refreshTime = System.currentTimeMillis()
         if (account.id > 0L) {
             secretRepository.putSecret(account.id, SecretType.ACCESS_TOKEN, outcome.accessToken)

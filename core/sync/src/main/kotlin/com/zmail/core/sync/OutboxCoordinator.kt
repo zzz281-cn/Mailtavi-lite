@@ -147,10 +147,15 @@ class OutboxCoordinator @Inject constructor(
     suspend fun enqueueSend(
         accountId: Long,
         outgoing: OutgoingMessage,
-        draftId: Long? = null
+        draftId: Long? = null,
+        forwardRule: String? = null
     ): Long = withContext(Dispatchers.IO) {
         val account = database.accountDao().getById(accountId) ?: error("发送账号不存在")
         val allRecipients = (outgoing.to + outgoing.cc).map { it.address }.filter { it.isNotBlank() }.distinct()
+        require(account.status != "DISABLED") { "邮箱已停用，请先启用" }
+        require(account.scopeMode != "READ" || account.protocol != "OUTLOOK_GRAPH") {
+            "此邮箱仅授权读取邮件，请在邮箱库更改授权范围后再发送"
+        }
         val policy = AttachmentPolicy.forAccount(account)
         policy.validate(outgoing.attachments.sumOf { it.bytes.size.toLong() })
         val isGraph = policy == AttachmentPolicy.GRAPH
@@ -193,6 +198,7 @@ class OutboxCoordinator @Inject constructor(
                     subject = outgoing.subject.take(120),
                     channel = channel,
                     draftId = draftId,
+                    forwardRule = forwardRule,
                     createdAt = now,
                     updatedAt = now
                 )

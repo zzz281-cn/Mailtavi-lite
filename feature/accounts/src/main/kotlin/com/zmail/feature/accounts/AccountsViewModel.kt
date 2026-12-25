@@ -79,6 +79,14 @@ data class AddAccountRequest(
 )
 
 data class EditLoginRequest(
+    val groupId: Long,
+    val sortOrder: Int,
+    val disabled: Boolean,
+    val alerts: Boolean,
+    val tagIds: Set<Long>,
+    val remarks: String,
+    val aliases: String,
+    val scopeMode: String,
     val accountId: Long,
     val email: String,
     val displayName: String,
@@ -114,6 +122,7 @@ enum class ProxyFilter(val displayName: String, val sqlMode: String?) {
 }
 
 enum class AccountSortMode(val displayName: String, val sqlMode: String) {
+    CUSTOM("自定义排序", "CUSTOM"),
     TIER("层级优先", "TIER"),
     UNREAD("未读优先", "UNREAD"),
     LAST_SYNC("最近同步", "LAST_SYNC"),
@@ -155,6 +164,8 @@ data class AccountsFilter(
 class AccountsViewModel @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository,
+    private val refreshCoordinator: com.zmail.core.sync.TokenRefreshCoordinator,
+    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val batchImporter: BatchAccountImporter,
     private val syncCoordinator: TieredSyncCoordinator,
     private val backupCoordinator: BackupCoordinator,
@@ -226,7 +237,7 @@ class AccountsViewModel @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val accountsPaging: Flow<PagingData<com.zmail.core.storage.AccountListItem>> = combine(
         _filter,
-        _filter.map { it.search.trim() }.debounce(250L).distinctUntilChanged(),
+        _filter.map { it.search.trim() }.debounce { if (it.isEmpty()) 0L else 250L }.distinctUntilChanged(),
         groups
     ) { f, debouncedSearch, allGroups ->
         val expandedIds = f.groupId?.let { expandDescendantGroupIds(it, allGroups) }.orEmpty()
@@ -419,6 +430,39 @@ class AccountsViewModel @Inject constructor(
         viewModelScope.launch {
             val result = backupCoordinator.exportAccountsAsTextDetailed(ids, includeSecrets)
             onReady(result.text, result.skipped)
+        }
+    }
+
+    suspend fun shareSummary(id: Long): String {
+        val email = database.accountDao().getById(id)?.email ?: return ""
+        return database.messageDao().recentInbox(id).joinToString("\n", prefix = "$email\n") {
+            "${it.fromAddr} · ${it.subject}"
+        }
+    }
+
+    fun history(id: Long) = database.outboxDao().forwardHistory(id)
+    suspend fun tagIds(id: Long) = database.tagDao().getTagIdsForAccount(id).toSet()
+
+    fun toggleRenewal(id: Long, enable: Boolean) {
+        viewModelScope.launch {
+            database.accountDao().setAutoRenew(id, enable)
+            if (enable) com.zmail.core.sync.BackgroundScheduler.ensureMailboxRenewals(context)
+            _message.value = if (enable) "已加入自动续期，需本人确认的授权仍需重新登录" else "已移出自动续期"
+        }
+    }
+
+    fun changeEnabled(id: Long, enable: Boolean) {
+        viewModelScope.launch {
+            database.accountDao().batchUpdateStatus(listOf(id), if (enable) "ACTIVE" else "DISABLED")
+            _message.value = if (enable) "邮箱已启用" else "邮箱已停用"
+        }
+    }
+
+    fun deleteOne(id: Long) {
+        viewModelScope.launch {
+            syncCoordinator.deleteAccountsWithCleanup(listOf(id))
+            clearSelection()
+            _message.value = "已删除本地邮箱"
         }
     }
 
@@ -684,6 +728,8 @@ class AccountsViewModel @Inject constructor(
         database.accountDao().getById(accountId)
 
     private fun validateEditLoginRequest(req: EditLoginRequest): String? {
+        if (req.sortOrder < 0) return "排序值必须是非负整数"
+        AccountAliases.invalidLine(req.aliases)?.let { return "第 ${it} 行别名格式有误" }
         val proxyErr = validateProxyTemplate(req.proxyOverride)
         if (proxyErr != null) return "代理格式无效：$proxyErr"
         if (req.protocol != MailProtocol.OUTLOOK_GRAPH) {
@@ -729,7 +775,7 @@ class AccountsViewModel @Inject constructor(
                 }
                 val draftAccount = MailAccount(
                     id = 0L, // Use req.preferredChannel directly without reading stale DB column
-                    groupId = existing.groupId,
+                    groupId = req.groupId,
                     email = existing.email,
                     displayName = req.displayName.trim().ifBlank { existing.displayName },
                     providerPreset = req.preset.id,
@@ -755,7 +801,7 @@ class AccountsViewModel @Inject constructor(
                         clientId = resolvedClientId,
                         accessToken = if (isOutlook && req.newRefreshToken.isBlank()) savedCreds.accessToken else null
                     ),
-                    groupId = existing.groupId
+                    groupId = req.groupId
                 )
                 _testResult.value = result
             } catch (e: CancellationException) {
@@ -794,41 +840,82 @@ class AccountsViewModel @Inject constructor(
                 if (resolvedImapHost.isNotBlank()) resolvedImapHost.replaceFirst("imap.", "smtp.") else req.preset.smtpHost
             }
             val newRtProvided = isOutlook && req.newRefreshToken.trim().isNotEmpty()
-            database.accountDao().update(
-                existing.copy(
-                    displayName = req.displayName.trim().ifBlank { existing.displayName },
-                    imapHost = resolvedImapHost,
-                    imapPort = if (isOutlook) existing.imapPort else req.imapPort,
-                    imapUseTls = if (isOutlook) existing.imapUseTls else req.imapUseTls,
-                    smtpHost = resolvedSmtpHost,
-                    smtpPort = if (isOutlook) existing.smtpPort else req.smtpPort,
-                    smtpUseTls = if (isOutlook) existing.smtpUseTls else req.smtpUseTls,
-                    proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
-                    clientId = resolvedClientId,
-                    preferredChannel = if (isOutlook) req.preferredChannel.name else existing.preferredChannel,
-                    status = AccountStatus.ACTIVE.name,
-                    lastSyncError = null,
-                    rtExpiresAt = if (newRtProvided) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else existing.rtExpiresAt,
-                    accessTokenExpiresAt = if (newRtProvided) null else existing.accessTokenExpiresAt,
-                    updatedAt = now
-                )
-            )
-            if (isOutlook) {
-                if (newRtProvided) {
-                    secretRepository.putSecret(existing.id, SecretType.REFRESH_TOKEN, req.newRefreshToken.trim())
+            val reset = newRtProvided || req.newPassword.isNotBlank() || req.scopeMode != existing.scopeMode ||
+                resolvedClientId != existing.clientId || req.preferredChannel.name != existing.preferredChannel
+            val saved = try {
+                database.withTransaction {
+                    val current = database.accountDao().getById(req.accountId) ?: return@withTransaction false
+                    if (database.groupDao().getById(req.groupId) == null) return@withTransaction false
+                    database.accountDao().update(
+                        current.copy(
+                            groupId = req.groupId,
+                            sortOrder = req.sortOrder,
+                            mailAlerts = req.alerts,
+                            remarks = req.remarks.trim(),
+                            scopeMode = req.scopeMode,
+                            lastScopeMode = if (reset) "FULL" else current.lastScopeMode,
+                            displayName = req.displayName.trim().ifBlank { existing.displayName },
+                            imapHost = resolvedImapHost,
+                            imapPort = if (isOutlook) existing.imapPort else req.imapPort,
+                            imapUseTls = if (isOutlook) existing.imapUseTls else req.imapUseTls,
+                            smtpHost = resolvedSmtpHost,
+                            smtpPort = if (isOutlook) existing.smtpPort else req.smtpPort,
+                            smtpUseTls = if (isOutlook) existing.smtpUseTls else req.smtpUseTls,
+                            proxyUrlOverride = req.proxyOverride?.trim()?.takeIf { it.isNotEmpty() },
+                            clientId = resolvedClientId,
+                            preferredChannel = if (isOutlook) req.preferredChannel.name else existing.preferredChannel,
+                            status = when {
+                                req.disabled -> AccountStatus.DISABLED.name
+                                current.status == "DISABLED" || reset -> "ACTIVE"
+                                else -> current.status
+                            },
+                            lastSyncError = if (reset) null else current.lastSyncError,
+                            rtExpiresAt = if (newRtProvided) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else current.rtExpiresAt,
+                            accessTokenExpiresAt = if (reset) null else current.accessTokenExpiresAt,
+                            updatedAt = now
+                        )
+                    )
+                    val tagDao = database.tagDao()
+                    val previous = tagDao.getTagIdsForAccount(req.accountId).toSet()
+                    (previous - req.tagIds).forEach { tagDao.removeAccountTag(req.accountId, it) }
+                    (req.tagIds - previous).forEach { tagDao.addAccountTag(AccountTagCrossRef(req.accountId, it)) }
+                    database.aliasDao().deleteForAccount(req.accountId)
+                    AccountAliases.normalize(req.aliases).forEach {
+                        database.aliasDao().insertIgnore(AccountAliasEntity(accountId = req.accountId, aliasEmail = it))
+                    }
+                    if (isOutlook) {
+                        if (newRtProvided) {
+                            secretRepository.putSecret(existing.id, SecretType.REFRESH_TOKEN, req.newRefreshToken.trim())
+                        }
+                        if (req.newPassword.trim().isNotEmpty()) {
+                            secretRepository.putSecret(existing.id, SecretType.PASSWORD, req.newPassword.trim())
+                        }
+                    } else if (req.newPassword.isNotBlank()) {
+                        secretRepository.putSecret(
+                            existing.id,
+                            SecretType.PASSWORD,
+                            req.preset.normalizeCredential(req.newPassword)
+                        )
+                    }
+                    true
                 }
-                if (req.newPassword.trim().isNotEmpty()) {
-                    secretRepository.putSecret(existing.id, SecretType.PASSWORD, req.newPassword.trim())
-                }
-            } else if (req.newPassword.isNotBlank()) {
-                secretRepository.putSecret(
-                    existing.id,
-                    SecretType.PASSWORD,
-                    req.preset.normalizeCredential(req.newPassword)
-                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onError("未能保存更改，请检查分组与标签后重试")
+                return@launch
             }
-            _message.value = "已更新登录设置：${existing.email}"
+            if (!saved) {
+                onError("邮箱或分组已变化，请重新打开编辑页")
+                return@launch
+            }
+            if (req.sortOrder != existing.sortOrder) setSortMode(AccountSortMode.CUSTOM)
+            if (req.disabled) clearSelection()
             onSuccess()
+            _message.value = if (isOutlook && newRtProvided && !req.disabled) {
+                val result = refreshCoordinator.refreshSingleAccount(req.accountId)
+                if (result.success) "已保存，授权验证通过" else "已保存，授权验证失败，请检查登录设置"
+            } else "邮箱设置已保存"
         }
     }
 
@@ -946,7 +1033,21 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
-    fun updateGroupProxy(groupId: Long, proxyUrl: String?) {
+    fun groupMembers(groupId: Long) = database.accountDao().observeGroupMembers(groupId)
+
+    fun moveMembers(sourceId: Long, destinationId: Long, ids: Set<Long>) {
+        if (sourceId == destinationId || ids.isEmpty()) return
+        viewModelScope.launch {
+            val moved = database.withTransaction {
+                if (database.groupDao().getById(destinationId) == null) return@withTransaction 0
+                ids.chunked(500).sumOf { database.accountDao().moveGroupMembers(sourceId, destinationId, it) }
+            }
+            clearSelection()
+            _message.value = if (moved == ids.size) "已移动 $moved 个邮箱" else "分组已变化，实际移动 $moved 个邮箱"
+        }
+    }
+
+    fun updateGroup(groupId: Long, name: String, proxyUrl: String?) {
         val proxyErr = validateProxyTemplate(proxyUrl)
         if (proxyErr != null) {
             _message.value = "分组代理格式无效：$proxyErr"
@@ -955,8 +1056,8 @@ class AccountsViewModel @Inject constructor(
         viewModelScope.launch {
             val existing = database.groupDao().getById(groupId) ?: return@launch
             val clean = proxyUrl?.trim()?.takeIf { it.isNotEmpty() }
-            database.groupDao().update(existing.copy(proxyUrl = clean))
-            _message.value = if (clean == null) "已清除分组「${existing.name}」代理" else "已更新分组「${existing.name}」代理"
+            database.groupDao().update(existing.copy(name = name.trim(), proxyUrl = clean))
+            _message.value = "已更新分组「${name.trim()}」"
         }
     }
 

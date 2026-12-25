@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TempMessageEntity::class,
         MailRuleEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class ZmailDatabase : RoomDatabase() {
@@ -253,6 +253,17 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE accounts ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN mail_alerts INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN auto_renew INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN scope_mode TEXT NOT NULL DEFAULT 'AUTO'")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN last_scope_mode TEXT NOT NULL DEFAULT 'FULL'")
+                db.execSQL("ALTER TABLE outbox_queue ADD COLUMN forward_rule TEXT")
+            }
+        }
+
         fun create(context: Context): ZmailDatabase {
             return Room.databaseBuilder(context.applicationContext, ZmailDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
@@ -263,7 +274,7 @@ abstract class ZmailDatabase : RoomDatabase() {
                     MIGRATION_4_5,
                     MIGRATION_5_6,
                     MIGRATION_6_7,
-                    MIGRATION_7_8
+                    MIGRATION_7_8, MIGRATION_8_9
                 )
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {

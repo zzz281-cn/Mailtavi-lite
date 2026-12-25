@@ -19,6 +19,8 @@ enum class AttachmentPolicy(val maxBytes: Long) {
     companion object {
         fun forAccount(account: AccountEntity): AttachmentPolicy =
             if (account.protocol == MailProtocol.OUTLOOK_GRAPH.name &&
-                account.preferredChannel != PreferredChannel.IMAP.name) GRAPH else SMTP
+                account.preferredChannel != PreferredChannel.IMAP.name &&
+                !(account.preferredChannel == PreferredChannel.AUTO.name && account.tokenScopePref == "IMAP")
+            ) GRAPH else SMTP
     }
 }

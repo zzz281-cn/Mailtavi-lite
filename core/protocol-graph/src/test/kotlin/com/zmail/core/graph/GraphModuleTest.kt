@@ -37,7 +37,7 @@ class GraphModuleTest {
         val server = ServerSocket(0)
         var callNum = 0
         val t = thread {
-            repeat(3) {
+            repeat(4) {
                 server.accept().use { sock ->
                     val r = BufferedReader(InputStreamReader(sock.getInputStream()))
                     var contentLen = 0
@@ -54,7 +54,8 @@ class GraphModuleTest {
                     val (status, body) = when (callNum) {
                         1 -> "200 OK" to """{"access_token":"at1","refresh_token":"rt_new","expires_in":3600}"""
                         2 -> "200 OK" to """{"access_token":"at2","expires_in":3600}"""
-                        else -> "400 Bad Request" to """{"error":"invalid_grant","error_description":"expired"}"""
+                        3 -> "400 Bad Request" to """{"error":"invalid_grant","error_description":"expired"}"""
+                        else -> "400 Bad Request" to """{"error":"invalid_grant","error_description":"AADSTS70000: The request was denied because one or more scopes requested are unauthorized or expired. private-data"}"""
                     }
                     val w = OutputStreamWriter(sock.getOutputStream())
                     w.write("HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
@@ -79,6 +80,9 @@ class GraphModuleTest {
             threwInvalidGrant = true
         }
         assertTrue(threwInvalidGrant)
+        val denied = runCatching { client.refreshToken("cid", "rt_scope") }.exceptionOrNull()
+        assertTrue(denied is OAuthInvalidGrantException && denied.scopeDenied)
+        assertFalse(denied?.message.orEmpty().contains("private-data"))
 
         t.join(2000)
         server.close()

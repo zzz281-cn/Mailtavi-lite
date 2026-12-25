@@ -134,6 +134,22 @@ private const val SENDABLE_STATUS_FILTER = """
 
 @Dao
 interface AccountDao {
+    @Query("UPDATE accounts SET auto_renew = :enabled WHERE id = :id AND protocol = 'OUTLOOK_GRAPH'")
+    suspend fun setAutoRenew(id: Long, enabled: Boolean)
+
+    @Query("SELECT id FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status IN ('ACTIVE','ERROR') AND (last_refresh_at IS NULL OR last_refresh_at < :before)")
+    suspend fun autoRenewCandidates(before: Long): List<Long>
+
+    @Query("UPDATE accounts SET last_scope_mode = :mode WHERE id = :id")
+    suspend fun rememberScope(id: Long, mode: String)
+
+    @Query("SELECT * FROM accounts WHERE group_id = :groupId ORDER BY email COLLATE NOCASE")
+    fun observeGroupMembers(groupId: Long): Flow<List<AccountEntity>>
+
+    @Query("UPDATE accounts SET group_id = :destinationId, updated_at = :now WHERE group_id = :sourceId AND id IN (:ids)")
+    suspend fun moveGroupMembers(sourceId: Long, destinationId: Long, ids: List<Long>,
+        now: Long = System.currentTimeMillis()): Int
+
     @Query("SELECT a.id " + ACCOUNT_FILTER)
     fun observeMatchingIds(
         hasGroupFilter: Boolean,
@@ -150,10 +166,12 @@ interface AccountDao {
     @Query(
         """
         SELECT a.id, a.group_id, g.name AS group_name, a.email, a.display_name, a.provider_preset,
-               a.protocol, a.sync_tier, a.status, a.proxy_url_override, a.unread_count,
+               a.protocol, a.auto_renew, a.preferred_channel, a.token_scope_pref, a.sync_tier, a.status, a.proxy_url_override, a.unread_count,
                a.last_sync_at, a.last_sync_error, a.rt_expires_at
         """ + ACCOUNT_FILTER + """
         ORDER BY
+          CASE WHEN :sortMode = 'CUSTOM' AND a.sort_order > 0 THEN 0 ELSE 1 END,
+          CASE WHEN :sortMode = 'CUSTOM' THEN a.sort_order ELSE 0 END,
           CASE WHEN :sortMode = 'TIER' THEN CASE a.sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END ELSE 0 END ASC,
           CASE WHEN :sortMode = 'UNREAD' THEN a.unread_count ELSE 0 END DESC,
           CASE WHEN :sortMode = 'LAST_SYNC' THEN COALESCE(a.last_sync_at, 0) ELSE 0 END DESC,
@@ -354,6 +372,9 @@ interface FolderDao {
 
 @Dao
 interface MessageDao {
+    @Query("SELECT m.* FROM messages m JOIN folders f ON m.folder_id=f.id WHERE m.account_id=:id AND m.is_local_deleted=0 AND f.role='INBOX' ORDER BY m.date_utc DESC LIMIT 5")
+    suspend fun recentInbox(id: Long): List<MessageEntity>
+
     @Query(
         """
         SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
@@ -688,6 +709,9 @@ interface DraftDao {
 
 @Dao
 interface OutboxDao {
+    @Query("SELECT * FROM outbox_queue WHERE account_id = :id AND forward_rule IS NOT NULL ORDER BY created_at DESC LIMIT 100")
+    fun forwardHistory(id: Long): Flow<List<OutboxQueueEntity>>
+
     @Query(
         """
         SELECT o.id, o.account_id, a.email AS account_email, o.to_summary, o.subject,

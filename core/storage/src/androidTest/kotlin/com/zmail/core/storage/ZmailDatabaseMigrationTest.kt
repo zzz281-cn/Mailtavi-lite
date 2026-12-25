@@ -336,13 +336,13 @@ class ZmailDatabaseMigrationTest {
                 ZmailDatabase.MIGRATION_4_5,
                 ZmailDatabase.MIGRATION_5_6,
                 ZmailDatabase.MIGRATION_6_7,
-                ZmailDatabase.MIGRATION_7_8
+                ZmailDatabase.MIGRATION_7_8, ZmailDatabase.MIGRATION_8_9
             )
             .build()
         try {
             // Opening triggers Room's strict runtime schema validation against compiled v8 entities.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(8, db.version)
+            assertEquals(9, db.version)
 
             db.query("SELECT remarks, preferred_channel FROM accounts WHERE id = 1").use { c ->
                 assertTrue(c.moveToFirst())
@@ -680,12 +680,12 @@ class ZmailDatabaseMigrationTest {
                 ZmailDatabase.MIGRATION_4_5,
                 ZmailDatabase.MIGRATION_5_6,
                 ZmailDatabase.MIGRATION_6_7,
-                ZmailDatabase.MIGRATION_7_8
+                ZmailDatabase.MIGRATION_7_8, ZmailDatabase.MIGRATION_8_9
             )
             .build()
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(8, db.version)
+            assertEquals(9, db.version)
             db.query("SELECT email, remarks FROM accounts WHERE id = 1").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("v1chain@example.invalid", c.getString(0))

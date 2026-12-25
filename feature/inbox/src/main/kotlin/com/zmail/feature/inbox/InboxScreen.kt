@@ -157,8 +157,6 @@ fun InboxScreen(
     onCompose: () -> Unit = {},
     onOpenTempMail: () -> Unit = {},
     onOpenRules: () -> Unit = {},
-    pendingOpenAccount: Pair<Long, String>? = null,
-    onConsumeOpenAccount: () -> Unit = {},
     folderWidth: Int = 0,
     readingId: Long? = null,
     onDismissReader: () -> Unit = {},
@@ -208,6 +206,10 @@ fun InboxScreen(
 
     LaunchedEffect(scope, groups) {
         val gScope = scope as? InboxScope.Group ?: return@LaunchedEffect
+        val currentGroup = groups.firstOrNull { it.id == gScope.groupId }
+        if (currentGroup != null && currentGroup.name != gScope.groupName) {
+            viewModel.updateGroupTitle(currentGroup.id, currentGroup.name)
+        }
         val ancestors = SidebarGroupTreeHelper.collectAncestorIds(gScope.groupId, groups)
         if (ancestors.any { it in collapsedGroupIds }) {
             collapsedGroupIds = collapsedGroupIds - ancestors
@@ -218,18 +220,17 @@ fun InboxScreen(
         selectedItems = emptyMap()
     }
 
+    val backTarget = scope.backTarget()
+    BackHandler(enabled = backTarget != null && readingId == null && !drawerState.isOpen &&
+        !inSelectionMode && !searchExpanded) {
+        viewModel.selectUnifiedP0()
+        if (backTarget == InboxBackTarget.LIBRARY) onNavigateToAccounts()
+    }
     BackHandler(enabled = searchExpanded && readingId == null && !drawerState.isOpen && !inSelectionMode) {
         closeSearch()
     }
     BackHandler(enabled = inSelectionMode) {
         selectedItems = emptyMap()
-    }
-
-    LaunchedEffect(pendingOpenAccount) {
-        val target = pendingOpenAccount ?: return@LaunchedEffect
-        onDismissReader()
-        viewModel.selectAccount(target.first, target.second)
-        onConsumeOpenAccount()
     }
 
     // Keep the undo window alive across the return from a full-screen reader.
@@ -678,7 +679,7 @@ fun InboxScreen(
                         title = if (totalAccounts == 0) "欢迎使用 Mailtavi lite" else "$p0UnreadCount 封未读",
                         description = if (totalAccounts == 0) "连接你的第一个邮箱" else "已置顶 ${pinnedAccounts.size} 个主力账号",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 9.dp),
-                        action = if (totalAccounts == 0) "添加账号" else "账号库",
+                        action = if (totalAccounts == 0) "添加账号" else "邮箱库",
                         onClick = onNavigateToAccounts
                     )
                 }
@@ -846,7 +847,7 @@ fun InboxScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
                                     contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp)
                                 ) {
-                                    Text("前往账号库")
+                                    Text("前往邮箱库")
                                 }
                             }
                         } else null

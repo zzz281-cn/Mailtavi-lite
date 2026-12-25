@@ -153,7 +153,7 @@ class MailRuleEngine @Inject constructor(
                     subject = "[Fwd] ${msg.subject}",
                     plainBody = body
                 )
-                outboxCoordinator.enqueueSend(account.id, outgoing)
+                outboxCoordinator.enqueueSend(account.id, outgoing, forwardRule = rule.name)
             }
         }
     }

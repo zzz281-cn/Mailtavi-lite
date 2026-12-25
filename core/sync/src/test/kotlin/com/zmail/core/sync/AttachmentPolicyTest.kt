@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AttachmentPolicyTest {
+    @Test fun autoUsesTheRenewedImapGrantForSending() {
+        val renewed = outlook.copy(preferredChannel = "AUTO", tokenScopePref = "IMAP")
+        assertEquals(AttachmentPolicy.SMTP, AttachmentPolicy.forAccount(renewed))
+        assertEquals(AttachmentPolicy.GRAPH, AttachmentPolicy.forAccount(renewed.copy(preferredChannel = "GRAPH")))
+    }
+
     private val outlook = AccountEntity(email = "test@example.com", displayName = "Test",
         providerPreset = "OUTLOOK", protocol = "OUTLOOK_GRAPH", imapHost = "example.com")
 

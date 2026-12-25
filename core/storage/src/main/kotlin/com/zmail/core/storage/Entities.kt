@@ -47,6 +47,11 @@ data class GroupEntity(
     ]
 )
 data class AccountEntity(
+    @ColumnInfo(name = "sort_order", defaultValue = "0") val sortOrder: Int = 0,
+    @ColumnInfo(name = "mail_alerts", defaultValue = "1") val mailAlerts: Boolean = true,
+    @ColumnInfo(name = "auto_renew", defaultValue = "0") val autoRenew: Boolean = false,
+    @ColumnInfo(name = "scope_mode", defaultValue = "'AUTO'") val scopeMode: String = "AUTO",
+    @ColumnInfo(name = "last_scope_mode", defaultValue = "'FULL'") val lastScopeMode: String = "FULL",
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "group_id", defaultValue = "1") val groupId: Long = 1L,
     val email: String,
@@ -293,6 +298,7 @@ data class DraftEntity(
     indices = [Index("account_id"), Index("state"), Index(value = ["state", "next_retry_at"])]
 )
 data class OutboxQueueEntity(
+    @ColumnInfo(name = "forward_rule") val forwardRule: String? = null,
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     @ColumnInfo(name = "account_id") val accountId: Long,
     @ColumnInfo(name = "idempotency_key") val idempotencyKey: String,
@@ -326,6 +332,7 @@ data class OutboxItemView(
 )
 
 data class AccountListItem(
+    @ColumnInfo(name = "auto_renew") val autoRenew: Boolean,
     val id: Long,
     @ColumnInfo(name = "group_id") val groupId: Long,
     @ColumnInfo(name = "group_name") val groupName: String,
@@ -333,6 +340,8 @@ data class AccountListItem(
     @ColumnInfo(name = "display_name") val displayName: String,
     @ColumnInfo(name = "provider_preset") val providerPreset: String,
     val protocol: String,
+    @ColumnInfo(name = "preferred_channel") val preferredChannel: String,
+    @ColumnInfo(name = "token_scope_pref") val tokenScopePref: String,
     @ColumnInfo(name = "sync_tier") val syncTier: String,
     val status: String,
     @ColumnInfo(name = "proxy_url_override") val proxyUrlOverride: String?,

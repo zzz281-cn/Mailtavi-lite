@@ -111,7 +111,9 @@ class MaintenanceViewModel @Inject constructor(
         viewModelScope.launch {
             val report = tokenRefreshCoordinator.refreshSingleAccount(accountId)
             _message.value = when {
-                !report.success -> "${report.email} 刷新失败：${report.error}"
+                !report.success -> com.zmail.core.model.OutlookGrant.displayError(
+                    report.error ?: "刷新失败，请稍后重试"
+                ).take(60)
                 report.rotated -> "${report.email} 刷新成功（已轮换新 Refresh Token）"
                 else -> "${report.email} 验证有效（微软未轮换，保留原到期锚点）"
             }

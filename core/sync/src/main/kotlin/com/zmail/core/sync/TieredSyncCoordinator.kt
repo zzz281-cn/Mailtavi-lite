@@ -766,7 +766,7 @@ class TieredSyncCoordinator @Inject constructor(
             }
 
             // Best-effort IMAP snippet preview & OTP enrichment for newly arrived messages
-            if (domainAccount.protocol == MailProtocol.IMAP_SMTP && insertedPreviewCandidates.isNotEmpty()) {
+            if (outcome.hasImapUids() && insertedPreviewCandidates.isNotEmpty()) {
                 val targetUids = insertedPreviewCandidates.take(10).map { it.second }
                 val previews = try {
                     mailBackend.fetchPreviews(domainAccount, credentials, proxy, targetFolder.remoteName, targetUids)

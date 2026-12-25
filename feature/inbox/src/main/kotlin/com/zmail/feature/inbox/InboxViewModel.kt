@@ -45,7 +45,17 @@ enum class P0QuickFilter(val displayName: String) {
 sealed interface InboxScope {
     data object UnifiedP0 : InboxScope
     data class Group(val groupId: Long, val groupName: String) : InboxScope
-    data class Account(val accountId: Long, val email: String, val folderId: Long, val folderName: String) : InboxScope
+    data class Account(val accountId: Long, val email: String, val folderId: Long, val folderName: String,
+        val fromLibrary: Boolean = false
+    ) : InboxScope
+}
+
+internal enum class InboxBackTarget { LIBRARY, UNIFIED }
+
+internal fun InboxScope.backTarget(): InboxBackTarget? = when (this) {
+    InboxScope.UnifiedP0 -> null
+    is InboxScope.Group -> InboxBackTarget.UNIFIED
+    is InboxScope.Account -> if (fromLibrary) InboxBackTarget.LIBRARY else InboxBackTarget.UNIFIED
 }
 
 @HiltViewModel
@@ -97,7 +107,7 @@ class InboxViewModel @Inject constructor(
     val messages: Flow<PagingData<MessageListItem>> = combine(
         _scope,
         _p0Filter,
-        _searchQuery.debounce(300L).distinctUntilChanged(),
+        _searchQuery.debounce { if (it.isBlank()) 0L else 300L }.distinctUntilChanged(),
         groups
     ) { currentScope, quickFilter, query, allGroups ->
         val expandedGroupIds = if (currentScope is InboxScope.Group) {
@@ -144,19 +154,29 @@ class InboxViewModel @Inject constructor(
         _scope.value = current.copy(folderId = folder.id, folderName = folder.displayName)
     }
 
+    private var openingAccount: kotlinx.coroutines.Job? = null
+
     fun selectUnifiedP0() {
+        openingAccount?.cancel()
         _searchQuery.value = ""
         _scope.value = InboxScope.UnifiedP0
     }
 
+    fun updateGroupTitle(id: Long, name: String) {
+        val current = _scope.value as? InboxScope.Group ?: return
+        if (current.groupId == id) _scope.value = current.copy(groupName = name)
+    }
+
     fun selectGroup(groupId: Long, groupName: String) {
+        openingAccount?.cancel()
         _searchQuery.value = ""
         _scope.value = InboxScope.Group(groupId, groupName)
     }
 
-    fun selectAccount(accountId: Long, email: String) {
+    fun selectAccount(accountId: Long, email: String, fromLibrary: Boolean = false) {
+        openingAccount?.cancel()
         _searchQuery.value = ""
-        viewModelScope.launch {
+        openingAccount = viewModelScope.launch {
             val folderDao = database.folderDao()
             val inbox = folderDao.getInboxForAccount(accountId)
                 ?: folderDao.observeForAccount(accountId).first().firstOrNull()
@@ -172,7 +192,7 @@ class InboxViewModel @Inject constructor(
                     if (id > 0L) folderDao.getById(id) else folderDao.getByRemoteName(accountId, "INBOX")
                 }
                 ?: return@launch
-            _scope.value = InboxScope.Account(accountId, email, inbox.id, inbox.displayName)
+            _scope.value = InboxScope.Account(accountId, email, inbox.id, inbox.displayName, fromLibrary)
         }
     }
 
