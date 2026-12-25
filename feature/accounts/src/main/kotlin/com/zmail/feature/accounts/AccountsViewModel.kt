@@ -773,6 +773,12 @@ class AccountsViewModel @Inject constructor(
     suspend fun loadAccountForLoginEdit(accountId: Long): AccountEntity? =
         database.accountDao().getById(accountId)
 
+    suspend fun loadAccountSecretsForEdit(accountId: Long): Pair<String, String> {
+        val pw = runCatching { secretRepository.getSecret(accountId, SecretType.PASSWORD).orEmpty() }.getOrDefault("")
+        val rt = runCatching { secretRepository.getSecret(accountId, SecretType.REFRESH_TOKEN).orEmpty() }.getOrDefault("")
+        return pw to rt
+    }
+
     private fun validateEditLoginRequest(req: EditLoginRequest): String? {
         if (req.sortOrder < 0) return "排序值必须是非负整数"
         AccountAliases.invalidLine(req.aliases)?.let { return "第 ${it} 行别名格式有误" }
@@ -885,8 +891,13 @@ class AccountsViewModel @Inject constructor(
             val resolvedSmtpHost = if (isOutlook) existing.smtpHost else req.smtpHost.trim().ifBlank {
                 if (resolvedImapHost.isNotBlank()) resolvedImapHost.replaceFirst("imap.", "smtp.") else req.preset.smtpHost
             }
-            val newRtProvided = isOutlook && req.newRefreshToken.trim().isNotEmpty()
-            val reset = newRtProvided || req.newPassword.isNotBlank() || req.scopeMode != existing.scopeMode ||
+            val existingRt = if (isOutlook) {
+                runCatching { secretRepository.getSecret(existing.id, SecretType.REFRESH_TOKEN).orEmpty() }.getOrDefault("")
+            } else ""
+            val existingPw = runCatching { secretRepository.getSecret(existing.id, SecretType.PASSWORD).orEmpty() }.getOrDefault("")
+            val newRtProvided = isOutlook && req.newRefreshToken.trim().let { it.isNotEmpty() && it != existingRt }
+            val newPwProvided = req.newPassword.trim().let { it.isNotEmpty() && it != existingPw }
+            val reset = newRtProvided || newPwProvided || req.scopeMode != existing.scopeMode ||
                 resolvedClientId != existing.clientId || req.preferredChannel.name != existing.preferredChannel
             val saved = try {
                 database.withTransaction {
@@ -933,10 +944,10 @@ class AccountsViewModel @Inject constructor(
                         if (newRtProvided) {
                             secretRepository.putSecret(existing.id, SecretType.REFRESH_TOKEN, req.newRefreshToken.trim())
                         }
-                        if (req.newPassword.trim().isNotEmpty()) {
+                        if (newPwProvided) {
                             secretRepository.putSecret(existing.id, SecretType.PASSWORD, req.newPassword.trim())
                         }
-                    } else if (req.newPassword.isNotBlank()) {
+                    } else if (newPwProvided) {
                         secretRepository.putSecret(
                             existing.id,
                             SecretType.PASSWORD,
