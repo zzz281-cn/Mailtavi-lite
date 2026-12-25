@@ -1,6 +1,6 @@
 # Mailtavi lite 版本发布与升级
 
-应用在「设置 → 关于与升级」读取系统记录的版本名和版本号。没有内置发布服务器。用户可以选取本地 APK，或填入发布者提供的 HTTPS 清单地址。只有手动点「检查更新」才会请求清单。
+应用在「设置 → 关于与升级」读取系统记录的版本名和版本号。在线更新源留空时，默认检查本仓库的 GitHub Releases。也可以选取本地 APK，或者填写发布者提供的 HTTPS 清单地址。只有手动点「检查更新」时才会联网。
 
 ## 本地升级
 
@@ -32,7 +32,7 @@ $manifest = [ordered]@{
 [IO.File]::WriteAllText((Join-Path (Split-Path $apk) "version.json"), ($manifest | ConvertTo-Json), [Text.UTF8Encoding]::new($false))
 ```
 
-在应用内选择「设置更新源」，填写清单地址并保存。地址中不要包含密码或令牌。清空地址并保存可关闭在线更新。
+在应用内选择「设置更新源」，填写清单地址并保存。地址中不要包含密码或令牌。清空地址并保存后，会恢复为默认的 GitHub Releases 更新源。
 
 ## 验证要点
 
