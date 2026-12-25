@@ -76,8 +76,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -133,12 +131,16 @@ import com.zmail.core.designsystem.ZmailBrandPanel
 import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailCleanTextField
+import com.zmail.core.designsystem.ZmailDropdownDivider
+import com.zmail.core.designsystem.ZmailDropdownMenu
+import com.zmail.core.designsystem.ZmailDropdownMenuItem
 import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailMessageEffect
 import com.zmail.core.designsystem.ZmailOtpCapsule
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
+import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailSnackbarHost
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.designsystem.ZmailTopBar
@@ -165,12 +167,14 @@ fun InboxScreen(
 ) {
     val colors = ZmailTheme.colors
     val scope by viewModel.scope.collectAsStateWithLifecycle()
+    val homeTier by viewModel.homeTier.collectAsStateWithLifecycle()
     val p0Filter by viewModel.p0Filter.collectAsStateWithLifecycle()
     val activeFolders by viewModel.activeAccountFolders.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
     val pinnedAccounts by viewModel.pinnedAccounts.collectAsStateWithLifecycle()
+    val activeTierAccounts by viewModel.activeTierAccounts.collectAsStateWithLifecycle()
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val totalAccounts by viewModel.totalAccounts.collectAsStateWithLifecycle()
     val p0UnreadCount by viewModel.p0UnreadCount.collectAsStateWithLifecycle()
@@ -282,13 +286,14 @@ fun InboxScreen(
                 Spacer(Modifier.height(10.dp))
 
                 NavigationDrawerItem(
-                    label = { Text("主力收件箱", fontWeight = FontWeight.SemiBold) },
+                    label = { Text("收件箱", fontWeight = FontWeight.SemiBold) },
                     badge = {
-                        ZmailPillBadge("P0", colors.primarySoft, colors.primary)
+                        ZmailPillBadge("主要+活跃", colors.primarySoft, colors.primary)
                     },
                     selected = scope is InboxScope.UnifiedP0,
                     onClick = {
                         onDismissReader()
+                        viewModel.selectHomeTier(HomeTierFilter.ALL)
                         viewModel.selectUnifiedP0()
                         coroutineScope.launch { drawerState.close() }
                     },
@@ -303,7 +308,7 @@ fun InboxScreen(
 
                 if (pinnedAccounts.isNotEmpty()) {
                     Text(
-                        text = "置顶主力账号",
+                        text = "主要邮箱 (P0)",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.inkSecondary,
@@ -315,6 +320,35 @@ fun InboxScreen(
                             badge = {
                                 if (acc.unreadCount > 0) {
                                     ZmailPillBadge("${acc.unreadCount}", colors.primary, colors.onPrimary)
+                                }
+                            },
+                            selected = scope is InboxScope.Account && (scope as InboxScope.Account).accountId == acc.id,
+                            onClick = {
+                                onDismissReader()
+                                viewModel.selectAccount(acc.id, acc.email)
+                                coroutineScope.launch { drawerState.close() }
+                            },
+                            icon = { SenderAvatar(label = acc.email, seed = acc.email, size = 28.dp) },
+                            colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.primarySoft),
+                            modifier = Modifier.padding(horizontal = 12.dp)
+                        )
+                    }
+                }
+
+                if (activeTierAccounts.isNotEmpty()) {
+                    Text(
+                        text = "活跃邮箱 (P1)",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
+                    )
+                    activeTierAccounts.forEach { acc ->
+                        NavigationDrawerItem(
+                            label = { Text(acc.email, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium) },
+                            badge = {
+                                if (acc.unreadCount > 0) {
+                                    ZmailPillBadge("${acc.unreadCount}", colors.indigoSoft, colors.indigo)
                                 }
                             },
                             selected = scope is InboxScope.Account && (scope as InboxScope.Account).accountId == acc.id,
@@ -638,7 +672,7 @@ fun InboxScreen(
                 } else {
                     ZmailTopBar(
                         title = when (val s = scope) {
-                            InboxScope.UnifiedP0 -> "主力收件箱"
+                            InboxScope.UnifiedP0 -> "收件箱"
                             is InboxScope.Group -> s.groupName
                             is InboxScope.Account -> s.email.substringBefore('@')
                         },
@@ -677,7 +711,8 @@ fun InboxScreen(
                     LocalConfiguration.current.screenHeightDp >= 600) {
                     ZmailBrandPanel(
                         title = if (totalAccounts == 0) "欢迎使用 Mailtavi lite" else "$p0UnreadCount 封未读",
-                        description = if (totalAccounts == 0) "连接你的第一个邮箱" else "已置顶 ${pinnedAccounts.size} 个主力账号",
+                        description = if (totalAccounts == 0) "连接你的第一个邮箱"
+                        else "${pinnedAccounts.size} 个主要邮箱 · ${activeTierAccounts.size} 个活跃邮箱",
                         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 9.dp),
                         action = if (totalAccounts == 0) "添加账号" else "邮箱库",
                         onClick = onNavigateToAccounts
@@ -720,10 +755,20 @@ fun InboxScreen(
                     )
                 }
 
-                // Quick filter pills (Unified P0) or Folder switcher (Account scope)
+                // Quick filter pills (Unified Primary + Active) or Folder switcher (Account scope)
                 if (searchQuery.isBlank() && !inSelectionMode) {
                     when (scope) {
                         InboxScope.UnifiedP0 -> {
+                            ZmailSegmentedTabs(
+                                tabs = HomeTierFilter.entries.map { it.displayName },
+                                selectedIndex = HomeTierFilter.entries.indexOf(homeTier).coerceAtLeast(0),
+                                onSelect = { idx ->
+                                    val chosen = HomeTierFilter.entries[idx]
+                                    if (chosen != homeTier) onDismissReader()
+                                    viewModel.selectHomeTier(chosen)
+                                },
+                                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp)
+                            )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -820,20 +865,22 @@ fun InboxScreen(
                     val emptyTitle = when {
                         searchQuery.isNotBlank() -> "未找到匹配邮件"
                         totalAccounts == 0 -> "暂无邮件"
-                        scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.UNREAD -> "所有主力邮件都已读"
+                        scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.UNREAD -> "当前视图没有未读邮件"
                         scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.OTP -> "暂无验证码邮件"
                         scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.STARRED -> "暂无星标邮件"
                         else -> "收件箱干干净净"
                     }
                     val emptySubtitle = when {
                         searchQuery.isNotBlank() -> "换个关键词试试，或清空搜索查看全部邮件"
-                        totalAccounts == 0 -> "添加主力账号后，在这里统一查看邮件和验证码。"
+                        totalAccounts == 0 -> "添加主要或活跃邮箱后，在这里统一查看邮件和验证码。"
                         scope is InboxScope.Group -> "下拉刷新同步「${(scope as InboxScope.Group).groupName}」最新邮件"
                         scope is InboxScope.Account -> "下拉刷新同步 ${(scope as InboxScope.Account).folderName} 邮件"
                         scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.UNREAD -> "已处理完所有未读邮件，下拉可刷新新邮件"
                         scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.OTP -> "收到的包含验证码的邮件会自动出现在这里"
                         scope is InboxScope.UnifiedP0 && p0Filter == P0QuickFilter.STARRED -> "点击邮件右侧星标按钮可收藏重要邮件"
-                        else -> "点击右上角刷新同步 P0 主力账号最新邮件"
+                        scope is InboxScope.UnifiedP0 && homeTier == HomeTierFilter.PRIMARY -> "点击右上角刷新同步 P0 主要邮箱最新邮件"
+                        scope is InboxScope.UnifiedP0 && homeTier == HomeTierFilter.ACTIVE -> "点击右上角刷新同步 P1 活跃邮箱最新邮件"
+                        else -> "点击右上角刷新同步主要与活跃邮箱最新邮件"
                     }
                     ZmailEmptyState(
                         icon = Icons.Default.Inbox,
@@ -972,7 +1019,11 @@ fun InboxScreen(
 
     if (showMarkAllReadDialog) {
         val targetLabel = when (val s = scope) {
-            InboxScope.UnifiedP0 -> "主力收件箱"
+            InboxScope.UnifiedP0 -> when (homeTier) {
+                HomeTierFilter.ALL -> "收件箱（主要+活跃）"
+                HomeTierFilter.PRIMARY -> "主要邮箱"
+                HomeTierFilter.ACTIVE -> "活跃邮箱"
+            }
             is InboxScope.Group -> "分组「${s.groupName}」"
             is InboxScope.Account -> "${s.email} · ${s.folderName}"
         }
@@ -1228,41 +1279,40 @@ private fun SidebarGroupRow(
                         size = 38.dp,
                         onClick = { menuExpanded = true }
                     )
-                    DropdownMenu(
+                    ZmailDropdownMenu(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        containerColor = colors.card
+                        onDismissRequest = { menuExpanded = false }
                     ) {
-                        DropdownMenuItem(
-                            text = { Text("立即同步") },
-                            leadingIcon = { Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        ZmailDropdownMenuItem(
+                            text = "立即同步",
+                            leadingIcon = Icons.Default.Sync,
                             onClick = {
                                 menuExpanded = false
                                 onSync()
                             }
                         )
                         if (node.depth < 2) {
-                            DropdownMenuItem(
-                                text = { Text("新建子分组") },
-                                leadingIcon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            ZmailDropdownMenuItem(
+                                text = "新建子分组",
+                                leadingIcon = Icons.Default.CreateNewFolder,
                                 onClick = {
                                     menuExpanded = false
                                     onCreateChild()
                                 }
                             )
                         }
-                        DropdownMenuItem(
-                            text = { Text("重命名") },
-                            leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        ZmailDropdownMenuItem(
+                            text = "重命名",
+                            leadingIcon = Icons.Default.DriveFileRenameOutline,
                             onClick = {
                                 menuExpanded = false
                                 onRename()
                             }
                         )
                         if (node.siblingIndex > 0) {
-                            DropdownMenuItem(
-                                text = { Text("上移") },
-                                leadingIcon = { Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            ZmailDropdownMenuItem(
+                                text = "上移",
+                                leadingIcon = Icons.Default.ArrowUpward,
                                 onClick = {
                                     menuExpanded = false
                                     onMoveUp()
@@ -1270,9 +1320,9 @@ private fun SidebarGroupRow(
                             )
                         }
                         if (node.siblingIndex < node.siblingCount - 1) {
-                            DropdownMenuItem(
-                                text = { Text("下移") },
-                                leadingIcon = { Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                            ZmailDropdownMenuItem(
+                                text = "下移",
+                                leadingIcon = Icons.Default.ArrowDownward,
                                 onClick = {
                                     menuExpanded = false
                                     onMoveDown()
@@ -1280,9 +1330,11 @@ private fun SidebarGroupRow(
                             )
                         }
                         if (g.id != 1L) {
-                            DropdownMenuItem(
-                                text = { Text("删除分组", color = colors.rose) },
-                                leadingIcon = { Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = colors.rose, modifier = Modifier.size(18.dp)) },
+                            ZmailDropdownDivider()
+                            ZmailDropdownMenuItem(
+                                text = "删除分组",
+                                leadingIcon = Icons.Default.DeleteOutline,
+                                destructive = true,
                                 onClick = {
                                     menuExpanded = false
                                     onDelete()

@@ -211,7 +211,7 @@ private fun BackgroundSync(settings: ZmailSettingsSnapshot, viewModel: SettingsV
         pendingSyncInterval = null
     }
     NotificationLink()
-    ZmailSectionCard(title = "后台同步", subtitle = "仅同步主力账号，实际时间由 Android 调度。") {
+    ZmailSectionCard(title = "后台同步", subtitle = "仅同步主要账号，实际时间由 Android 调度。") {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically

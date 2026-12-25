@@ -7,7 +7,7 @@
 面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
-  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.0"><img alt="Release 0.5.0" src="https://img.shields.io/badge/release-0.5.0-237A57?style=flat-square"></a>
+  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.1"><img alt="Release 0.5.1" src="https://img.shields.io/badge/release-0.5.1-237A57?style=flat-square"></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-2563EB?style=flat-square">
   <img alt="Kotlin 2.1.21" src="https://img.shields.io/badge/Kotlin-2.1.21-7541CB?style=flat-square">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-1D4ED8?style=flat-square">
@@ -46,10 +46,10 @@
 
 ## 快速上手
 
-**[下载 Mailtavi lite 0.5.0 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.0/Mailtavi-lite-0.5.0.apk)** · [v0.5.0 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.0) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.0/Mailtavi-lite-0.5.0.apk.sha256) · [0.5.0 回归报告](docs/0.5.0-regression.md) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.1 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk)** · [v0.5.1 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.1) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk.sha256) · [0.5.0 回归报告](docs/0.5.0-regression.md) · [自行构建](#从源码构建)
 
 > [!IMPORTANT]
-> **`0.5.0`（`versionCode = 5`）正式版与旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1)（Android Debug 签名）使用不同签名，无法直接覆盖安装。** 升级前请先在旧版「设置 → 数据与备份」导出 `.zmailbak`（按需勾选密码 / Refresh Token）；**备份不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**，请提前另存重要附件、草稿和待发邮件，再卸载旧版、安装 `0.5.0` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
+> **`0.5.1`（`versionCode = 6`）与 `0.5.0` 使用同一正式签名证书，可直接覆盖升级。** 与旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1)（Android Debug 签名）异签，无法直接覆盖安装。从旧预览版升级前请先导出 `.zmailbak`（按需勾选密码 / Refresh Token）；**备份不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**，请提前另存重要附件、草稿和待发邮件，再卸载旧版、安装 `0.5.1` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
 
 1. **添加邮箱**：打开「邮箱库」，点击右下角 `+` →「添加单个账号」，选择服务商并填入授权信息，测试连接通过后保存。
 2. **设置主力账号**：将常用邮箱设为 **P0 主力**，回到「收件箱」下拉刷新即可统一收信；其他账号可从邮箱库随时打开。

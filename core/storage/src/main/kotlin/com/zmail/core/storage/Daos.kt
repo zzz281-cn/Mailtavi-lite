@@ -249,6 +249,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE sync_tier = 'P0_PINNED' ORDER BY email ASC")
     fun observePinnedAccounts(): Flow<List<AccountEntity>>
 
+    @Query("SELECT * FROM accounts WHERE sync_tier = 'P1_ACTIVE' ORDER BY email ASC")
+    fun observeActiveTierAccounts(): Flow<List<AccountEntity>>
+
     @Query("SELECT * FROM accounts WHERE status = 'ACTIVE' ORDER BY CASE sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END, email ASC")
     fun observeAllActiveAccounts(): Flow<List<AccountEntity>>
 
@@ -449,6 +452,78 @@ interface MessageDao {
 
     @Query(
         """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier IN (:tiers)
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingUnifiedInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier IN (:tiers)
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingUnreadInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier IN (:tiers)
+          AND m.extracted_otp IS NOT NULL
+          AND m.extracted_otp != ''
+        ORDER BY m.date_utc DESC
+        """
+    )
+    fun pagingOtpInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+
+    @Query(
+        """
+        SELECT COUNT(*)
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier IN (:tiers)
+        """
+    )
+    fun observeUnreadCountByTiers(tiers: List<String>): Flow<Int>
+
+    @Query(
+        """
         SELECT COUNT(*)
         FROM messages m
         INNER JOIN accounts a ON a.id = m.account_id
@@ -600,6 +675,21 @@ interface MessageDao {
 
     @Query("UPDATE messages SET body_state = 'NONE' WHERE id IN (:messageIds)")
     suspend fun resetBodyStateForIds(messageIds: List<Long>)
+
+    @Query(
+        """
+        SELECT m.id, m.account_id
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0
+          AND m.is_local_archived = 0
+          AND m.is_seen = 0
+          AND f.role = 'INBOX'
+          AND a.sync_tier IN (:tiers)
+        """
+    )
+    suspend fun getUnreadMessagePairsByTiers(tiers: List<String>): List<MessageAccountPair>
 
     @Query(
         """

@@ -48,10 +48,16 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.outlined.Label
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -59,6 +65,7 @@ import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.UploadFile
@@ -75,8 +82,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -130,6 +135,9 @@ import com.zmail.core.designsystem.ZmailBanner
 import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailCleanTextField
+import com.zmail.core.designsystem.ZmailDropdownDivider
+import com.zmail.core.designsystem.ZmailDropdownMenu
+import com.zmail.core.designsystem.ZmailDropdownMenuItem
 import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailMessageEffect
@@ -225,27 +233,28 @@ fun AccountsScreen(
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "添加账号")
                     }
-                    DropdownMenu(expanded = fabExpanded, onDismissRequest = { fabExpanded = false }) {
-                        DropdownMenuItem(
-                            text = { Text("添加单个账号") },
-                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    ZmailDropdownMenu(expanded = fabExpanded, onDismissRequest = { fabExpanded = false }) {
+                        ZmailDropdownMenuItem(
+                            text = "添加单个账号",
+                            leadingIcon = Icons.Default.Add,
                             onClick = {
                                 fabExpanded = false
                                 viewModel.clearTestResult()
                                 showAddSheet = true
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("批量导入账号") },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null) },
+                        ZmailDropdownMenuItem(
+                            text = "批量导入账号",
+                            leadingIcon = Icons.AutoMirrored.Filled.PlaylistAdd,
                             onClick = {
                                 fabExpanded = false
                                 showImportSheet = true
                             }
                         )
-                        DropdownMenuItem(
-                            text = { Text("管理分组与代理") },
-                            leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                        ZmailDropdownDivider()
+                        ZmailDropdownMenuItem(
+                            text = "管理分组与代理",
+                            leadingIcon = Icons.Outlined.Folder,
                             onClick = {
                                 fabExpanded = false
                                 showGroupDialog = true
@@ -299,10 +308,12 @@ fun AccountsScreen(
                                 TextButton(onClick = { more = true }, contentPadding = PaddingValues(0.dp)) {
                                     Text("更多", color = colors.primary)
                                 }
-                                DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                                ZmailDropdownMenu(expanded = more, onDismissRequest = { more = false }) {
                                     actions.drop(visible).forEach { (title, perform) ->
-                                        DropdownMenuItem(
-                                            text = { Text(title, color = if (title == "删除") colors.rose else colors.inkPrimary) },
+                                        if (title == "删除") ZmailDropdownDivider()
+                                        ZmailDropdownMenuItem(
+                                            text = title,
+                                            destructive = title == "删除",
                                             onClick = { more = false; perform() }
                                         )
                                     }
@@ -461,7 +472,7 @@ fun AccountsScreen(
                                     MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
                                         viewModel.selectQuickViewAll()
                                     }
-                                    MailboxMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                    MailboxMetric("主要 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
                                         viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
                                     }
                                 }
@@ -482,7 +493,7 @@ fun AccountsScreen(
                                 MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
                                     viewModel.selectQuickViewAll()
                                 }
-                                MailboxMetric("主力 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                MailboxMetric("主要 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
                                     viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
                                 }
                                 MailboxMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
@@ -689,16 +700,11 @@ fun AccountsScreen(
                                             )
                                         }
                                     }
-                                    DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                                    ZmailDropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
                                         AccountSortMode.entries.forEach { mode ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = mode.displayName,
-                                                        color = if (filter.sortMode == mode) colors.primary else colors.inkPrimary,
-                                                        fontWeight = if (filter.sortMode == mode) FontWeight.SemiBold else FontWeight.Normal
-                                                    )
-                                                },
+                                            ZmailDropdownMenuItem(
+                                                text = mode.displayName,
+                                                selected = filter.sortMode == mode,
                                                 onClick = {
                                                     viewModel.setSortMode(mode)
                                                     showSortMenu = false
@@ -1413,7 +1419,7 @@ private fun MultiFilterSheet(
                     onClick = { onSelectTier(null) }
                 )
                 ZmailFilterPill(
-                    label = "P0 主力 (${counts.p0Count})",
+                    label = "P0 主要 (${counts.p0Count})",
                     selected = filter.tier == SyncTier.P0_PINNED,
                     onClick = { onSelectTier(if (filter.tier == SyncTier.P0_PINNED) null else SyncTier.P0_PINNED) }
                 )
@@ -1636,7 +1642,7 @@ private fun AccountCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     val (tierBg, tierFg, tierLabel) = when (tier) {
-                        SyncTier.P0_PINNED -> Triple(colors.primarySoft, colors.primary, "P0 主力")
+                        SyncTier.P0_PINNED -> Triple(colors.primarySoft, colors.primary, "P0 主要")
                         SyncTier.P1_ACTIVE -> Triple(colors.indigoSoft, colors.indigo, "P1 活跃")
                         SyncTier.P2_DORMANT -> Triple(colors.surfaceSoft, colors.inkSecondary, "P2 冷备")
                     }
@@ -1711,29 +1717,64 @@ private fun AccountCard(
                     IconButton(onClick = { expanded = true }) {
                         Icon(Icons.Default.MoreVert, "邮箱操作", tint = colors.inkSecondary)
                     }
-                    DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                        val actions = buildList<Pair<String, () -> Unit>> {
-                            add("复制邮箱" to {
+                    ZmailDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                        val isDisabled = status == AccountStatus.DISABLED
+                        ZmailDropdownMenuItem(
+                            text = "复制邮箱",
+                            leadingIcon = Icons.Default.ContentCopy,
+                            onClick = {
+                                expanded = false
                                 context.getSystemService(ClipboardManager::class.java)
                                     ?.setPrimaryClip(ClipData.newPlainText("邮箱地址", item.email))
-                                Unit
-                            })
-                            add("分享邮箱" to onShare)
-                            add("转发日志" to onLogs)
-                            if (status != AccountStatus.DISABLED) add("同步此邮箱" to onSync)
-                            add((if (status == AccountStatus.DISABLED) "启用账号" else "停用账号") to onToggle)
-                            if (item.protocol == "OUTLOOK_GRAPH") {
-                                add((if (item.autoRenew) "移出自动授权" else "加入自动授权") to onRenew)
                             }
-                            add("编辑账号" to onEditLogin)
-                            add("别名与备注" to onEditMeta)
-                            add("删除账号" to onDelete)
+                        )
+                        ZmailDropdownMenuItem(
+                            text = "分享邮箱",
+                            leadingIcon = Icons.Default.Share,
+                            onClick = { expanded = false; onShare() }
+                        )
+                        ZmailDropdownMenuItem(
+                            text = "转发日志",
+                            leadingIcon = Icons.Default.History,
+                            onClick = { expanded = false; onLogs() }
+                        )
+                        if (!isDisabled) {
+                            ZmailDropdownMenuItem(
+                                text = "同步此邮箱",
+                                leadingIcon = Icons.Default.Sync,
+                                onClick = { expanded = false; onSync() }
+                            )
                         }
-                        actions.forEach { (label, action) ->
-                            DropdownMenuItem(text = {
-                                Text(label, color = if (label == "删除账号") colors.rose else colors.inkPrimary)
-                            }, onClick = { expanded = false; action() })
+                        ZmailDropdownMenuItem(
+                            text = if (isDisabled) "启用账号" else "停用账号",
+                            leadingIcon = if (isDisabled) Icons.Default.CheckCircle else Icons.Default.Block,
+                            onClick = { expanded = false; onToggle() }
+                        )
+                        if (item.protocol == "OUTLOOK_GRAPH") {
+                            ZmailDropdownMenuItem(
+                                text = if (item.autoRenew) "移出自动授权" else "加入自动授权",
+                                leadingIcon = Icons.Default.Key,
+                                onClick = { expanded = false; onRenew() }
+                            )
                         }
+                        ZmailDropdownDivider()
+                        ZmailDropdownMenuItem(
+                            text = "编辑账号",
+                            leadingIcon = Icons.Default.Edit,
+                            onClick = { expanded = false; onEditLogin() }
+                        )
+                        ZmailDropdownMenuItem(
+                            text = "别名与备注",
+                            leadingIcon = Icons.Default.DriveFileRenameOutline,
+                            onClick = { expanded = false; onEditMeta() }
+                        )
+                        ZmailDropdownDivider()
+                        ZmailDropdownMenuItem(
+                            text = "删除账号",
+                            leadingIcon = Icons.Default.DeleteOutline,
+                            destructive = true,
+                            onClick = { expanded = false; onDelete() }
+                        )
                     }
                 }
             }
@@ -2472,7 +2513,7 @@ private fun EditAccountLoginSheetContent(
                 Text("新邮件通知", Modifier.weight(1f))
                 androidx.compose.material3.Switch(checked = alerts, onCheckedChange = { alerts = it })
             }
-            Text("跟随全局后台同步与系统通知权限，仅主力 P0 邮箱会定期收信。",
+            Text("跟随全局后台同步与系统通知权限，仅主要 P0 邮箱会定期收信。",
                 style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
         }
         ZmailCleanTextField(displayName, { displayName = it }, "发件人昵称")
@@ -2481,10 +2522,14 @@ private fun EditAccountLoginSheetContent(
                 Text("所属分组 · ${groups.firstOrNull { it.id == groupId }?.name.orEmpty()}", Modifier.weight(1f))
                 Icon(Icons.Default.KeyboardArrowDown, null)
             }
-            DropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
+            ZmailDropdownMenu(expanded = groupMenu, onDismissRequest = { groupMenu = false }) {
                 flattenGroupTree(groups).forEach { (g, depth) ->
-                    DropdownMenuItem(text = { Text("${"└".repeat(depth)}${g.name}") },
-                        onClick = { groupId = g.id; groupMenu = false })
+                    ZmailDropdownMenuItem(
+                        text = "${"└".repeat(depth)}${g.name}",
+                        selected = g.id == groupId,
+                        leadingIcon = Icons.Outlined.Folder,
+                        onClick = { groupId = g.id; groupMenu = false }
+                    )
                 }
             }
         }
@@ -3216,10 +3261,14 @@ private fun MoveMailboxes(
                     Text(destination?.name?.let { "移至「$it」" } ?: "选择目标分组", modifier = Modifier.weight(1f))
                     Icon(Icons.Default.KeyboardArrowDown, null)
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                ZmailDropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     targets.forEach { (group, depth) ->
-                        DropdownMenuItem(text = { Text("${"└".repeat(depth)}${group.name}") },
-                            onClick = { destinationId = group.id; menu = false })
+                        ZmailDropdownMenuItem(
+                            text = "${"└".repeat(depth)}${group.name}",
+                            selected = group.id == destinationId,
+                            leadingIcon = Icons.Outlined.Folder,
+                            onClick = { destinationId = group.id; menu = false }
+                        )
                     }
                 }
             }

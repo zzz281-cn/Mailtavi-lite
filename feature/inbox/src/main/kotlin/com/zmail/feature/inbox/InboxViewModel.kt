@@ -35,6 +35,19 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+enum class HomeTierFilter(val displayName: String) {
+    ALL("全部"),
+    PRIMARY("主要邮箱"),
+    ACTIVE("活跃邮箱");
+
+    val tierNames: List<String>
+        get() = when (this) {
+            ALL -> listOf("P0_PINNED", "P1_ACTIVE")
+            PRIMARY -> listOf("P0_PINNED")
+            ACTIVE -> listOf("P1_ACTIVE")
+        }
+}
+
 enum class P0QuickFilter(val displayName: String) {
     INBOX("全部"),
     UNREAD("未读"),
@@ -68,6 +81,9 @@ class InboxViewModel @Inject constructor(
     private val _scope = MutableStateFlow<InboxScope>(InboxScope.UnifiedP0)
     val scope: StateFlow<InboxScope> = _scope.asStateFlow()
 
+    private val _homeTier = MutableStateFlow(HomeTierFilter.ALL)
+    val homeTier: StateFlow<HomeTierFilter> = _homeTier.asStateFlow()
+
     private val _p0Filter = MutableStateFlow(P0QuickFilter.INBOX)
     val p0Filter: StateFlow<P0QuickFilter> = _p0Filter.asStateFlow()
 
@@ -83,6 +99,10 @@ class InboxViewModel @Inject constructor(
         .observePinnedAccounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val activeTierAccounts: StateFlow<List<AccountEntity>> = database.accountDao()
+        .observeActiveTierAccounts()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val groups: StateFlow<List<GroupWithCount>> = database.groupDao()
         .observeGroupsWithCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -91,8 +111,9 @@ class InboxViewModel @Inject constructor(
         .observeTotalCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    val p0UnreadCount: StateFlow<Int> = database.messageDao()
-        .observeP0UnreadCount()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val p0UnreadCount: StateFlow<Int> = _homeTier
+        .flatMapLatest { tier -> database.messageDao().observeUnreadCountByTiers(tier.tierNames) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -106,17 +127,18 @@ class InboxViewModel @Inject constructor(
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val messages: Flow<PagingData<MessageListItem>> = combine(
         _scope,
+        _homeTier,
         _p0Filter,
         _searchQuery.debounce { if (it.isBlank()) 0L else 300L }.distinctUntilChanged(),
         groups
-    ) { currentScope, quickFilter, query, allGroups ->
+    ) { currentScope, tierFilter, quickFilter, query, allGroups ->
         val expandedGroupIds = if (currentScope is InboxScope.Group) {
             SidebarGroupTreeHelper.expandDescendantIds(currentScope.groupId, allGroups)
         } else emptyList()
-        Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, Unit)
+        Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, tierFilter)
     }
         .distinctUntilChanged()
-        .flatMapLatest { (triple, expandedGroupIds, _) ->
+        .flatMapLatest { (triple, expandedGroupIds, tierFilter) ->
             val (currentScope, quickFilter, query) = triple
             Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
                 val trimmed = query.trim()
@@ -127,9 +149,9 @@ class InboxViewModel @Inject constructor(
                 } else {
                     when (currentScope) {
                         InboxScope.UnifiedP0 -> when (quickFilter) {
-                            P0QuickFilter.INBOX -> database.messageDao().pagingUnifiedP0Inbox()
-                            P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadP0Inbox()
-                            P0QuickFilter.OTP -> database.messageDao().pagingOtpP0Inbox()
+                            P0QuickFilter.INBOX -> database.messageDao().pagingUnifiedInboxByTiers(tierFilter.tierNames)
+                            P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadInboxByTiers(tierFilter.tierNames)
+                            P0QuickFilter.OTP -> database.messageDao().pagingOtpInboxByTiers(tierFilter.tierNames)
                             P0QuickFilter.STARRED -> database.messageDao().pagingStarredMessages()
                         }
                         is InboxScope.Group -> database.messageDao().pagingGroupInbox(
@@ -144,6 +166,10 @@ class InboxViewModel @Inject constructor(
             }.flow
         }
         .cachedIn(viewModelScope)
+
+    fun selectHomeTier(tier: HomeTierFilter) {
+        _homeTier.value = tier
+    }
 
     fun selectP0Filter(filter: P0QuickFilter) {
         _p0Filter.value = filter
@@ -204,14 +230,25 @@ class InboxViewModel @Inject constructor(
         viewModelScope.launch {
             when (val current = _scope.value) {
                 InboxScope.UnifiedP0 -> {
-                    val reports = syncCoordinator.syncPinnedAccounts()
+                    val tier = _homeTier.value
+                    val targetIds = when (tier) {
+                        HomeTierFilter.PRIMARY -> pinnedAccounts.value.map { it.id }
+                        HomeTierFilter.ACTIVE -> activeTierAccounts.value.map { it.id }
+                        HomeTierFilter.ALL -> (pinnedAccounts.value + activeTierAccounts.value).map { it.id }
+                    }
+                    val tierName = when (tier) {
+                        HomeTierFilter.PRIMARY -> "主要"
+                        HomeTierFilter.ACTIVE -> "活跃"
+                        HomeTierFilter.ALL -> "主要/活跃"
+                    }
+                    val reports = if (targetIds.isEmpty()) emptyList() else syncCoordinator.syncAccounts(targetIds)
                     val ok = reports.count { it.success }
                     val newCount = reports.sumOf { it.newMessages }
                     _syncMessage.value = when {
-                        reports.isEmpty() -> "当前没有可同步的 P0 主力账号"
-                        ok == 0 -> "同步失败：0/${reports.size} 个主力账号成功"
-                        ok < reports.size -> "已同步 $ok/${reports.size} 个主力账号（${reports.size - ok} 个失败），新增 $newCount 封邮件"
-                        else -> "已同步 $ok/${reports.size} 个主力账号，新增 $newCount 封邮件"
+                        reports.isEmpty() -> "当前没有可同步的${tierName}邮箱"
+                        ok == 0 -> "同步失败：0/${reports.size} 个${tierName}邮箱成功"
+                        ok < reports.size -> "已同步 $ok/${reports.size} 个${tierName}邮箱（${reports.size - ok} 个失败），新增 $newCount 封邮件"
+                        else -> "已同步 $ok/${reports.size} 个${tierName}邮箱，新增 $newCount 封邮件"
                     }
                 }
                 is InboxScope.Account -> {
@@ -371,7 +408,7 @@ class InboxViewModel @Inject constructor(
     fun markCurrentScopeAllRead() {
         viewModelScope.launch {
             val pairs = when (val current = _scope.value) {
-                InboxScope.UnifiedP0 -> database.messageDao().getUnreadP0MessagePairs()
+                InboxScope.UnifiedP0 -> database.messageDao().getUnreadMessagePairsByTiers(_homeTier.value.tierNames)
                 is InboxScope.Group -> {
                     val expandedIds = SidebarGroupTreeHelper.expandDescendantIds(current.groupId, groups.value)
                     database.messageDao().getUnreadGroupMessagePairs(expandedIds.ifEmpty { listOf(current.groupId) })

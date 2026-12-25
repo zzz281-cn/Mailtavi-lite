@@ -67,7 +67,7 @@ object ZmailNotifications {
             "新邮件与验证码",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "P0 主力账号新邮件到达与验证码快捷复制通知"
+            description = "P0 主要账号新邮件到达与验证码快捷复制通知"
         }
         val maintChannel = NotificationChannel(
             CHANNEL_MAINTENANCE,
@@ -241,7 +241,7 @@ class P0SyncWorker(
         val notification = NotificationCompat.Builder(applicationContext, ZmailNotifications.CHANNEL_MAINTENANCE)
             .setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("Mailtavi lite 后台同步")
-            .setContentText("正在处理邮件队列与主力收件箱")
+            .setContentText("正在处理邮件队列与主要收件箱")
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()

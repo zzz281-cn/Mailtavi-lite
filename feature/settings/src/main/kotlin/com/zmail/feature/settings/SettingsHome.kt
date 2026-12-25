@@ -23,7 +23,7 @@ internal enum class PrefPage(val title: String, val keywords: String = "") {
     HOME("设置"),
     APPEARANCE("外观与阅读", "主题 字体 字号 缩放 深色 浅色 夜间"),
     COMPOSING("写信与发送", "撤销 发送 延迟 倒计时 防误发"),
-    SYNC("同步与通知", "推送 后台 间隔 主力 提醒"),
+    SYNC("同步与通知", "推送 后台 间隔 主要 提醒"),
     LOCK("应用锁", "密码 PIN 指纹 安全 生物识别 锁定"),
     IMAGES("图片与隐私", "白名单 远程 外部图片 信任"),
     NETWORK("网络与代理", "并发 限流 socks5 HTTP 全局"),

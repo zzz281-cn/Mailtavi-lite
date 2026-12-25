@@ -10,7 +10,7 @@ enum class SyncTier(
     val backgroundSyncEligible: Boolean
 ) {
     P0_PINNED(
-        displayName = "P0 主力",
+        displayName = "P0 主要",
         defaultHeaderRetention = 500,
         allowsIdle = true,
         backgroundSyncEligible = true

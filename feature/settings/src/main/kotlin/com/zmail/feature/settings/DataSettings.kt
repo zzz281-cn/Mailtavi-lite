@@ -1,9 +1,16 @@
 package com.zmail.feature.settings
 
+import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,18 +20,34 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnLock
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -38,130 +61,681 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCleanTextField
+import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSectionCard
+import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.designsystem.zmailSwitchColors
+import com.zmail.core.model.ProxyType
+import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.storage.ZmailSettingsSnapshot
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun Network(settings: ZmailSettingsSnapshot, viewModel: SettingsViewModel) {
     val colors = ZmailTheme.colors
-    var proxyDraft by remember(settings.globalProxyUrl) { mutableStateOf(settings.globalProxyUrl) }
-    var revealProxy by remember { mutableStateOf(false) }
-    var globalConcurrencyDraft by remember(settings.maxGlobalConcurrency) { mutableFloatStateOf(settings.maxGlobalConcurrency.toFloat()) }
-    var perBucketConcurrencyDraft by remember(settings.maxPerBucketConcurrency) { mutableFloatStateOf(settings.maxPerBucketConcurrency.toFloat()) }
-    ZmailSectionCard(
-        title = "全局代理",
-        subtitle = "先使用账号代理，再查找分组代理，最后使用全局代理。连接失败时不会改用直连。"
-    ) {
-        ZmailCleanTextField(
-            value = proxyDraft,
-            onValueChange = { proxyDraft = it },
-            label = "全局默认代理",
-            placeholder = "socks5h://host:port，留空直连",
-            visualTransformation = if (revealProxy) VisualTransformation.None else PasswordVisualTransformation(),
-            trailingIcon = {
-                TextButton(onClick = { revealProxy = !revealProxy }) {
-                    Text(if (revealProxy) "隐藏" else "显示")
-                }
-            }
-        )
-        Button(
-            onClick = { revealProxy = false; viewModel.saveGlobalProxy(proxyDraft) },
-            shape = RoundedCornerShape(999.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.primary,
-                contentColor = colors.onPrimary
-            ),
-            modifier = Modifier.height(40.dp)
-        ) {
-            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("保存全局代理", style = MaterialTheme.typography.labelLarge)
-        }
+    val context = LocalContext.current
+    val testState by viewModel.proxyTestState.collectAsStateWithLifecycle()
+
+    val hasSavedProxy = settings.globalProxyUrl.isNotBlank()
+    var modeTab by remember(hasSavedProxy) { mutableIntStateOf(if (hasSavedProxy) 1 else 0) }
+    var form by remember(settings.globalProxyUrl) {
+        mutableStateOf(ProxyFormCodec.parseToForm(settings.globalProxyUrl).getOrDefault(ProxyFormState()))
     }
-    ZmailSectionCard(title = "并发连接") {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    var revealPassword by remember { mutableStateOf(false) }
+    var showRawPaste by remember { mutableStateOf(false) }
+    var rawPasteDraft by remember { mutableStateOf("") }
+    var formError by remember { mutableStateOf<String?>(null) }
+
+    var globalConcurrency by remember(settings.maxGlobalConcurrency) { mutableIntStateOf(settings.maxGlobalConcurrency.coerceIn(1, 32)) }
+    var perBucketConcurrency by remember(settings.maxPerBucketConcurrency) { mutableIntStateOf(settings.maxPerBucketConcurrency.coerceIn(1, 8)) }
+
+    // Card 1: Connection Status & Fail-Closed Routing Overview
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = ZmailCardShape,
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "全局最大并发连接",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .background(
+                            if (hasSavedProxy) colors.primarySoft else colors.emeraldSoft,
+                            RoundedCornerShape(13.dp)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (hasSavedProxy) Icons.Default.VpnLock else Icons.Default.Public,
+                        contentDescription = null,
+                        tint = if (hasSavedProxy) colors.primary else colors.emerald,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = if (hasSavedProxy) "全局代理已启用" else "默认直连模式",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkPrimary
+                    )
+                    Text(
+                        text = if (hasSavedProxy) {
+                            ProxyFormCodec.maskedSummary(settings.globalProxyUrl)
+                        } else {
+                            "未配置全局代理，账号将直连邮局"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 ZmailPillBadge(
-                    text = "${globalConcurrencyDraft.toInt()}",
-                    containerColor = colors.primarySoft,
-                    contentColor = colors.primary
+                    text = if (hasSavedProxy) "Fail-Closed" else "直连",
+                    containerColor = if (hasSavedProxy) colors.primarySoft else colors.emeraldSoft,
+                    contentColor = if (hasSavedProxy) colors.primary else colors.emerald
                 )
             }
-            Slider(
-                value = globalConcurrencyDraft,
-                onValueChange = { globalConcurrencyDraft = it },
-                onValueChangeFinished = {
-                    viewModel.saveConcurrency(globalConcurrencyDraft.toInt(), perBucketConcurrencyDraft.toInt())
-                },
-                valueRange = 1f..32f,
-                steps = 30,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.primary,
-                    activeTrackColor = colors.primary,
-                    inactiveTrackColor = colors.surfaceSoft
+            HorizontalDivider(color = colors.cardBorder)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf("账号代理", "分组代理", "全局默认").forEachIndexed { idx, step ->
+                        if (idx > 0) {
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (idx == 2 && hasSavedProxy) colors.primarySoft else colors.surfaceSoft
+                        ) {
+                            Text(
+                                text = step,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (idx == 2 && hasSavedProxy) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (idx == 2 && hasSavedProxy) colors.primary else colors.inkSecondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "按以上优先级匹配出口；代理失败时强制阻断连接，绝不静默回退直连。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
                 )
-            )
+            }
         }
+    }
+
+    // Card 2: Global Proxy Configuration
+    ZmailSectionCard(title = "全局代理配置") {
+        ZmailSegmentedTabs(
+            tabs = listOf("默认直连", "全局代理"),
+            selectedIndex = modeTab,
+            onSelect = { idx ->
+                modeTab = idx
+                formError = null
+                viewModel.clearProxyTestState()
+            }
+        )
+
+        if (modeTab == 0) {
+            Text(
+                text = "当前未启用全局默认代理。已单独设置「账号代理」或「分组代理」的邮箱仍会按各自配置走代理出口。",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary
+            )
+            if (hasSavedProxy) {
+                Button(
+                    onClick = { viewModel.saveGlobalProxy("") },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary
+                    ),
+                    modifier = Modifier.fillMaxWidth().height(42.dp)
+                ) {
+                    Text("切换为默认直连", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        } else {
+            // Protocol selector pills
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    val protocols = listOf(
+                        ProxyType.SOCKS5H to "SOCKS5H (推荐)",
+                        ProxyType.SOCKS5 to "SOCKS5",
+                        ProxyType.HTTP to "HTTP"
+                    )
+                    protocols.forEach { (type, label) ->
+                        ZmailFilterPill(
+                            label = label,
+                            selected = form.protocol == type,
+                            onClick = {
+                                val oldDefault = if (form.protocol == ProxyType.HTTP) "8080" else "1080"
+                                val newDefault = if (type == ProxyType.HTTP) "8080" else "1080"
+                                val nextPort = if (form.port.isBlank() || form.port == oldDefault) newDefault else form.port
+                                form = form.copy(protocol = type, port = nextPort)
+                                formError = null
+                                viewModel.clearProxyTestState()
+                            }
+                        )
+                    }
+                }
+                Text(
+                    text = when (form.protocol) {
+                        ProxyType.SOCKS5H -> "由代理端远程解析域名，避免本地 DNS 泄漏。"
+                        ProxyType.SOCKS5 -> "标准 SOCKS5 代理，本地解析目标域名后建连。"
+                        ProxyType.HTTP -> "通过 HTTP CONNECT 隧道转发 IMAP / SMTP / Graph 流量。"
+                        ProxyType.DIRECT -> ""
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+            }
+
+            // Host & Port
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ZmailCleanTextField(
+                    value = form.host,
+                    onValueChange = {
+                        form = form.copy(host = it)
+                        formError = null
+                        viewModel.clearProxyTestState()
+                    },
+                    label = "主机地址",
+                    placeholder = "127.0.0.1",
+                    modifier = Modifier.weight(1.7f)
+                )
+                ZmailCleanTextField(
+                    value = form.port,
+                    onValueChange = { input ->
+                        if (input.length <= 5 && input.all(Char::isDigit)) {
+                            form = form.copy(port = input)
+                            formError = null
+                            viewModel.clearProxyTestState()
+                        }
+                    },
+                    label = "端口",
+                    placeholder = if (form.protocol == ProxyType.HTTP) "8080" else "1080",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Auth fields
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ZmailCleanTextField(
+                    value = form.username,
+                    onValueChange = {
+                        form = form.copy(username = it)
+                        formError = null
+                    },
+                    label = "用户名（可选）",
+                    placeholder = "支持 {mail}",
+                    modifier = Modifier.weight(1f)
+                )
+                ZmailCleanTextField(
+                    value = form.password,
+                    onValueChange = {
+                        form = form.copy(password = it)
+                        formError = null
+                    },
+                    label = "密码（可选）",
+                    visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { revealPassword = !revealPassword }) {
+                            Icon(
+                                imageVector = if (revealPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (revealPassword) "隐藏密码" else "显示密码",
+                                tint = colors.inkSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // Helper pills
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceSoft,
+                    onClick = {
+                        if ("{mail}" !in form.username) {
+                            val sep = if (form.username.isBlank() || form.username.endsWith('.') || form.username.endsWith('-')) "" else "."
+                            form = form.copy(username = "${form.username}${sep}{mail}")
+                        }
+                    }
+                ) {
+                    Text(
+                        text = "+ 插入 {mail}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = colors.surfaceSoft,
+                    onClick = {
+                        val cm = context.getSystemService(ClipboardManager::class.java)
+                        val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty().trim()
+                        if (clip.isEmpty()) {
+                            formError = "剪贴板为空"
+                        } else {
+                            ProxyFormCodec.parseToForm(clip)
+                                .onSuccess { parsed ->
+                                    form = parsed
+                                    formError = null
+                                    viewModel.clearProxyTestState()
+                                }
+                                .onFailure { err ->
+                                    formError = "剪贴板内容无法识别为代理地址：${err.message}"
+                                }
+                        }
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.ContentPaste, contentDescription = null, tint = colors.inkSecondary, modifier = Modifier.size(13.dp))
+                        Text("从剪贴板解析", style = MaterialTheme.typography.labelMedium, color = colors.inkPrimary)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (showRawPaste) colors.primarySoft else colors.surfaceSoft,
+                    onClick = { showRawPaste = !showRawPaste }
+                ) {
+                    Text(
+                        text = if (showRawPaste) "收起链接框" else "粘贴链接",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (showRawPaste) colors.primary else colors.inkPrimary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = showRawPaste) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ZmailCleanTextField(
+                        value = rawPasteDraft,
+                        onValueChange = { rawPasteDraft = it },
+                        label = "完整代理链接",
+                        placeholder = "socks5h://user.{mail}:pass@host:port",
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            ProxyFormCodec.parseToForm(rawPasteDraft)
+                                .onSuccess { parsed ->
+                                    form = parsed
+                                    formError = null
+                                    showRawPaste = false
+                                    rawPasteDraft = ""
+                                    viewModel.clearProxyTestState()
+                                }
+                                .onFailure { err ->
+                                    formError = err.message ?: "代理链接格式无效"
+                                }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.primary),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                    ) {
+                        Text("填入", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            // Dynamic {mail} preview
+            if ("{mail}" in form.username) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceSoft
+                ) {
+                    Text(
+                        text = "动态会话示例：lin@qq.com → ${ProxyTemplateResolver.expandMailPlaceholder(form.username, "lin@qq.com")}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Inline error or live test result banner
+            val inlineErr = formError
+            if (inlineErr != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.roseSoft
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = colors.rose, modifier = Modifier.size(16.dp))
+                        Text(inlineErr, style = MaterialTheme.typography.bodySmall, color = colors.rose)
+                    }
+                }
+            } else if (testState.testing || testState.success != null) {
+                val bg = when {
+                    testState.testing -> colors.primarySoft
+                    testState.success == true -> colors.emeraldSoft
+                    else -> colors.roseSoft
+                }
+                val fg = when {
+                    testState.testing -> colors.primary
+                    testState.success == true -> colors.emerald
+                    else -> colors.rose
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = bg
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (testState.testing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = fg
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (testState.success == true) Icons.Default.CheckCircle else Icons.Default.ErrorOutline,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(testState.detail, style = MaterialTheme.typography.bodySmall, color = fg)
+                    }
+                }
+            }
+
+            // Action row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        ProxyFormCodec.formatToUrl(form)
+                            .onSuccess { url ->
+                                formError = null
+                                viewModel.testGlobalProxy(url)
+                            }
+                            .onFailure { err ->
+                                formError = err.message ?: "请检查代理配置"
+                            }
+                    },
+                    enabled = !testState.testing,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, colors.cardBorder),
+                    modifier = Modifier.weight(1f).height(42.dp)
+                ) {
+                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("测试连接", style = MaterialTheme.typography.labelLarge)
+                }
+                Button(
+                    onClick = {
+                        ProxyFormCodec.formatToUrl(form)
+                            .onSuccess { url ->
+                                formError = null
+                                revealPassword = false
+                                viewModel.saveGlobalProxy(url)
+                            }
+                            .onFailure { err ->
+                                formError = err.message ?: "请检查代理配置"
+                            }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.primary,
+                        contentColor = colors.onPrimary
+                    ),
+                    modifier = Modifier.weight(1f).height(42.dp)
+                ) {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("保存代理", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+    }
+
+    // Card 3: Concurrency & Rate Limits (Presets + Steppers + Dot-free Sliders)
+    ZmailSectionCard(title = "并发连接与限流") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                Triple("轻量 5/2", 5, 2),
+                Triple("均衡 10/3", 10, 3),
+                Triple("高速 20/5", 20, 5)
+            ).forEach { (label, g, b) ->
+                ZmailFilterPill(
+                    label = label,
+                    selected = globalConcurrency == g && perBucketConcurrency == b,
+                    onClick = {
+                        globalConcurrency = g
+                        perBucketConcurrency = b
+                        viewModel.saveConcurrency(g, b)
+                    }
+                )
+            }
+        }
+
+        ConcurrencyControlRow(
+            title = "全局最大并发",
+            subtitle = "同时收发同步的账号总数上限",
+            value = globalConcurrency,
+            range = 1..32,
+            onValueChange = { globalConcurrency = it },
+            onValueCommit = { viewModel.saveConcurrency(it, perBucketConcurrency) }
+        )
 
         HorizontalDivider(color = colors.cardBorder)
 
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        ConcurrencyControlRow(
+            title = "单出口 / 单邮局并发",
+            subtitle = "同一代理节点或同一邮局上限，防触发风控",
+            value = perBucketConcurrency,
+            range = 1..8,
+            onValueChange = { perBucketConcurrency = it },
+            onValueCommit = { viewModel.saveConcurrency(globalConcurrency, it) }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ConcurrencyControlRow(
+    title: String,
+    subtitle: String,
+    value: Int,
+    range: IntRange,
+    onValueChange: (Int) -> Unit,
+    onValueCommit: (Int) -> Unit
+) {
+    val colors = ZmailTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "单个代理与邮件服务器",
+                    text = title,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
+                    fontWeight = FontWeight.Medium,
+                    color = colors.inkPrimary
                 )
-                ZmailPillBadge(
-                    text = "${perBucketConcurrencyDraft.toInt()}",
-                    containerColor = colors.primarySoft,
-                    contentColor = colors.primary
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
                 )
             }
-            Slider(
-                value = perBucketConcurrencyDraft,
-                onValueChange = { perBucketConcurrencyDraft = it },
-                onValueChangeFinished = {
-                    viewModel.saveConcurrency(globalConcurrencyDraft.toInt(), perBucketConcurrencyDraft.toInt())
-                },
-                valueRange = 1f..8f,
-                steps = 6,
-                colors = SliderDefaults.colors(
-                    thumbColor = colors.primary,
-                    activeTrackColor = colors.primary,
-                    inactiveTrackColor = colors.surfaceSoft
-                )
-            )
+            // Porcelain stepper pill: - value +
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = colors.surfaceSoft,
+                border = BorderStroke(1.dp, colors.cardBorder)
+            ) {
+                Row(
+                    modifier = Modifier.height(34.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val canDec = value > range.first
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canDec) {
+                                val next = (value - 1).coerceIn(range)
+                                onValueChange(next)
+                                onValueCommit(next)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = "减少",
+                            tint = if (canDec) colors.inkPrimary else colors.inkMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    Text(
+                        text = "$value",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = colors.primary,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(28.dp)
+                    )
+                    val canInc = value < range.last
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canInc) {
+                                val next = (value + 1).coerceIn(range)
+                                onValueChange(next)
+                                onValueCommit(next)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "增加",
+                            tint = if (canInc) colors.inkPrimary else colors.inkMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
         }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.toInt().coerceIn(range)) },
+            onValueChangeFinished = { onValueCommit(value) },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+            steps = 0,
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .shadow(2.dp, CircleShape)
+                        .background(colors.card, CircleShape)
+                        .border(2.5.dp, colors.primary, CircleShape)
+                )
+            },
+            track = { sliderState ->
+                SliderDefaults.Track(
+                    sliderState = sliderState,
+                    modifier = Modifier.height(6.dp),
+                    colors = SliderDefaults.colors(
+                        activeTrackColor = colors.primary,
+                        inactiveTrackColor = colors.surfaceSoft
+                    ),
+                    drawStopIndicator = null,
+                    drawTick = { _, _ -> }
+                )
+            }
+        )
     }
 }
 
@@ -250,7 +824,7 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "清理非主力 (P1/P2) 正文缓存",
+                    text = "清理非主要 (P1/P2) 正文缓存",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.inkPrimary
                 )
@@ -259,7 +833,7 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("清理非主力账号缓存？") },
+        title = { Text("清理非主要账号缓存？") },
         text = { Text("清理后，查看这些邮件的正文和附件时需要重新联网下载。") },
         confirmButton = { TextButton(onClick = { confirm = false; viewModel.clearNonP0Cache() }) {
             Text("清理", color = colors.rose)
