@@ -73,17 +73,22 @@ fun zmailAccentGradient(): Brush {
 fun ZmailBanner(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
     content: @Composable RowScope.() -> Unit
 ) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(23.dp), color = Color.Transparent) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(16.dp), color = Color.Transparent) {
         Box(Modifier.fillMaxWidth().background(zmailAccentGradient())
             .then(if (onClick == null) Modifier else Modifier.clickable(onClick = onClick))) {
             Canvas(Modifier.matchParentSize()) {
-                val center = Offset(size.width * .85f, size.height * 1.26f)
-                for (i in 1..5) drawCircle(Color.White.copy(alpha = .105f),
-                    size.height * (.27f + i * .22f), center, style = Stroke(1.dp.toPx()))
+                val center = Offset(size.width * .88f, size.height * 1.45f)
+                for (i in 1..4) drawCircle(Color.White.copy(alpha = .095f),
+                    size.height * (.35f + i * .26f), center, style = Stroke(1.dp.toPx()))
             }
-            Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, content = content)
+            Row(
+                Modifier.fillMaxWidth().padding(contentPadding),
+                verticalAlignment = Alignment.CenterVertically,
+                content = content
+            )
         }
     }
 }
@@ -96,27 +101,43 @@ fun ZmailBrandPanel(
     action: String? = null,
     onClick: (() -> Unit)? = null
 ) {
-    ZmailBanner(modifier, onClick) {
-        BoxWithConstraints(Modifier.fillMaxWidth().padding(8.dp)) {
-            val stacked = maxWidth < (90 + 210 * LocalMailLayout.current.fontScale).dp
+    ZmailBanner(
+        modifier = modifier,
+        onClick = onClick,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+    ) {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth < (240 * LocalMailLayout.current.fontScale).dp
             val actionChip: @Composable () -> Unit = {
                 if (action != null && onClick != null) {
-                    Row(Modifier.background(Color.White.copy(alpha = .16f), RoundedCornerShape(50))
-                        .padding(start = 12.dp, end = 7.dp, top = 9.dp, bottom = 9.dp),
+                    Row(Modifier.background(Color.White.copy(alpha = .18f), RoundedCornerShape(50))
+                        .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
                         verticalAlignment = Alignment.CenterVertically) {
-                        Text(action, style = MaterialTheme.typography.labelMedium, color = Color.White)
-                        Icon(Icons.Rounded.ChevronRight, null, tint = Color.White, modifier = Modifier.size(17.dp))
+                        Text(action, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
+                        Icon(Icons.Rounded.ChevronRight, null, tint = Color.White, modifier = Modifier.size(15.dp))
                     }
                 }
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.background(Color.White, RoundedCornerShape(16.dp)).padding(4.dp)) {
-                    ZmailBrandMark(size = 42.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(Modifier.background(Color.White, RoundedCornerShape(11.dp)).padding(3.dp)) {
+                    ZmailBrandMark(size = 28.dp)
                 }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(title, style = MaterialTheme.typography.titleLarge, color = Color.White)
-                    Text(description, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = .9f))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = .88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (stacked) actionChip()
                 }
                 if (!stacked) actionChip()
@@ -139,12 +160,12 @@ fun RowScope.ZmailMetric(
         alert && count > 0 -> Color.White.copy(alpha = .15f)
         else -> Color.Transparent
     }
-    Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(15.dp), color = bg) {
+    Surface(modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp), color = bg) {
         Column(Modifier.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 2.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(count.toString(), color = fg, style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+            .padding(horizontal = 2.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(count.toString(), color = fg, style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold, maxLines = 1)
-            Text(label, color = fg, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(label, color = fg, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

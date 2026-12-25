@@ -32,8 +32,6 @@ import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -58,6 +56,7 @@ import com.zmail.core.designsystem.ZmailEmptyState
 import com.zmail.core.designsystem.ZmailFilterPill
 import com.zmail.core.designsystem.ZmailIconTile
 import com.zmail.core.designsystem.ZmailMessageEffect
+import com.zmail.core.designsystem.ZmailModalWindow
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSegmentedTabs
 import com.zmail.core.designsystem.ZmailSnackbarHost
@@ -236,19 +235,16 @@ fun MailRulesScreen(
         val actions = MailRuleAction.entries
         val currentAction = actions[actionIdx]
 
-        ModalBottomSheet(
+        ZmailModalWindow(
             onDismissRequest = { showCreateSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 20.dp),
+                    .padding(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("新建推送 / 转发规则", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)

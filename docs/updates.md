@@ -11,7 +11,11 @@
 
 ## 在线升级
 
-将签名后的 APK 和 UTF-8 JSON 清单部署到 HTTPS 服务器。两者都应直接返回 HTTP 200，不使用跳转。清单上限为 64 KiB，APK 上限为 128 MiB。请求遵循全局代理设置。APK 下载需单独点击，下载后还会校验 SHA-256 与清单版本号。
+留空「在线更新源」时，点击「检查更新」会默认请求 GitHub Releases 最新正式版（`https://api.github.com/repos/zzz281-cn/Mailtavi-lite/releases/latest`），优先读取 Release 资产自带的 `sha256` 摘要（缺失时自动回退读取同名 `.sha256` 文件），并在下载后校验 SHA-256、包名、签名证书与更高版本号。
+
+应用内更新支持最多 5 跳的安全 HTTPS 重定向（逐跳校验 HTTPS，禁止降级 HTTP、账号密码和 fragment），可直接下载 GitHub Releases 跳转到 CDN 的安装包。请求遵循全局代理设置。
+
+如需自建更新源，可将签名后的 APK 和 UTF-8 JSON 清单部署到 HTTPS 服务器，清单上限为 256 KiB，APK 上限为 128 MiB：
 
 下面的 PowerShell 示例从已签名文件生成清单。将示例路径、版本和域名换为实际发布值。先上传 APK，再发布清单。
 

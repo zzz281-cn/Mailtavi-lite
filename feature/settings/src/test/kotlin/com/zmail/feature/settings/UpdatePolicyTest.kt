@@ -46,4 +46,63 @@ class UpdatePolicyTest {
         UpdatePolicy.validate(1, 2, true, true, 2)
         UpdatePolicy.validate(1, 2, true, true, null)
     }
+
+    @Test fun parsesGitHubReleaseWithDigestAndSha256Asset() {
+        val hex = "9aea493cf59536a13cf6a655840bc28c498a58ac6b4c0f4dcaa663227312fc5e"
+        val ghJson = """
+            {
+              "tag_name": "v0.5.1",
+              "draft": false,
+              "prerelease": false,
+              "body": "发布说明内容",
+              "assets": [
+                {
+                  "name": "Mailtavi-lite-0.5.1.apk",
+                  "browser_download_url": "https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk",
+                  "digest": "sha256:$hex"
+                },
+                {
+                  "name": "Mailtavi-lite-0.5.1.apk.sha256",
+                  "browser_download_url": "https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk.sha256"
+                }
+              ]
+            }
+        """.trimIndent()
+        val item = UpdatePolicy.parse(ghJson, "com.zmail.app")
+        assertEquals(null, item.code)
+        assertEquals("0.5.1", item.name)
+        assertEquals(hex, item.digest)
+        assertEquals("发布说明内容", item.notes)
+        assertEquals("https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk", item.url)
+        assertEquals("https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/Mailtavi-lite-0.5.1.apk.sha256", item.sha256Url)
+        assertEquals(true, UpdatePolicy.isNewer(item, 5, "0.5.0"))
+        assertEquals(false, UpdatePolicy.isNewer(item, 6, "0.5.1"))
+        assertEquals(false, UpdatePolicy.isNewer(item, 7, "0.6.0"))
+    }
+
+    @Test fun validatesRedirectsAndBlocksHttpDowngrade() {
+        assertEquals(
+            "https://objects.githubusercontent.com/pkg/app.apk",
+            UpdatePolicy.resolveRedirect(
+                "https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.1/app.apk",
+                "https://objects.githubusercontent.com/pkg/app.apk"
+            )
+        )
+        assertEquals(
+            "https://github.com/next/app.apk",
+            UpdatePolicy.resolveRedirect("https://github.com/start/app.apk", "/next/app.apk")
+        )
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.resolveRedirect("https://github.com/start", "http://insecure.example/app.apk")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.resolveRedirect("https://github.com/start", "https://u:p@example.com/app.apk")
+        }
+    }
+
+    @Test fun parsesSha256CompanionFile() {
+        val hex = "9aea493cf59536a13cf6a655840bc28c498a58ac6b4c0f4dcaa663227312fc5e"
+        assertEquals(hex, UpdatePolicy.parseSha256Text("$hex  Mailtavi-lite-0.5.1.apk\n"))
+        assertEquals(null, UpdatePolicy.parseSha256Text("not-a-hash"))
+    }
 }

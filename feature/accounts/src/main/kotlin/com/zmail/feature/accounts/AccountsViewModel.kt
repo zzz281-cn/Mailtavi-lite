@@ -194,6 +194,17 @@ class AccountsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    val accountTagsByAccountId: StateFlow<Map<Long, List<TagEntity>>> = combine(
+        database.tagDao().observeAll(),
+        database.tagDao().observeAllCrossRefs()
+    ) { allTags, refs ->
+        val tagMap = allTags.associateBy { it.id }
+        refs.groupBy { it.accountId }
+            .mapValues { (_, list) ->
+                list.mapNotNull { tagMap[it.tagId] }.sortedBy { it.name.lowercase() }
+            }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val _batchProgress = MutableStateFlow<BatchSyncProgress?>(null)
     val batchProgress: StateFlow<BatchSyncProgress?> = _batchProgress.asStateFlow()
 
@@ -369,12 +380,28 @@ class AccountsViewModel @Inject constructor(
         clearSelection()
     }
 
-    fun createTag(name: String) {
+    fun createTag(name: String, colorHex: String = "#2563EB") {
         val clean = name.trim()
         if (clean.isEmpty()) return
+        val normalizedColor = colorHex.trim().ifBlank { "#2563EB" }
         viewModelScope.launch {
-            val id = database.tagDao().insertIgnore(TagEntity(name = clean))
+            val id = database.tagDao().insertIgnore(TagEntity(name = clean, colorHex = normalizedColor))
             _message.value = if (id == -1L) "标签已存在：$clean" else "已创建标签：$clean"
+        }
+    }
+
+    fun updateTag(tagId: Long, name: String, colorHex: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val normalizedColor = colorHex.trim().ifBlank { "#2563EB" }
+        viewModelScope.launch {
+            val existing = database.tagDao().getByName(clean)
+            if (existing != null && existing.id != tagId) {
+                _message.value = "标签已存在：$clean"
+                return@launch
+            }
+            database.tagDao().updateTag(tagId, clean, normalizedColor)
+            _message.value = "已更新标签：$clean"
         }
     }
 
@@ -408,19 +435,38 @@ class AccountsViewModel @Inject constructor(
         return (acc?.remarks.orEmpty()) to aliases
     }
 
-    fun saveAccountAliasesAndRemarks(accountId: Long, remarks: String, aliasesMultiline: String) {
+    fun saveAccountAliasesAndRemarks(
+        accountId: Long,
+        remarks: String,
+        aliasesMultiline: String,
+        groupId: Long? = null,
+        selectedTagIds: Set<Long>? = null
+    ) {
         viewModelScope.launch {
             val acc = database.accountDao().getById(accountId) ?: return@launch
             database.withTransaction {
-                database.accountDao().update(acc.copy(remarks = remarks.trim(), updatedAt = System.currentTimeMillis()))
+                val targetGroupId = if (groupId != null && database.groupDao().getById(groupId) != null) groupId else acc.groupId
+                database.accountDao().update(
+                    acc.copy(
+                        groupId = targetGroupId,
+                        remarks = remarks.trim(),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
                 val aliasDao = database.aliasDao()
                 aliasDao.deleteForAccount(accountId)
                 AccountAliases.normalize(aliasesMultiline)
                     .forEach { alias ->
                         aliasDao.insertIgnore(AccountAliasEntity(accountId = accountId, aliasEmail = alias))
                     }
+                if (selectedTagIds != null) {
+                    val tagDao = database.tagDao()
+                    val previous = tagDao.getTagIdsForAccount(accountId).toSet()
+                    (previous - selectedTagIds).forEach { tagDao.removeAccountTag(accountId, it) }
+                    (selectedTagIds - previous).forEach { tagDao.addAccountTag(AccountTagCrossRef(accountId, it)) }
+                }
             }
-            _message.value = "已更新别名与备注"
+            _message.value = "已保存别名、标签与备注"
         }
     }
 

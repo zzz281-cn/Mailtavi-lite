@@ -44,8 +44,12 @@ internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (Stri
     BrandPanel(updates.versionName)
     ZmailSectionCard(title = "版本升级") {
         when (val result = state) {
-            UpdateState.Idle -> Text(if (feed.isBlank()) "尚未设置在线更新源。也可以直接选择本地 APK 升级。"
-                else "更新源  ·  ${Uri.parse(feed).host}", color = c.inkSecondary, style = MaterialTheme.typography.bodyMedium)
+            UpdateState.Idle -> Text(
+                if (feed.isBlank()) "默认更新源  ·  GitHub Releases（点击检查更新即可获取新版）"
+                else "更新源  ·  ${Uri.parse(feed).host}",
+                color = c.inkSecondary,
+                style = MaterialTheme.typography.bodyMedium
+            )
             is UpdateState.Busy -> {
                 Text(result.message, color = c.primary)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -53,7 +57,8 @@ internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (Stri
             is UpdateState.Notice -> Text(result.message, color = c.inkPrimary)
             is UpdateState.Available -> {
                 val release = result.release
-                Text("发现新版本 ${release.name} (${release.code})", color = c.primary, style = MaterialTheme.typography.titleMedium)
+                val versionLabel = if (release.code != null) "${release.name} (${release.code})" else release.name
+                Text("发现新版本 $versionLabel", color = c.primary, style = MaterialTheme.typography.titleMedium)
                 if (release.notes.isNotEmpty()) Text(release.notes, color = c.inkSecondary)
                 Text("下载自 ${Uri.parse(release.url).host}", color = c.inkSecondary, style = MaterialTheme.typography.bodySmall)
                 Button(onClick = { updates.download(release) }, modifier = Modifier.fillMaxWidth()) { Text("下载并校验") }
@@ -82,7 +87,7 @@ internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (Stri
         }
         if (!busy) {
             if (state !is UpdateState.Ready && state !is UpdateState.Available) {
-                Button(onClick = { if (feed.isBlank()) editing = true else updates.check(feed) },
+                Button(onClick = { updates.check(feed) },
                     modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Rounded.SystemUpdate, null, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(7.dp))
@@ -130,9 +135,9 @@ internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (Stri
             title = { Text("在线更新源") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("填写发布者提供的 HTTPS 版本清单地址。仅在你检查更新时连接，留空可关闭在线更新。")
+                    Text("留空时默认检查 GitHub Releases；也可填写自定义 HTTPS 版本清单（version.json）地址。仅在你检查更新时连接。")
                     ZmailCleanTextField(value = draft, onValueChange = { draft = it; error = null },
-                        label = "版本清单地址", placeholder = "https://…/version.json")
+                        label = "版本清单地址（可选）", placeholder = "留空默认 GitHub Releases")
                     error?.let { Text(it, color = c.rose) }
                 }
             },

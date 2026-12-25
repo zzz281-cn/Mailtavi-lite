@@ -54,9 +54,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -96,6 +94,7 @@ import com.zmail.core.designsystem.ZmailCardShape
 import com.zmail.core.designsystem.ZmailCircleIconButton
 import com.zmail.core.designsystem.ZmailGroupTitle
 import com.zmail.core.designsystem.ZmailMessageEffect
+import com.zmail.core.designsystem.ZmailModalWindow
 import com.zmail.core.designsystem.ZmailPillBadge
 import com.zmail.core.designsystem.ZmailSearchPill
 import com.zmail.core.designsystem.ZmailSnackbarHost
@@ -657,16 +656,15 @@ fun ComposerScreen(
                 it.email.lowercase().contains(q) || it.displayName.lowercase().contains(q)
             }
         }
-        ModalBottomSheet(
+        ZmailModalWindow(
             onDismissRequest = { accountMenuExpanded = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text("选择发件账号 (${accounts.size})", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
@@ -748,16 +746,15 @@ fun ComposerScreen(
         val matches = remember(drafts, query) { drafts.matchingDrafts(query) }
         val resultsState = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(query) { resultsState.scrollToItem(0) }
-        ModalBottomSheet(
+        ZmailModalWindow(
             onDismissRequest = { showDraftsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = colors.card
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 val count = if (query.isBlank()) "${drafts.size}" else "${matches.size} / ${drafts.size}"

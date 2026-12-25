@@ -964,6 +964,9 @@ interface TagDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(tag: TagEntity): Long
 
+    @Query("UPDATE tags SET name = :name, color_hex = :colorHex WHERE id = :id")
+    suspend fun updateTag(id: Long, name: String, colorHex: String)
+
     @Query("SELECT * FROM tags WHERE name = :name LIMIT 1")
     suspend fun getByName(name: String): TagEntity?
 
@@ -978,6 +981,9 @@ interface TagDao {
 
     @Query("SELECT * FROM account_tags")
     suspend fun getAllCrossRefs(): List<AccountTagCrossRef>
+
+    @Query("SELECT * FROM account_tags")
+    fun observeAllCrossRefs(): Flow<List<AccountTagCrossRef>>
 
     @Query("SELECT tag_id FROM account_tags WHERE account_id = :accountId")
     suspend fun getTagIdsForAccount(accountId: Long): List<Long>
