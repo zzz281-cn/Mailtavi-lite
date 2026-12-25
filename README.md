@@ -4,7 +4,7 @@
 
 **把主力邮箱放进一个收件箱，让所有备用账号井井有条。**
 
-面向 Android 手机和平板的纯端侧多邮箱客户端 · 零 AI · 本地加密存储 · 无中转服务器
+面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
   <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.0"><img alt="Release 0.5.0" src="https://img.shields.io/badge/release-0.5.0-237A57?style=flat-square"></a>
