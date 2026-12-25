@@ -243,9 +243,12 @@ class WritebackCoordinator @Inject constructor(
                 database.writebackDao().deleteById(item.id)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 if (item.retryCount >= MAX_RETRIES) {
-                    database.writebackDao().deleteById(item.id)
+                    database.writebackDao().markFailed(
+                        item.id,
+                        (e.message ?: e.javaClass.simpleName).take(200)
+                    )
                 } else {
                     val backoffMs = (30_000L shl item.retryCount).coerceAtMost(30 * 60 * 1000L)
                     database.writebackDao().incrementRetry(item.id, System.currentTimeMillis() + backoffMs)
@@ -254,6 +257,16 @@ class WritebackCoordinator @Inject constructor(
         }
         processed
         }
+    }
+
+    suspend fun retryFailedWritebacks(): Int = withContext(Dispatchers.IO) {
+        val count = database.writebackDao().retryAllFailed()
+        if (count > 0) triggerImmediateDrain()
+        count
+    }
+
+    suspend fun clearFailedWritebacks(): Int = withContext(Dispatchers.IO) {
+        database.writebackDao().clearFailed()
     }
 
     companion object {

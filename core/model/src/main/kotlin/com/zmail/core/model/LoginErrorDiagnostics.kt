@@ -17,6 +17,11 @@ object LoginErrorDiagnostics {
             return "${stage}连接失败，请检查网络、服务器地址与凭证"
         }
 
+        // Okio may include a fragment of the server response after "content=".
+        if (containsAny(lower, "\\n not found: limit=", "unexpected end of stream", "unexpected eof")) {
+            return "${stage}连接提前断开，请检查服务器地址、端口和加密方式后重试"
+        }
+
         if (containsAny(
                 lower,
                 "wrong version number",

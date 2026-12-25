@@ -7,7 +7,8 @@ Mailtavi lite 是一款面向 Android 手机和平板的多邮箱客户端。你
 ![Android 8.0+](https://img.shields.io/badge/Android-8.0%2B-237A57)
 ![Kotlin 2.1.21](https://img.shields.io/badge/Kotlin-2.1.21-7541CB)
 ![Jetpack Compose](https://img.shields.io/badge/UI-Jetpack%20Compose-265ADC)
-![版本 0.1.0](https://img.shields.io/badge/version-0.1.0-4154CA)
+![正式版本 0.5.0](https://img.shields.io/badge/release-0.5.0-237A57)
+![历史预览 v0.1.0-preview.1](https://img.shields.io/badge/legacy%20preview-0.1.0--preview.1-4154CA)
 
 [快速上手](#快速上手) · [界面预览](#界面预览) · [功能清单](#功能清单) · [隐私与备份](#隐私与备份) · [从源码构建](#从源码构建) · [版本升级](docs/updates.md)
 
@@ -15,7 +16,12 @@ Mailtavi lite 是一款面向 Android 手机和平板的多邮箱客户端。你
 
 ## 快速上手
 
-**[下载 Android 预览版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.1.0-preview.1/Mailtavi-lite-0.1.0-debug.apk)** · [发布说明与 SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.0 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.0/Mailtavi-lite-0.5.0.apk)** · [v0.5.0 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.0) · [历史预览版 v0.1.0-preview.1](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) · [自行构建](#从源码构建)
+
+> [!IMPORTANT]
+> **`0.5.0`（`versionCode = 5`）正式版与旧预览版（`v0.1.0-preview.1`，Debug 签名）使用不同签名，不可直接覆盖安装。** 升级前请先在旧版「设置 → 数据与备份」导出 `.zmailbak`（按需勾选密码/Refresh Token），**注意备份不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**；请提前另存重要附件、草稿与待发邮件，再卸载旧版并安装 `0.5.0` 恢复数据（详见[版本升级与迁移指南](docs/updates.md)）。
+>
+> [下载 SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.0/Mailtavi-lite-0.5.0.apk.sha256)，签名指纹和测试结果见[0.5.0 回归报告](docs/0.5.0-regression.md)。
 
 > [!WARNING]
 > 0.1.0 预览版使用 Android Debug 签名且允许调试，仅供测试。请使用测试设备和测试邮箱，避免导入真实凭据、私人邮件或生产环境的备份。将来切换正式签名时无法直接覆盖安装。卸载会清除本地数据，请提前备份账号配置，并单独保存正文和草稿。
@@ -72,7 +78,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 以及�
 | --- | --- |
 | 收件箱 | 汇总 P0 邮件，切换账号和分组，搜索主题、发件人和正文关键词，筛选未读、验证码和星标邮件 |
 | 阅读 | 查看会话、发件信息与附件，复制识别出的验证码，标星、标记已读、回复、全部回复或转发 |
-| 写信 | 切换发件账号，使用收件人建议，添加抄送和附件，在本地保存并继续编辑草稿 |
+| 写信 | 切换发件账号，使用收件人建议，添加抄送和附件，在本地保存并继续编辑草稿，支持可配置的发送前撤销窗口（关闭 / 5 / 10 / 30 秒，默认 5 秒） |
 | 账号库 | 按 P0 主力、P1 活跃、P2 冷备分层，使用分组、标签、别名和备注，批量调整账号或代理 |
 | 维护 | 查看授权状态、刷新 Outlook Token、检查发件队列及待回写操作 |
 | 自动化 | 按账号、发件人、主题或验证码匹配邮件，触发 Telegram、Webhook 或邮件转发 |
@@ -97,10 +103,10 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 以及�
 
 ## 隐私与备份
 
-- **设备数据**　应用使用 Room 管理本地数据，使用 Android Keystore 和 Tink 保护部分敏感凭据。应用锁可以限制界面访问。请同时启用设备锁屏，并妥善保护设备和调试权限。
+- **设备数据**　应用使用 Room（当前 `0.5.0` 为 `v8`）管理本地数据，使用 Android Keystore 和 Tink 保护账号凭据、邮件规则密钥及（`0.3.0` 起）临时邮箱令牌。应用锁可以限制界面访问。请同时启用设备锁屏，并妥善保护设备和调试权限。
 - **远程内容**　加载外部图片可能向图片服务器暴露访问时间和网络信息。可以限制加载范围，仅信任已核实的发件人。
 - **规则与临时邮箱**　启用推送、转发或第三方临时邮箱时，数据会按配置发送至相关服务。请先用无敏感内容的邮件测试，避免将验证码转发到共享频道。
-- **备份边界**　`.zmailbak` 包含分组、标签、账号配置和别名，支持选择是否包含密码及 Refresh Token。**备份不包含邮件正文和草稿**。换机前请单独处理未发送的内容。
+- **备份边界**　`.zmailbak`：已发布的 `0.1.0`（`ZMBK v1`）包含分组、标签、账号配置与别名（可选含密码及 Refresh Token），不含正文与草稿；`0.3.0`–`0.5.0`（`ZMBK v2`，兼容读取 `v1`）额外包含可信图片发件人、规则（可选含密钥）和**纯文本草稿**，仍**不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**。换机或卸载旧预览版前请单独处理未包含内容。
 - **备份保护**　备份使用 PBKDF2-HMAC-SHA256 派生密钥和 AES-256-GCM 加密。请使用独立的长口令并分开保存。上传 WebDAV 时优先使用 HTTPS，定期验证备份能否恢复。
 
 ## 从源码构建
@@ -126,7 +132,10 @@ Windows PowerShell 下，在仓库根目录运行 `.\gradlew.bat :app:assembleDe
 ./gradlew :core:backup:test :core:model:test :core:network:test :core:otp:test :core:protocol-graph:test :core:protocol-imap:test :core:protocol-smtp:test
 ```
 
-0.1.0 本次本地验证共通过 **111 项单元测试**，Lint 为 0 个错误、12 个警告。模拟器实测覆盖本地 IMAP / SMTP 收发、搜索、横竖屏切换、软键盘、大字体和短窗口。实体平板及各服务商的真实账号尚未逐一验证。
+- **已发布 `0.1.0` 历史记录**：通过 111 项单元测试，Lint 0 错误 / 12 警告。
+- **`0.5.0`（`versionCode = 5`，正式签名发布前本地验证）**：通过 **153 项单元测试（32 套件，含 `UndoSendGuardTest` 6 项确定性竞态测试）**、**13 项 API 34 只读模拟器仪器测试**（覆盖 Room `v7→8`、`1→8`、`1→7`/`2→7`/`3→7`/`6→7` 迁移与 FTS4、`OutboxDaoBackoffTest`、`OutboxStartupRecoveryTest` 启动恢复串行与退避调度、`AccountDaoSendableTest`、`BackupCoordinator` 往返与 `v1` 兼容、真实 `TinkCredentialVault` + Keystore 隔离测试别名），`:app:lintDebug` 为 **0 错误 / 0 警告**，Debug 与未签名 R8 Release 构建通过（详见[0.5.0 验证报告](docs/0.5.0-regression.md)）。正式签名包已通过 Android 14 模拟器安装与冷启动验证。实体平板及真实邮箱服务商账号仍待验证。
+- **历史 `0.4.0`（`versionCode = 4`）记录**：通过 152 项单元测试、11 项仪器测试及撤销窗口/`451` 退避/`2.0x` 大字实时退避卡片端到端验收（详见[0.4.0 回归报告](docs/0.4.0-regression.md)）。
+- **历史 `0.3.0`（`versionCode = 3`，未发布）记录**：通过 145 项单元测试、8 项仪器测试、7 项回归验收（详见[0.3.0 回归报告](docs/0.3.0-regression.md)）。
 
 ### 工程结构
 

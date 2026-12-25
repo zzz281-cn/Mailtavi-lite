@@ -212,4 +212,49 @@ class GraphModuleTest {
         server.close()
         assertEquals("carol@outlook.com", email)
     }
+
+    @Test
+    fun `graph sendMail returns Unknown on abrupt disconnect and non-retryable Failed on 400`() = runTest {
+        val server = ServerSocket(0)
+        var call = 0
+        val t = thread {
+            repeat(2) {
+                server.accept().use { sock ->
+                    val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                    var len = 0
+                    while (true) {
+                        val line = r.readLine() ?: break
+                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                            len = line.substringAfter(':').trim().toInt()
+                        }
+                        if (line.isEmpty()) break
+                    }
+                    if (len > 0) r.read(CharArray(len))
+                    call++
+                    if (call == 1) {
+                        return@use // Drop TCP connection before HTTP response
+                    }
+                    val body = """{"error":{"code":"ErrorInvalidRecipients","message":"bad"}}"""
+                    val w = OutputStreamWriter(sock.getOutputStream())
+                    w.write("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
+                    w.flush()
+                }
+            }
+        }
+        val graph = OutlookGraphClient(graphBaseUrl = "http://127.0.0.1:${server.localPort}")
+        val msg = OutgoingMessage(
+            from = MailAddress("", "a@outlook.com"),
+            to = listOf(MailAddress("", "b@example.com")),
+            subject = "Reliability",
+            plainBody = "test"
+        )
+        val unknownOutcome = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
+        val failedOutcome = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
+        t.join(2000)
+        server.close()
+
+        assertTrue("Expected Unknown on drop, got $unknownOutcome", unknownOutcome is SendOutcome.Unknown)
+        assertTrue("Expected Failed on 400, got $failedOutcome", failedOutcome is SendOutcome.Failed)
+        assertFalse((failedOutcome as SendOutcome.Failed).retryable)
+    }
 }

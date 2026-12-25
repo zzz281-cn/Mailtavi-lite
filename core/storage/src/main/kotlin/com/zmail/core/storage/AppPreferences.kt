@@ -37,8 +37,17 @@ data class ZmailSettingsSnapshot(
     val appLockPinLength: Int = 0,
     val appLockTimeoutSec: Int = 0,
     val readerTextZoom: Int = 100,
-    val updateFeed: String = ""
-)
+    val updateFeed: String = "",
+    val undoSendWindowSeconds: Int = DEFAULT_UNDO_SEND_SECONDS
+) {
+    companion object {
+        const val DEFAULT_UNDO_SEND_SECONDS = 5
+        val UNDO_SEND_OPTIONS = listOf(0, 5, 10, 30)
+
+        fun normalizeUndoSendSeconds(seconds: Int): Int =
+            if (seconds in UNDO_SEND_OPTIONS) seconds else DEFAULT_UNDO_SEND_SECONDS
+    }
+}
 
 object AppLockPinHasher {
     private const val ITERATIONS = 60_000
@@ -92,6 +101,7 @@ class AppPreferences(private val context: Context) {
     private val keyAppLockTimeoutSec = intPreferencesKey("app_lock_timeout_sec")
     private val keyReaderTextZoom = intPreferencesKey("reader_text_zoom")
     private val keyUpdateFeed = stringPreferencesKey("update_feed")
+    private val keyUndoSendWindowSec = intPreferencesKey("undo_send_window_sec")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -116,7 +126,10 @@ class AppPreferences(private val context: Context) {
             appLockPinLength = (prefs[keyAppLockPinLength] ?: 0).let { if (it in 4..6) it else 0 },
             appLockTimeoutSec = (prefs[keyAppLockTimeoutSec] ?: 0).coerceIn(0, 3600),
             readerTextZoom = (prefs[keyReaderTextZoom] ?: 100).coerceIn(80, 160),
-            updateFeed = prefs[keyUpdateFeed].orEmpty()
+            updateFeed = prefs[keyUpdateFeed].orEmpty(),
+            undoSendWindowSeconds = ZmailSettingsSnapshot.normalizeUndoSendSeconds(
+                prefs[keyUndoSendWindowSec] ?: ZmailSettingsSnapshot.DEFAULT_UNDO_SEND_SECONDS
+            )
         )
     }
 
@@ -187,5 +200,11 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setReaderTextZoom(zoom: Int) {
         context.zmailDataStore.edit { it[keyReaderTextZoom] = zoom.coerceIn(80, 160) }
+    }
+
+    suspend fun setUndoSendWindowSeconds(seconds: Int) {
+        context.zmailDataStore.edit {
+            it[keyUndoSendWindowSec] = ZmailSettingsSnapshot.normalizeUndoSendSeconds(seconds)
+        }
     }
 }

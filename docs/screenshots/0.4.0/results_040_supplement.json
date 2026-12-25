@@ -1,0 +1,37 @@
+{
+  "ac04b_rotation_30s_cancel": {
+    "started_countdown": true,
+    "landscape_countdown_active": true,
+    "portrait_countdown_still_active": true,
+    "fields_preserved": {
+      "to": true,
+      "subject": true,
+      "body": true
+    },
+    "smtp_data_count_after_cancel": 0,
+    "passed": true
+  },
+  "ac09a_undo_countdown_2x": {
+    "countdown_shown": true,
+    "all_controls_present": true,
+    "screenshot": "06_undo_countdown_2.0x.png",
+    "passed": true
+  },
+  "ac07b_backoff_manual_drain_blocked": {
+    "elapsed_after_manual_drain_sec": 26.35,
+    "smtp_data_count_after_manual_drain": 1,
+    "temp_fail_sent": true,
+    "blocked_before_15s": false,
+    "final_smtp_data_count": 2,
+    "final_delivered_subjects": [
+      "BACKOFF_2X_040"
+    ],
+    "passed": false
+  },
+  "ac09b_maintenance_2x": {
+    "shows_next_retry": false,
+    "shows_failure_reason": false,
+    "screenshot": "07_maintenance_2.0x.png",
+    "passed": false
+  }
+}

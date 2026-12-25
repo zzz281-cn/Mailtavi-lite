@@ -30,7 +30,8 @@ class BackupDecryptionException(message: String, cause: Throwable? = null) : Run
  */
 object BackupCrypto {
     private val MAGIC = "ZMBK".toByteArray(StandardCharsets.US_ASCII)
-    private const val FORMAT_VERSION: Byte = 0x01
+    private const val LEGACY_FORMAT_VERSION: Byte = 0x01
+    private const val FORMAT_VERSION: Byte = 0x02
     private const val SALT_LEN = 16
     private const val IV_LEN = 12
     private const val HEADER_LEN = 4 + 1 + 4 + SALT_LEN + IV_LEN // 37
@@ -86,7 +87,7 @@ object BackupCrypto {
             throw BackupDecryptionException("非有效的 Mailtavi lite 备份文件")
         }
         val version = buf.get()
-        if (version != FORMAT_VERSION) {
+        if (version != LEGACY_FORMAT_VERSION && version != FORMAT_VERSION) {
             throw BackupDecryptionException("不支持的备份格式版本: $version")
         }
         val iterations = buf.getInt()

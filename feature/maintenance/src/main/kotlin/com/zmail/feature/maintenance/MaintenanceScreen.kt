@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -62,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -109,7 +111,9 @@ fun MaintenanceScreen(
     val colors = ZmailTheme.colors
     val outlookAccounts by viewModel.outlookAccounts.collectAsStateWithLifecycle()
     val outboxItems by viewModel.outboxItems.collectAsStateWithLifecycle()
+    val busyOutboxIds by viewModel.busyOutboxIds.collectAsStateWithLifecycle()
     val pendingWritebacks by viewModel.pendingWritebacks.collectAsStateWithLifecycle()
+    val failedWritebacks by viewModel.failedWritebacks.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -185,13 +189,17 @@ fun MaintenanceScreen(
             val queue: @Composable () -> Unit = {
                 OutboxAndWritebackTab(
                     outboxItems = outboxItems,
+                    busyOutboxIds = busyOutboxIds,
                     onOpenRules = onOpenRules,
                     onOpenTempMail = onOpenTempMail,
                     pendingWritebacks = pendingWritebacks,
+                    failedWritebacks = failedWritebacks,
                     onDrainOutbox = { viewModel.drainOutboxNow() },
                     onClearAccepted = { viewModel.clearAcceptedOutbox() },
                     onDrainWritebacks = { viewModel.drainWritebacksNow() },
-                    onRetry = { viewModel.retryOutboxItem(it) },
+                    onRetryFailedWritebacks = { viewModel.retryFailedWritebacks() },
+                    onClearFailedWritebacks = { viewModel.clearFailedWritebacks() },
+                    onRetry = { id, allowUnknown -> viewModel.retryOutboxItem(id, allowUnknown = allowUnknown) },
                     onResolve = { viewModel.resolveOutboxItem(it) }
                 )
             }
@@ -542,17 +550,23 @@ private fun TokenHealthTab(
 @Composable
 private fun OutboxAndWritebackTab(
     outboxItems: List<OutboxItemView>,
+    busyOutboxIds: Set<Long>,
     onOpenRules: () -> Unit,
     onOpenTempMail: () -> Unit,
     pendingWritebacks: Int,
+    failedWritebacks: Int,
     onDrainOutbox: () -> Unit,
     onClearAccepted: () -> Unit,
     onDrainWritebacks: () -> Unit,
-    onRetry: (Long) -> Unit,
+    onRetryFailedWritebacks: () -> Unit,
+    onClearFailedWritebacks: () -> Unit,
+    onRetry: (Long, Boolean) -> Unit,
     onResolve: (Long) -> Unit
 ) {
     val colors = ZmailTheme.colors
+    val largeFont = LocalDensity.current.fontScale >= 1.5f
     val hasAccepted = remember(outboxItems) { outboxItems.any { it.state == OutboxState.ACCEPTED.name } }
+    var confirmUnknownRetry by remember { mutableStateOf<OutboxItemView?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -567,37 +581,103 @@ private fun OutboxAndWritebackTab(
             }
             Spacer(Modifier.height(12.dp))
             ZmailSectionCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ZmailIconTile(if (pendingWritebacks > 0) Icons.Default.Sync else Icons.Default.CheckCircle,
-                        if (pendingWritebacks > 0) colors.amber else colors.emerald)
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "同步邮件操作",
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            color = colors.inkPrimary
-                        )
-                        Text(
-                            text = "已读与星标即时同步，删除可撤销",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary
-                        )
+                if (largeFont) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ZmailIconTile(
+                                if (pendingWritebacks > 0) Icons.Default.Sync else Icons.Default.CheckCircle,
+                                if (pendingWritebacks > 0) colors.amber else colors.emerald
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "同步邮件操作",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.inkPrimary
+                                )
+                                Text(
+                                    text = "已读与星标即时同步，删除可撤销",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.primarySoft,
+                            onClick = onDrainWritebacks,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text(
+                                text = "立即写回",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.primarySoft,
-                        onClick = onDrainWritebacks
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ZmailIconTile(if (pendingWritebacks > 0) Icons.Default.Sync else Icons.Default.CheckCircle,
+                            if (pendingWritebacks > 0) colors.amber else colors.emerald)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "同步邮件操作",
+                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.inkPrimary
+                            )
+                            Text(
+                                text = "已读与星标即时同步，删除可撤销",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.primarySoft,
+                            onClick = onDrainWritebacks
+                        ) {
+                            Text(
+                                text = "立即写回",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = colors.primary,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+                if (failedWritebacks > 0) {
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.cardBorder)
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "立即写回",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = colors.primary,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            text = "有 $failedWritebacks 条回写操作多次失败，已暂停自动重试",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.rose,
+                            modifier = Modifier.weight(1f)
                         )
+                        TextButton(onClick = onRetryFailedWritebacks) {
+                            Text("重试", color = colors.primary)
+                        }
+                        TextButton(onClick = onClearFailedWritebacks) {
+                            Text("忽略", color = colors.inkSecondary)
+                        }
                     }
                 }
             }
@@ -606,44 +686,96 @@ private fun OutboxAndWritebackTab(
                 MaintenanceTools(onOpenTempMail, onOpenRules)
             }
             Spacer(Modifier.height(16.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp)
-            ) {
-                Text(
-                    text = "发件箱队列",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                if (hasAccepted) {
+            if (largeFont) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = "发件箱队列",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hasAccepted) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.emeraldSoft,
+                                onClick = onClearAccepted
+                            ) {
+                                Text(
+                                    text = "清空已送达",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.emerald,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.surfaceSoft,
+                            onClick = onDrainOutbox
+                        ) {
+                            Text(
+                                text = "处理待发队列",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.primary,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = "发件箱队列",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (hasAccepted) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.emeraldSoft,
+                            onClick = onClearAccepted,
+                            modifier = Modifier.padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = "清空已送达",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.emerald,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = colors.emeraldSoft,
-                        onClick = onClearAccepted,
-                        modifier = Modifier.padding(end = 8.dp)
+                        color = colors.surfaceSoft,
+                        onClick = onDrainOutbox
                     ) {
                         Text(
-                            text = "清空已送达",
+                            text = "处理待发队列",
                             style = MaterialTheme.typography.labelMedium,
-                            color = colors.emerald,
+                            color = colors.primary,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                         )
                     }
-                }
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = colors.surfaceSoft,
-                    onClick = onDrainOutbox
-                ) {
-                    Text(
-                        text = "处理待发队列",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.primary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                    )
                 }
             }
         }
@@ -679,31 +811,65 @@ private fun OutboxAndWritebackTab(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (isUnknown) {
-                                Icon(
-                                    Icons.Default.Warning,
-                                    contentDescription = "状态未知",
-                                    tint = colors.rose,
-                                    modifier = Modifier.size(18.dp)
+                        if (largeFont) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    if (isUnknown) {
+                                        Icon(
+                                            Icons.Default.Warning,
+                                            contentDescription = "状态未知",
+                                            tint = colors.rose,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = item.subject.ifBlank { "(无主题)" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.inkPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                ZmailPillBadge(
+                                    text = "${state.displayName} · ${item.channel}",
+                                    containerColor = badgeBg,
+                                    contentColor = badgeFg
                                 )
                             }
-                            Text(
-                                text = item.subject.ifBlank { "(无主题)" },
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            ZmailPillBadge(
-                                text = "${state.displayName} · ${item.channel}",
-                                containerColor = badgeBg,
-                                contentColor = badgeFg
-                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (isUnknown) {
+                                    Icon(
+                                        Icons.Default.Warning,
+                                        contentDescription = "状态未知",
+                                        tint = colors.rose,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                Text(
+                                    text = item.subject.ifBlank { "(无主题)" },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ZmailPillBadge(
+                                    text = "${state.displayName} · ${item.channel}",
+                                    containerColor = badgeBg,
+                                    contentColor = badgeFg
+                                )
+                            }
                         }
 
                         Text(
@@ -713,6 +879,21 @@ private fun OutboxAndWritebackTab(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+
+                        if (state == OutboxState.QUEUED && item.nextRetryAt > 0L) {
+                            val nowMs = System.currentTimeMillis()
+                            val remainSec = ((item.nextRetryAt - nowMs + 999L) / 1000L).coerceAtLeast(0L)
+                            val retryLabel = if (remainSec > 0L) {
+                                "下次尝试：${formatDateTimeSec(item.nextRetryAt)}（约 ${remainSec} 秒后，第 ${item.retryCount + 1} 次）"
+                            } else {
+                                "下次尝试：已到期等待执行（第 ${item.retryCount + 1} 次）"
+                            }
+                            Text(
+                                text = retryLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.amber
+                            )
+                        }
 
                         if (isUnknown) {
                             Text(
@@ -724,41 +905,91 @@ private fun OutboxAndWritebackTab(
 
                         if (!item.lastError.isNullOrBlank()) {
                             Text(
-                                text = item.lastError!!,
+                                text = "失败原因：${item.lastError}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = colors.rose
+                                color = if (state == OutboxState.QUEUED) colors.inkSecondary else colors.rose
                             )
                         }
 
                         if (isUnknown || isFailed) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.padding(top = 2.dp)
-                            ) {
-                                Button(
-                                    onClick = { onRetry(item.id) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.rose,
-                                        contentColor = Color.White
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp)
+                            val itemBusy = item.id in busyOutboxIds
+                            if (largeFont) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp)
                                 ) {
-                                    Text("确认重发", style = MaterialTheme.typography.labelMedium)
+                                    Button(
+                                        onClick = {
+                                            if (isUnknown) confirmUnknownRetry = item else onRetry(item.id, false)
+                                        },
+                                        enabled = !itemBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.rose,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 38.dp)
+                                    ) {
+                                        Text(if (isUnknown) "再次发送…" else "确认重发", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onResolve(item.id) },
+                                        enabled = !itemBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 38.dp)
+                                    ) {
+                                        Text(
+                                            text = "已确认送达",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
-                                OutlinedButton(
-                                    onClick = { onResolve(item.id) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    border = BorderStroke(1.dp, colors.cardBorder),
-                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                                    modifier = Modifier.height(34.dp)
+                            } else {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(top = 2.dp)
                                 ) {
-                                    Text(
-                                        text = "已确认送达",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.inkPrimary
-                                    )
+                                    Button(
+                                        onClick = {
+                                            if (isUnknown) confirmUnknownRetry = item else onRetry(item.id, false)
+                                        },
+                                        enabled = !itemBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.rose,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 34.dp)
+                                    ) {
+                                        Text(if (isUnknown) "再次发送…" else "确认重发", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onResolve(item.id) },
+                                        enabled = !itemBusy,
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, colors.cardBorder),
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                                        modifier = Modifier.heightIn(min = 34.dp)
+                                    ) {
+                                        Text(
+                                            text = "已确认送达",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -766,6 +997,30 @@ private fun OutboxAndWritebackTab(
                 }
             }
         }
+    }
+
+    confirmUnknownRetry?.let { target ->
+        AlertDialog(
+            onDismissRequest = { confirmUnknownRetry = null },
+            containerColor = colors.card,
+            title = { Text("可能造成重复投递") },
+            text = {
+                Text("「${target.subject.ifBlank { "(无主题)" }}」在提交结束符后连接中断，服务器可能已接收。请确认已发送文件夹中无此邮件后再重发。")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmUnknownRetry = null
+                        onRetry(target.id, true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.rose, contentColor = Color.White),
+                    shape = RoundedCornerShape(999.dp)
+                ) { Text("仍要重发") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmUnknownRetry = null }) { Text("取消") }
+            }
+        )
     }
 }
 
@@ -783,6 +1038,10 @@ private fun MaintenanceTools(onTempMail: () -> Unit, onRules: () -> Unit) {
 }
 
 private val MAINT_DATE_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.ROOT)
+private val MAINT_TIME_SEC_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm:ss", Locale.ROOT)
 
 private fun formatDate(epochMs: Long): String =
     MAINT_DATE_FMT.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))
+
+private fun formatDateTimeSec(epochMs: Long): String =
+    MAINT_TIME_SEC_FMT.format(Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()))

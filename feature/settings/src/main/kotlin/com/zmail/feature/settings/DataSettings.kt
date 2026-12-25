@@ -293,8 +293,8 @@ internal fun BackupSettings(settings: ZmailSettingsSnapshot, viewModel: Settings
         }
     }
     ZmailSectionCard(
-        title = "加密备份",
-        subtitle = "包含分组、标签、账号配置与别名，不含邮件正文和草稿。请保管好备份口令。"
+        title = "加密备份（.zmailbak）",
+        subtitle = "包含分组、标签、账号配置、别名、可信图片发件人、规则与纯文本草稿；不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱。请保管好备份口令。"
     ) {
         ZmailCleanTextField(
             value = backupPassphrase,
@@ -314,7 +314,7 @@ internal fun BackupSettings(settings: ZmailSettingsSnapshot, viewModel: Settings
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                text = "包含密码与 Refresh Token",
+                text = "包含密码、Refresh Token 与规则密钥",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
                 modifier = Modifier.weight(1f)

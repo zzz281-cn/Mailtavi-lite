@@ -7,11 +7,44 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class ZmailBackupPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAtUtc: Long = System.currentTimeMillis(),
     val groups: List<BackupGroup> = emptyList(),
     val tags: List<BackupTag> = emptyList(),
-    val accounts: List<BackupAccount> = emptyList()
+    val accounts: List<BackupAccount> = emptyList(),
+    val trustedImageSenders: List<BackupTrustedSender> = emptyList(),
+    val mailRules: List<BackupMailRule> = emptyList(),
+    val drafts: List<BackupDraft> = emptyList()
+)
+
+@Serializable
+data class BackupTrustedSender(
+    val pattern: String,
+    val matchType: String
+)
+
+@Serializable
+data class BackupMailRule(
+    val name: String,
+    val enabled: Boolean = true,
+    val accountEmail: String? = null,
+    val senderContains: String = "",
+    val subjectContains: String = "",
+    val requireOtpOnly: Boolean = false,
+    val actionType: String,
+    val target: String,
+    val secret: String? = null
+)
+
+@Serializable
+data class BackupDraft(
+    val accountEmail: String,
+    val mode: String = "NEW",
+    val toJson: String = "[]",
+    val ccJson: String = "[]",
+    val subject: String = "",
+    val bodyText: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Serializable
@@ -60,7 +93,10 @@ data class BackupRestoreSummary(
     val tagsRestored: Int,
     val accountsRestored: Int,
     val aliasesRestored: Int,
-    val skippedDuplicates: Int
+    val skippedDuplicates: Int,
+    val trustedSendersRestored: Int = 0,
+    val rulesRestored: Int = 0,
+    val draftsRestored: Int = 0
 )
 
 data class WebDavTestResult(

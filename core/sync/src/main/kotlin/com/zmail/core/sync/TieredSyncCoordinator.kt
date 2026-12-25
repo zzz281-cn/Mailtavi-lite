@@ -817,12 +817,15 @@ class TieredSyncCoordinator @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val msgLower = e.message?.lowercase().orEmpty()
             val isAuthError = e is OAuthInvalidGrantException ||
                 e is ImapAuthException ||
-                e.message?.contains("登录失败") == true ||
-                e.message?.contains("授权失效") == true ||
-                e.message?.contains("授权已失效") == true ||
-                e.message?.contains("AUTH") == true
+                listOf(
+                    "登录失败", "认证失败", "授权失效", "授权已失效", "授权已过期",
+                    "invalid_grant", "aadsts", "interaction_required", "consent_required",
+                    "unauthorized", "bad credentials", "invalid credentials", "authentication failed",
+                    "535", "534"
+                ).any { it in msgLower }
             val newStatus = if (isAuthError) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name
             val diagnosed = LoginErrorDiagnostics.diagnose(e.message, ProviderPreset.fromId(account.providerPreset))
             database.accountDao().updateSyncResult(

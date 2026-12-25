@@ -1,0 +1,55 @@
+{
+  "item7_multi_accounts": {
+    "parsed_label": "开始导入 (3)",
+    "imported_all_3": true,
+    "group_created": true,
+    "search_filtered_carol_only": true,
+    "deleted_bob_remaining": [
+      "alice@example.invalid",
+      "carol@example.invalid"
+    ],
+    "passed": true
+  },
+  "item1_draft_recovery": {
+    "auto_save_without_manual_button_survived_forcestop": true,
+    "quick_close_prompt_shown": false,
+    "manual_save_restored_fields": {
+      "to": true,
+      "subject": true,
+      "body": true
+    }
+  },
+  "item2_dark_mode": {
+    "captured": [
+      "02_inbox_light.png",
+      "02_inbox_dark.png",
+      "02_reader_dark.png",
+      "02_composer_dark.png"
+    ]
+  },
+  "item3_rotation": {
+    "landscape": {
+      "to": false,
+      "subject": false,
+      "body": true,
+      "send_reachable": true
+    },
+    "portrait_after": {
+      "to": true,
+      "subject": true,
+      "body": true,
+      "send_reachable": true
+    },
+    "passed": false
+  },
+  "item4_large_font": {
+    "captured": [
+      "04_inbox_1.5x.png",
+      "04_accounts_1.5x.png",
+      "04_composer_1.5x.png",
+      "04_inbox_2.0x.png",
+      "04_accounts_2.0x.png",
+      "04_composer_2.0x.png"
+    ]
+  }
+}

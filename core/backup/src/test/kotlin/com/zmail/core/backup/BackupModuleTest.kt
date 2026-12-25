@@ -186,4 +186,68 @@ class BackupModuleTest {
         server.close()
         assertEquals(listOf("zmail_backup_20261219_100000.zmailbak"), list)
     }
+
+    @Test
+    fun `v2 payload preserves rules trusted senders and text-only drafts and reads legacy v1 header`() {
+        val payload = ZmailBackupPayload(
+            groups = listOf(BackupGroup(1L, name = "默认分组")),
+            trustedImageSenders = listOf(BackupTrustedSender("example.invalid", "DOMAIN")),
+            mailRules = listOf(
+                BackupMailRule(
+                    name = "OTP Alert",
+                    accountEmail = "a@example.invalid",
+                    requireOtpOnly = true,
+                    actionType = "WEBHOOK",
+                    target = "https://hook.example.invalid/otp",
+                    secret = "demo-secret"
+                )
+            ),
+            drafts = listOf(
+                BackupDraft(
+                    accountEmail = "a@example.invalid",
+                    toJson = "b@example.invalid",
+                    subject = "Draft Subject",
+                    bodyText = "Draft body only"
+                )
+            )
+        )
+        val encryptedV2 = BackupCrypto.encrypt(payload, "strongPassphrase!", iterations = 2000)
+        assertEquals(0x02.toByte(), encryptedV2[4])
+
+        val decodedV2 = BackupCrypto.decrypt(encryptedV2, "strongPassphrase!")
+        assertEquals(1, decodedV2.trustedImageSenders.size)
+        assertEquals("demo-secret", decodedV2.mailRules.single().secret)
+        assertEquals("Draft Subject", decodedV2.drafts.single().subject)
+
+        // Manually construct a legacy ZMBK v1 envelope with minimal v1 JSON fields.
+        val legacyJson = """{"version":1,"groups":[{"oldId":1,"name":"Legacy"}],"tags":[],"accounts":[]}"""
+        val bos = ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bos).use { it.write(legacyJson.toByteArray()) }
+        val salt = ByteArray(16) { 3 }
+        val iv = ByteArray(12) { 7 }
+        val header = java.nio.ByteBuffer.allocate(37)
+            .put("ZMBK".toByteArray(Charsets.US_ASCII))
+            .put(0x01.toByte())
+            .putInt(2000)
+            .put(salt)
+            .put(iv)
+            .array()
+        val chars = "legacyPassphrase".toCharArray()
+        val derived = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            .generateSecret(javax.crypto.spec.PBEKeySpec(chars, salt, 2000, 256)).encoded
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(
+                javax.crypto.Cipher.ENCRYPT_MODE,
+                javax.crypto.spec.SecretKeySpec(derived, "AES"),
+                javax.crypto.spec.GCMParameterSpec(128, iv)
+            )
+            updateAAD(header)
+        }
+        val legacyBytes = header + cipher.doFinal(bos.toByteArray())
+        val decodedV1 = BackupCrypto.decrypt(legacyBytes, "legacyPassphrase")
+        assertEquals("Legacy", decodedV1.groups.single().name)
+        assertTrue(decodedV1.mailRules.isEmpty())
+        assertTrue(decodedV1.drafts.isEmpty())
+        assertTrue(decodedV1.trustedImageSenders.isEmpty())
+    }
 }

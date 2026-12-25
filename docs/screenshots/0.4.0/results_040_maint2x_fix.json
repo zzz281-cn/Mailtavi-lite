@@ -1,0 +1,19 @@
+{
+  "maint_2x_fix_and_451_early_drain": {
+    "init_temp_fail_sent": true,
+    "elapsed_after_manual_drain_sec": 12.14,
+    "smtp_data_count_after_manual_drain": 1,
+    "delivered_after_manual_drain": 0,
+    "backoff_blocked_early_drain": true,
+    "header_text_found": true,
+    "header_width_px": 340,
+    "drain_btn_visible": true,
+    "next_retry_visible": false,
+    "reason_visible": false,
+    "final_smtp_data_count": 2,
+    "final_delivered_subjects": [
+      "BACKOFF_FIX_040"
+    ],
+    "passed": false
+  }
+}

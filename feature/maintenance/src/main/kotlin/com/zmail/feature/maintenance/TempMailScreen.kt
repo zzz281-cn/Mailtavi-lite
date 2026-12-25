@@ -359,8 +359,7 @@ fun TempMailScreen(
                                     ZmailOtpCapsule(
                                         code = msg.extractedOtp!!,
                                         onClick = {
-                                            val cm = context.getSystemService(ClipboardManager::class.java)
-                                            cm?.setPrimaryClip(ClipData.newPlainText("验证码", msg.extractedOtp))
+                                            com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", msg.extractedOtp!!)
                                             coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码：${msg.extractedOtp}") }
                                         }
                                     )
@@ -390,8 +389,7 @@ fun TempMailScreen(
                             code = msg.extractedOtp!!,
                             prominent = true,
                             onClick = {
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                cm?.setPrimaryClip(ClipData.newPlainText("验证码", msg.extractedOtp))
+                                com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", msg.extractedOtp!!)
                                 coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码：${msg.extractedOtp}") }
                             }
                         )

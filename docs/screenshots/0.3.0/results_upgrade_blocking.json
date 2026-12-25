@@ -1,0 +1,82 @@
+{
+  "same_signer_lower_vc2.apk": {
+    "picked": true,
+    "rejection_message": "所选版本较低，不能降级",
+    "install_button_absent": true,
+    "visible_texts_sample": [
+      "关于与升级",
+      "Mailtavi lite",
+      "版本 0.3.0",
+      "版本升级",
+      "所选版本较低，不能降级",
+      "检查更新",
+      "选择本地 APK",
+      "设置更新源",
+      "返回版本信息",
+      "关于 Mailtavi lite",
+      "当前版本",
+      "0.3.0 (3)"
+    ],
+    "passed": true
+  },
+  "diff_signer_higher_vc4.apk": {
+    "picked": true,
+    "rejection_message": "安装包签名与当前版本不一致",
+    "install_button_absent": true,
+    "visible_texts_sample": [
+      "关于与升级",
+      "Mailtavi lite",
+      "版本 0.3.0",
+      "版本升级",
+      "安装包签名与当前版本不一致",
+      "检查更新",
+      "选择本地 APK",
+      "设置更新源",
+      "返回版本信息",
+      "关于 Mailtavi lite",
+      "当前版本",
+      "0.3.0 (3)"
+    ],
+    "passed": true
+  },
+  "wrong_pkg_vc4.apk": {
+    "picked": true,
+    "rejection_message": "安装包不属于当前应用",
+    "install_button_absent": true,
+    "visible_texts_sample": [
+      "关于与升级",
+      "Mailtavi lite",
+      "版本 0.3.0",
+      "版本升级",
+      "安装包不属于当前应用",
+      "检查更新",
+      "选择本地 APK",
+      "设置更新源",
+      "返回版本信息",
+      "关于 Mailtavi lite",
+      "当前版本",
+      "0.3.0 (3)"
+    ],
+    "passed": true
+  },
+  "corrupt_file.apk": {
+    "picked": true,
+    "rejection_message": "无法识别此 APK 或签名无效",
+    "install_button_absent": true,
+    "visible_texts_sample": [
+      "关于与升级",
+      "Mailtavi lite",
+      "版本 0.3.0",
+      "版本升级",
+      "无法识别此 APK 或签名无效",
+      "检查更新",
+      "选择本地 APK",
+      "设置更新源",
+      "返回版本信息",
+      "关于 Mailtavi lite",
+      "当前版本",
+      "0.3.0 (3)"
+    ],
+    "passed": true
+  }
+}

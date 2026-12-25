@@ -137,7 +137,19 @@ class SmtpClient(
             }
         } catch (e: IOException) {
             return if (dataTerminatorSent) {
-                SendOutcome.Unknown("连接在投递确认前中断，邮件可能已被服务器接收，请人工核实后再决定是否重发 (${e.message ?: "EOF"})")
+                val rawDetail = e.message?.trim().orEmpty()
+                val detail = if (
+                    rawDetail.isEmpty() ||
+                    rawDetail.contains("limit=", ignoreCase = true) ||
+                    rawDetail.contains("content=", ignoreCase = true) ||
+                    rawDetail.contains("unexpected end of stream", ignoreCase = true) ||
+                    rawDetail.contains("unexpected eof", ignoreCase = true)
+                ) {
+                    "连接提前断开"
+                } else {
+                    rawDetail
+                }
+                SendOutcome.Unknown("连接在投递确认前中断，邮件可能已被服务器接收，请人工核实后再决定是否重发 ($detail)")
             } else {
                 SendOutcome.Failed("SMTP 网络错误: ${e.message ?: e.javaClass.simpleName}", retryable = true)
             }

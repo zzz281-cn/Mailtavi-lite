@@ -136,12 +136,19 @@ class TokenRefreshCoordinator @Inject constructor(
                 )
                 TokenRefreshItemReport(account.id, account.email, false, error = e.message)
             } catch (e: Exception) {
+                val msgLower = e.message?.lowercase().orEmpty()
+                val isAuthFailure = listOf(
+                    "invalid_grant", "aadsts", "interaction_required", "consent_required",
+                    "unauthorized", "认证失败", "授权失效", "授权已失效", "授权已过期",
+                    "登录失败", "bad credentials", "invalid credentials", "authentication failed",
+                    "535", "534"
+                ).any { it in msgLower }
                 database.accountDao().updateTokenRefreshResult(
                     accountId = account.id,
                     rtExpiresAt = account.rtExpiresAt,
                     lastRefreshAt = now,
                     lastRotatedAt = account.lastRotatedAt,
-                    status = AccountStatus.ERROR.name,
+                    status = if (isAuthFailure) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name,
                     error = e.message?.take(180)
                 )
                 TokenRefreshItemReport(account.id, account.email, false, error = e.message)

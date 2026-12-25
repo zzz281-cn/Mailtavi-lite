@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -223,14 +225,23 @@ class MainActivity : ComponentActivity() {
                     if (currentRoute != READER_ROUTE) focusReading = false
                 }
                 fun selectTab(tab: TopTab) {
-                    if (tab.route == currentRoute) return
+                    val activeRoute = navController.currentDestination?.route
+                    if (tab.route == activeRoute) return
                     if (tab == TopTab.INBOX) {
-                        navController.popBackStack(TopTab.INBOX.route, inclusive = false)
+                        if (!navController.popBackStack(TopTab.INBOX.route, inclusive = false)) {
+                            navController.navigate(TopTab.INBOX.route) {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = activeRoute != READER_ROUTE
+                                }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        }
                         return
                     }
                     navController.navigate(tab.route) {
                         popUpTo(navController.graph.findStartDestination().id) {
-                            saveState = currentRoute != READER_ROUTE
+                            saveState = activeRoute != READER_ROUTE
                         }
                         launchSingleTop = true
                         restoreState = true
@@ -285,7 +296,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    TabletFrame(currentRoute, p0UnreadCount, ::selectTab, ::composeMail, inbox, focusReading) {
+                    TabletFrame(currentRoute, p0UnreadCount, { selectTab(it) }, { composeMail() }, inbox, focusReading) {
                         NavHost(
                             navController = navController,
                             startDestination = TopTab.INBOX.route
@@ -303,6 +314,12 @@ class MainActivity : ComponentActivity() {
                                         if (navController.currentBackStackEntry == entry) navController.popBackStack()
                                     },
                                     onOpenThreadMessage = ::openMessage,
+                                    onDelete = { accountId, id ->
+                                        if (navController.currentBackStackEntry == entry) {
+                                            inboxModel.deleteMessage(accountId, id)
+                                            navController.popBackStack()
+                                        }
+                                    },
                                     focusReading = focusReading,
                                     onToggleFocus = { focusReading = !focusReading },
                                     onReply = { messageId, mode ->
@@ -427,22 +444,29 @@ internal fun ZmailBottomBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    Box(Modifier.width(56.dp).height(26.dp), contentAlignment = Alignment.BottomCenter) {
+                    Box(Modifier.width(62.dp).heightIn(min = 28.dp), contentAlignment = Alignment.BottomCenter) {
                         Icon(
                             if (selected) tab.selectedIcon else tab.unselectedIcon,
                             contentDescription = null, tint = tint, modifier = Modifier.size(22.dp)
                         )
                         if (tab == TopTab.INBOX && inboxUnreadCount > 0) {
                             val badge = RoundedCornerShape(50)
+                            val badgeFontSize = with(LocalDensity.current) { 9.5.dp.toSp() }
+                            val badgeLineHeight = with(LocalDensity.current) { 11.dp.toSp() }
                             Text(
                                 if (inboxUnreadCount > 99) "99+" else inboxUnreadCount.toString(),
                                 color = Color.White,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = badgeFontSize,
+                                    lineHeight = badgeLineHeight
+                                ),
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                                 modifier = Modifier.align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = (-2).dp)
                                     .background(Color(0xFFD81B51), badge)
                                     .border(1.dp, colors.card, badge)
-                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                    .padding(horizontal = 4.5.dp, vertical = 1.5.dp)
                             )
                         }
                     }

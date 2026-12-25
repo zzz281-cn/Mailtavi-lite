@@ -146,6 +146,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(17.dp)) {
                             when (detail) {
                                 PrefPage.APPEARANCE -> Appearance(settings, viewModel)
+                                PrefPage.COMPOSING -> ComposingPreferences(settings, viewModel)
                                 PrefPage.SYNC -> BackgroundSync(settings, viewModel)
                                 PrefPage.IMAGES -> ImagePrivacy(settings, viewModel)
                                 PrefPage.LOCK -> AppLock(settings, viewModel)
@@ -176,6 +177,23 @@ private fun Appearance(settings: ZmailSettingsSnapshot, viewModel: SettingsViewM
         )
     }
     ReaderSize(settings.readerTextZoom, viewModel::setReaderZoom)
+}
+
+@Composable
+private fun ComposingPreferences(settings: ZmailSettingsSnapshot, viewModel: SettingsViewModel) {
+    val options = ZmailSettingsSnapshot.UNDO_SEND_OPTIONS
+    val labels = options.map { if (it <= 0) "关闭" else "${it}秒" }
+    val selectedIdx = options.indexOf(settings.undoSendWindowSeconds).coerceAtLeast(1)
+    ZmailSectionCard(
+        title = "发送前撤销窗口",
+        subtitle = "仅对手动写信生效。倒计时内不会连接网络或进入发件队列；返回、切后台或进程中止时会安全取消并保留草稿。"
+    ) {
+        ZmailSegmentedTabs(
+            tabs = labels,
+            selectedIndex = selectedIdx,
+            onSelect = { idx -> viewModel.setUndoSendWindowSeconds(options[idx]) }
+        )
+    }
 }
 
 @Composable

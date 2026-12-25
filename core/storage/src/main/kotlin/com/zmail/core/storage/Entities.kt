@@ -265,7 +265,9 @@ data class WritebackQueueEntity(
     val action: String,
     @ColumnInfo(name = "payload_json") val payloadJson: String = "{}",
     @ColumnInfo(name = "execute_after_utc") val executeAfterUtc: Long,
-    @ColumnInfo(name = "retry_count") val retryCount: Int = 0
+    @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
+    @ColumnInfo(name = "failed", defaultValue = "0") val failed: Boolean = false,
+    @ColumnInfo(name = "last_error") val lastError: String? = null
 )
 
 @Entity(
@@ -288,7 +290,7 @@ data class DraftEntity(
 
 @Entity(
     tableName = "outbox_queue",
-    indices = [Index("account_id"), Index("state")]
+    indices = [Index("account_id"), Index("state"), Index(value = ["state", "next_retry_at"])]
 )
 data class OutboxQueueEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0L,
@@ -297,6 +299,7 @@ data class OutboxQueueEntity(
     @ColumnInfo(name = "mime_blob_key") val mimeBlobKey: String,
     val state: String,
     @ColumnInfo(name = "retry_count") val retryCount: Int = 0,
+    @ColumnInfo(name = "next_retry_at", defaultValue = "0") val nextRetryAt: Long = 0L,
     @ColumnInfo(name = "last_error") val lastError: String? = null,
     @ColumnInfo(name = "to_summary", defaultValue = "''") val toSummary: String = "",
     @ColumnInfo(name = "recipients_json", defaultValue = "'[]'") val recipientsJson: String = "[]",
@@ -316,6 +319,7 @@ data class OutboxItemView(
     val channel: String,
     val state: String,
     @ColumnInfo(name = "retry_count") val retryCount: Int,
+    @ColumnInfo(name = "next_retry_at") val nextRetryAt: Long = 0L,
     @ColumnInfo(name = "last_error") val lastError: String?,
     @ColumnInfo(name = "created_at") val createdAt: Long,
     @ColumnInfo(name = "updated_at") val updatedAt: Long
@@ -419,9 +423,30 @@ data class TempMailboxEntity(
     val address: String,
     @ColumnInfo(name = "base_url") val baseUrl: String = "",
     @ColumnInfo(name = "auth_token") val authToken: String = "",
+    @ColumnInfo(name = "encrypted_auth_token") val encryptedAuthToken: ByteArray? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long = System.currentTimeMillis(),
     @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long = 0L
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TempMailboxEntity) return false
+        return id == other.id && provider == other.provider && address == other.address &&
+            baseUrl == other.baseUrl && authToken == other.authToken &&
+            (encryptedAuthToken?.contentEquals(other.encryptedAuthToken ?: ByteArray(0))
+                ?: (other.encryptedAuthToken == null)) &&
+            createdAt == other.createdAt && lastSyncAt == other.lastSyncAt
+    }
+
+    override fun hashCode(): Int {
+        var result = id.hashCode()
+        result = 31 * result + provider.hashCode()
+        result = 31 * result + address.hashCode()
+        result = 31 * result + baseUrl.hashCode()
+        result = 31 * result + authToken.hashCode()
+        result = 31 * result + (encryptedAuthToken?.contentHashCode() ?: 0)
+        return result
+    }
+}
 
 @Entity(
     tableName = "temp_messages",

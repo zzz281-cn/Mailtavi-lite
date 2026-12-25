@@ -17,12 +17,14 @@ mime4j = "0.8.16"
 jsoup = "1.24.1"
 webkit = "1.13.0"
 work = "2.10.0"
-lifecycle = "2.8.7"
+lifecycle = "2.9.4"
 coreKtx = "1.15.0"
 activityCompose = "1.10.1"
 datastore = "1.1.4"
 browser = "1.8.0"
 junit = "4.13.2"
+androidxTestRunner = "1.6.2"
+androidxTestExtJunit = "1.2.1"
 
 [libraries]
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
@@ -72,6 +74,8 @@ mime4j-core = { group = "org.apache.james", name = "apache-mime4j-core", version
 mime4j-dom = { group = "org.apache.james", name = "apache-mime4j-dom", version.ref = "mime4j" }
 jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 junit = { group = "junit", name = "junit", version.ref = "junit" }
+androidx-test-runner = { group = "androidx.test", name = "runner", version.ref = "androidxTestRunner" }
+androidx-test-ext-junit = { group = "androidx.test.ext", name = "junit", version.ref = "androidxTestExtJunit" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

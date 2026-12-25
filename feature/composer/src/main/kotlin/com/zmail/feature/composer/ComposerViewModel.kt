@@ -13,18 +13,24 @@ import com.zmail.core.model.OutgoingAttachment
 import com.zmail.core.model.OutgoingMessage
 import com.zmail.core.sync.AttachmentPolicy
 import com.zmail.core.storage.AccountEntity
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.BlobStore
 import com.zmail.core.storage.DraftEntity
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.OutboxCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonArray
@@ -38,6 +44,17 @@ import java.io.ByteArrayOutputStream
 import java.nio.charset.StandardCharsets
 import javax.inject.Inject
 
+data class UndoSendState(
+    val draftId: Long,
+    val accountId: Long,
+    val totalSeconds: Int,
+    val remainingSeconds: Int,
+    val toSummary: String,
+    val subject: String,
+    val hasAttachments: Boolean,
+    val committing: Boolean = false
+)
+
 data class ComposerAttachmentItem(
     val filename: String,
     val mimeType: String,
@@ -45,20 +62,28 @@ data class ComposerAttachmentItem(
     val blobKey: String? = null
 )
 
-private data class ComposerSnapshot(
+internal data class ComposerSnapshot(
     val to: String = "",
     val cc: String = "",
     val subject: String = "",
     val body: String = "",
-    val attachmentSignature: List<String> = emptyList()
-)
+    val attachments: List<ComposerAttachmentItem> = emptyList(),
+    val sender: Long? = null
+) {
+    val hasContent: Boolean get() = to.isNotBlank() || cc.isNotBlank() ||
+        subject.isNotBlank() || body.isNotBlank() || attachments.isNotEmpty()
+
+    fun changedFrom(saved: ComposerSnapshot): Boolean =
+        (hasContent || saved.hasContent) && this != saved
+}
 
 @HiltViewModel
 class ComposerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val database: ZmailDatabase,
     private val blobStore: BlobStore,
-    private val outboxCoordinator: OutboxCoordinator
+    private val outboxCoordinator: OutboxCoordinator,
+    private val appPreferences: AppPreferences
 ) : ViewModel() {
 
     private var thread = ComposerThread(
@@ -71,7 +96,7 @@ class ComposerViewModel @Inject constructor(
     private val json = Json { ignoreUnknownKeys = true }
 
     val activeAccounts: StateFlow<List<AccountEntity>> = database.accountDao()
-        .observeAllActiveAccounts()
+        .observeSendableAccounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val drafts: StateFlow<List<DraftEntity>> = database.draftDao()
@@ -102,37 +127,30 @@ class ComposerViewModel @Inject constructor(
     private val _recentRecipients = MutableStateFlow<List<String>>(emptyList())
     val recentRecipients: StateFlow<List<String>> = _recentRecipients.asStateFlow()
 
+    private val undoSendGuard = UndoSendGuard()
+    val preparingUndoSend: StateFlow<Boolean> = undoSendGuard.isPreparing
+    private val _undoSendState = MutableStateFlow<UndoSendState?>(null)
+    val undoSendState: StateFlow<UndoSendState?> = _undoSendState.asStateFlow()
+
     private val _baseline = MutableStateFlow(ComposerSnapshot())
 
-    val hasUnsavedChanges: StateFlow<Boolean> = combine(
-        _toInput,
-        _ccInput,
-        _subject,
-        _body,
-        _attachments,
-        _baseline
-    ) { values ->
-        val to = values[0] as String
-        val cc = values[1] as String
-        val subj = values[2] as String
-        val b = values[3] as String
-        @Suppress("UNCHECKED_CAST")
-        val atts = values[4] as List<ComposerAttachmentItem>
-        val base = values[5] as ComposerSnapshot
-        val hasContent = to.isNotBlank() || cc.isNotBlank() || subj.isNotBlank() || b.isNotBlank() || atts.isNotEmpty()
-        if (!hasContent) return@combine false
-        val current = ComposerSnapshot(
-            to = to,
-            cc = cc,
-            subject = subj,
-            body = b,
-            attachmentSignature = atts.map { "${it.filename}:${it.bytes.size}" }
-        )
-        current != base
+    private val edits = combine(_toInput, _ccInput, _subject, _body, _attachments) { to, cc, subject, body, files ->
+        ComposerSnapshot(to, cc, subject, body, files)
+    }
+    val hasUnsavedChanges = combine(edits, _selectedAccountId, _baseline) { edit, sender, saved ->
+        edit.copy(sender = sender).changedFrom(saved)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     private val tasks = ComposerTasks(viewModelScope) { _statusMessage.value = it.message ?: "操作失败" }
     val busy = tasks.busy
+    @Volatile private var sentOrDiscarded = false
+    @Volatile private var readyForAutoSave = false
+    private var undoJob: Job? = null
+    private var pendingAccountId: Long? = null
+    private var pendingDraftId: Long? = null
+    private var pendingOutgoing: OutgoingMessage? = null
+    private var pendingOnQueued: (() -> Unit)? = null
+    internal var monotonicNowMs: () -> Long = { System.nanoTime() / 1_000_000L }
 
     init {
         tasks.start {
@@ -143,22 +161,41 @@ class ComposerViewModel @Inject constructor(
             if (replyMessageId != null) {
                 prefillFromMessage(replyMessageId)
             } else {
-                val first = database.accountDao().getActiveByTier("P0_PINNED").firstOrNull()
-                    ?: database.accountDao().getAll().firstOrNull { it.status == "ACTIVE" }
+                val first = database.accountDao().getSendableByTier("P0_PINNED").firstOrNull()
+                    ?: database.accountDao().getAll()
+                        .filter { it.status == "ACTIVE" || it.status == "ERROR" }
+                        .minByOrNull { if (it.status == "ACTIVE") 0 else 1 }
                 if (first != null) _selectedAccountId.value = first.id
             }
+            readyForAutoSave = true
+        }
+        startDraftAutoSave()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun startDraftAutoSave() {
+        viewModelScope.launch {
+            combine(edits, _selectedAccountId) { edit, sender ->
+                edit.copy(sender = sender)
+            }
+                .debounce(AUTO_SAVE_DEBOUNCE_MS)
+                .collect { candidate ->
+                    if (!readyForAutoSave || sentOrDiscarded || busy.value || undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return@collect
+                    if (!candidate.hasContent || candidate.sender == null) return@collect
+                    if (!candidate.changedFrom(_baseline.value)) return@collect
+                    saveDraft(silent = true)
+                }
         }
     }
 
-    private fun captureBaseline() {
-        _baseline.value = ComposerSnapshot(
-            to = _toInput.value,
-            cc = _ccInput.value,
-            subject = _subject.value,
-            body = _body.value,
-            attachmentSignature = _attachments.value.map { "${it.filename}:${it.bytes.size}" }
-        )
+    fun cancelAutoSave() {
+        sentOrDiscarded = true
     }
+
+    private fun snapshot() = ComposerSnapshot(
+        _toInput.value, _ccInput.value, _subject.value, _body.value,
+        _attachments.value, _selectedAccountId.value
+    )
 
     private suspend fun prefillFromMessage(msgId: Long) {
         val msg = database.messageDao().getById(msgId) ?: return
@@ -201,14 +238,29 @@ class ComposerViewModel @Inject constructor(
             }
             ComposeMode.NEW -> Unit
         }
-        captureBaseline()
+        _baseline.value = snapshot()
     }
 
-    fun selectAccount(accountId: Long) { _selectedAccountId.value = accountId }
-    fun updateTo(value: String) { _toInput.value = value }
-    fun updateCc(value: String) { _ccInput.value = value }
-    fun updateSubject(value: String) { _subject.value = value }
-    fun updateBody(value: String) { _body.value = value }
+    fun selectAccount(accountId: Long) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        _selectedAccountId.value = accountId
+    }
+    fun updateTo(value: String) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        _toInput.value = value
+    }
+    fun updateCc(value: String) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        _ccInput.value = value
+    }
+    fun updateSubject(value: String) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        _subject.value = value
+    }
+    fun updateBody(value: String) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        _body.value = value
+    }
 
     fun addAttachmentsFromUris(resolver: ContentResolver, uris: List<Uri>) {
         val account = activeAccounts.value.firstOrNull { it.id == selectedAccountId.value }
@@ -247,7 +299,7 @@ class ComposerViewModel @Inject constructor(
     }
 
     fun removeAttachment(index: Int) {
-        if (busy.value) return
+        if (busy.value || undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
         val list = _attachments.value.toMutableList()
         if (index in list.indices) {
             list.removeAt(index)
@@ -274,7 +326,7 @@ class ComposerViewModel @Inject constructor(
             _subject.value = draft.subject
             _body.value = draft.bodyText
             _attachments.value = restored
-            captureBaseline()
+            _baseline.value = snapshot()
             _statusMessage.value = "已载入草稿"
         }
     }
@@ -292,106 +344,298 @@ class ComposerViewModel @Inject constructor(
             }
             if (draftId == id) {
                 draftId = null
+                _baseline.value = ComposerSnapshot()
+                _statusMessage.value = "草稿已删除，编辑中的内容尚未保存"
                 _attachments.value = _attachments.value.map { it.copy(blobKey = null) }
             }
         }
     }
 
-    fun saveDraft(onSaved: (() -> Unit)? = null) {
-        val accId = _selectedAccountId.value ?: return
-        tasks.start {
-            val updatedAttachments = withContext(Dispatchers.IO) {
-                _attachments.value.map { att ->
-                    if (!att.blobKey.isNullOrBlank()) att
-                    else att.copy(blobKey = blobStore.write(att.bytes, "draft_att"))
-                }
+    private suspend fun persistDraftSnapshot(accId: Long, edit: ComposerSnapshot): Pair<Long, List<ComposerAttachmentItem>> {
+        val updatedAttachments = withContext(Dispatchers.IO) {
+            edit.attachments.map { att ->
+                if (!att.blobKey.isNullOrBlank()) att
+                else att.copy(blobKey = blobStore.write(att.bytes, "draft_att"))
             }
-            _attachments.value = updatedAttachments
-            val attachmentsJson = buildJsonArray {
-                updatedAttachments.forEach { att ->
-                    val key = att.blobKey ?: return@forEach
-                    add(buildJsonObject {
-                        put("filename", att.filename)
-                        put("mimeType", att.mimeType)
-                        put("blobKey", key)
-                    })
-                }
-            }.toString()
+        }
+        val attachmentsJson = buildJsonArray {
+            updatedAttachments.forEach { att ->
+                val key = att.blobKey ?: return@forEach
+                add(buildJsonObject {
+                    put("filename", att.filename)
+                    put("mimeType", att.mimeType)
+                    put("blobKey", key)
+                })
+            }
+        }.toString()
 
-            val existing = draftId?.let { database.draftDao().getById(it) }
-            val newKeys = updatedAttachments.mapNotNull { it.blobKey }.toSet()
-            if (existing != null) {
-                val oldKeys = com.zmail.core.storage.DraftAttachmentRefs.extractBlobKeys(existing.attachmentsJson)
-                val obsoleteKeys = oldKeys.filter { it !in newKeys }
-                if (obsoleteKeys.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        obsoleteKeys.forEach { blobStore.delete(it) }
-                    }
+        val existing = draftId?.let { database.draftDao().getById(it) }
+        val newKeys = updatedAttachments.mapNotNull { it.blobKey }.toSet()
+        val nextRev = (existing?.revision ?: 0) + 1
+        val savedId = database.draftDao().upsert(
+            DraftEntity(
+                id = draftId ?: 0L,
+                accountId = accId,
+                replyToMessageId = thread.sourceId,
+                mode = thread.mode.name,
+                toJson = edit.to,
+                ccJson = edit.cc,
+                subject = edit.subject,
+                bodyText = edit.body,
+                attachmentsJson = attachmentsJson,
+                revision = nextRev
+            )
+        )
+        // Previous attachments must survive a failed database write.
+        if (existing != null) {
+            val oldKeys = com.zmail.core.storage.DraftAttachmentRefs.extractBlobKeys(existing.attachmentsJson)
+            val obsoleteKeys = oldKeys.filter { it !in newKeys }
+            if (obsoleteKeys.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    obsoleteKeys.forEach { blobStore.delete(it) }
                 }
             }
-            val nextRev = (existing?.revision ?: 0) + 1
-            draftId = database.draftDao().upsert(
-                DraftEntity(
-                    id = draftId ?: 0L,
-                    accountId = accId,
-                    replyToMessageId = thread.sourceId,
-                    mode = thread.mode.name,
-                    toJson = _toInput.value,
-                    ccJson = _ccInput.value,
-                    subject = _subject.value,
-                    bodyText = _body.value,
-                    attachmentsJson = attachmentsJson,
-                    revision = nextRev
-                )
-            )
-            captureBaseline()
-            _statusMessage.value = "草稿已保存"
+        }
+        draftId = savedId
+        return savedId to updatedAttachments
+    }
+
+    fun saveDraft(onSaved: (() -> Unit)? = null, silent: Boolean = false) {
+        if (undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
+        val edit = snapshot()
+        if (!edit.hasContent) {
+            if (!silent) _statusMessage.value = "草稿为空，请填写内容或添加附件"
+            return
+        }
+        val accId = edit.sender ?: run {
+            if (!silent) _statusMessage.value = "保存草稿前请选择发件账号"
+            return
+        }
+        if (silent && sentOrDiscarded) return
+        tasks.start {
+            if (silent && sentOrDiscarded) return@start
+            val (_, updatedAttachments) = persistDraftSnapshot(accId, edit)
+            _attachments.value = updatedAttachments
+            _baseline.value = edit.copy(attachments = updatedAttachments)
+            if (snapshot() != _baseline.value) {
+                if (!silent) _statusMessage.value = "草稿保存后有新修改，请再次保存"
+                return@start
+            }
+            if (!silent) _statusMessage.value = "草稿已保存"
             onSaved?.invoke()
         }
     }
 
-    fun send(onQueued: () -> Unit) {
-        if (busy.value) return
+    fun send(onQueued: () -> Unit, review: ((List<String>) -> Unit)? = null) {
+        if (busy.value || undoSendGuard.isActiveOrPreparing() || _undoSendState.value != null) return
         val accId = _selectedAccountId.value
         val account = activeAccounts.value.firstOrNull { it.id == accId }
         if (account == null) {
             _statusMessage.value = "请选择发件账号"
             return
         }
-        val toList = parseAddressList(_toInput.value)
-        val ccList = parseAddressList(_ccInput.value)
-        if (toList.isEmpty() && ccList.isEmpty()) {
-            _statusMessage.value = "请填写至少一个收件人邮箱"
+        val recipients = RecipientCheck.parse(_toInput.value, _ccInput.value)
+        if (recipients.error != null) {
+            _statusMessage.value = recipients.error
             return
         }
+        val editSnapshot = snapshot()
+        if (review != null) {
+            val warnings = editSnapshot.sendWarnings(composeMode)
+            if (warnings.isNotEmpty()) {
+                review(warnings)
+                return
+            }
+        }
+        val toList = recipients.to.map { MailAddress("", it) }
+        val ccList = recipients.cc.map { MailAddress("", it) }
+        val outgoing = OutgoingMessage(
+            from = MailAddress(account.displayName, account.email),
+            to = toList,
+            cc = ccList,
+            subject = editSnapshot.subject.ifBlank { "(无主题)" },
+            plainBody = editSnapshot.body,
+            inReplyTo = thread.inReplyTo,
+            references = thread.references,
+            attachments = editSnapshot.attachments.map { OutgoingAttachment(it.filename, it.mimeType, it.bytes) }
+        )
 
+        // Always synchronously establish the cancelable preparation generation BEFORE launching
+        // any coroutine (even if a stale cache thought the window was 0s), closing the race where
+        // settings switched from 0s to enabled while snapshot() is suspended.
+        // If snapshot() genuinely returns <= 0 and the user did not cancel/exit during the read,
+        // UndoSendGuard.runPreparation releases immediately into the legacy direct-send path.
+        val prepareToken = undoSendGuard.beginPrepare() ?: return
         tasks.start {
-            try {
-                val outgoing = OutgoingMessage(
-                    from = MailAddress(account.displayName, account.email),
-                    to = toList,
-                    cc = ccList,
-                    subject = _subject.value.ifBlank { "(无主题)" },
-                    plainBody = _body.value,
-                    inReplyTo = thread.inReplyTo,
-                    references = thread.references,
-                    attachments = _attachments.value.map { OutgoingAttachment(it.filename, it.mimeType, it.bytes) }
+            handleUndoPreparation(prepareToken, account.id, editSnapshot, outgoing, recipients.to + recipients.cc, onQueued) {
+                appPreferences.snapshot().undoSendWindowSeconds
+            }
+        }
+    }
+
+    private suspend fun handleUndoPreparation(
+        prepareToken: Long,
+        accountId: Long,
+        editSnapshot: ComposerSnapshot,
+        outgoing: OutgoingMessage,
+        allRecipients: List<String>,
+        onQueued: () -> Unit,
+        readWindowSeconds: suspend () -> Int
+    ) {
+        when (
+            val outcome = undoSendGuard.runPreparation(
+                token = prepareToken,
+                readWindowSeconds = readWindowSeconds,
+                persistDraft = { persistDraftSnapshot(accountId, editSnapshot) }
+            )
+        ) {
+            is PrepareOutcome.SendImmediately -> {
+                sentOrDiscarded = true
+                try {
+                    outboxCoordinator.enqueueSend(accountId, outgoing, draftId = draftId)
+                    onQueued()
+                } catch (e: Exception) {
+                    sentOrDiscarded = false
+                    _statusMessage.value = "加入发件队列失败：${e.message}"
+                }
+            }
+            PrepareOutcome.CancelledBeforePersist -> {
+                sentOrDiscarded = false
+            }
+            is PrepareOutcome.PersistFailed -> {
+                sentOrDiscarded = false
+                _statusMessage.value = "保存草稿失败，未开始发送：${outcome.error.message}"
+            }
+            is PrepareOutcome.CancelledAfterPersist -> {
+                // Exit/undo happened while draft was persisting (even if user returned immediately).
+                // Keep saved draft recoverable; NEVER start countdown or enqueue.
+                val (savedDraftId, updatedAttachments) = outcome.saved
+                draftId = savedDraftId
+                if (snapshot() == editSnapshot) {
+                    _attachments.value = updatedAttachments
+                    _baseline.value = editSnapshot.copy(attachments = updatedAttachments)
+                }
+                sentOrDiscarded = false
+            }
+            is PrepareOutcome.EnterCountdown -> {
+                val (savedDraftId, updatedAttachments) = outcome.saved
+                draftId = savedDraftId
+                _attachments.value = updatedAttachments
+                _baseline.value = editSnapshot.copy(attachments = updatedAttachments)
+
+                pendingAccountId = accountId
+                pendingDraftId = savedDraftId
+                pendingOutgoing = outgoing
+                pendingOnQueued = onQueued
+                val allRecipientsSummary = allRecipients.joinToString(", ").take(80)
+                _undoSendState.value = UndoSendState(
+                    draftId = savedDraftId,
+                    accountId = accountId,
+                    totalSeconds = outcome.windowSeconds,
+                    remainingSeconds = outcome.windowSeconds,
+                    toSummary = allRecipientsSummary,
+                    subject = outgoing.subject,
+                    hasAttachments = updatedAttachments.isNotEmpty()
                 )
-                outboxCoordinator.enqueueSend(account.id, outgoing, draftId = draftId)
-                onQueued()
+                startUndoCountdown(outcome.windowSeconds)
+            }
+        }
+    }
+
+    private fun startUndoCountdown(windowSeconds: Int) {
+        undoJob?.cancel()
+        val deadlineMs = monotonicNowMs() + windowSeconds * 1_000L
+        undoJob = viewModelScope.launch {
+            while (true) {
+                val remainingMs = deadlineMs - monotonicNowMs()
+                if (remainingMs <= 0L) {
+                    commitPendingUndoSend(fromTimer = true)
+                    return@launch
+                }
+                val sec = ((remainingMs + 999L) / 1_000L).toInt().coerceAtLeast(1)
+                _undoSendState.value?.let { cur ->
+                    if (!cur.committing && cur.remainingSeconds != sec) {
+                        _undoSendState.value = cur.copy(remainingSeconds = sec)
+                    }
+                }
+                delay(minOf(200L, remainingMs))
+            }
+        }
+    }
+
+    fun undoPendingSend(reason: String = "已撤销发送，内容和附件已保留"): Boolean {
+        val current = _undoSendState.value
+        if (!undoSendGuard.cancelPending()) return false
+        undoJob?.cancel()
+        undoJob = null
+        clearPendingUndoData()
+        sentOrDiscarded = false
+        _undoSendState.value = null
+        _statusMessage.value = reason
+        if (current != null && current.draftId > 0L) draftId = current.draftId
+        return true
+    }
+
+    fun sendPendingNow() {
+        commitPendingUndoSend(fromTimer = false)
+    }
+
+    private fun commitPendingUndoSend(fromTimer: Boolean) {
+        val current = _undoSendState.value ?: return
+        if (!undoSendGuard.claimCommit()) return
+        if (!fromTimer) {
+            undoJob?.cancel()
+        }
+        undoJob = null
+        val accId = pendingAccountId ?: run {
+            undoSendGuard.finishCommit()
+            return
+        }
+        val outgoing = pendingOutgoing ?: run {
+            undoSendGuard.finishCommit()
+            return
+        }
+        val targetDraftId = pendingDraftId
+        val callback = pendingOnQueued
+        clearPendingUndoData()
+        _undoSendState.value = current.copy(remainingSeconds = 0, committing = true)
+        sentOrDiscarded = true
+        viewModelScope.launch {
+            try {
+                outboxCoordinator.enqueueSend(accId, outgoing, draftId = targetDraftId)
+                _undoSendState.value = null
+                undoSendGuard.finishCommit()
+                callback?.invoke()
             } catch (e: Exception) {
+                sentOrDiscarded = false
+                _undoSendState.value = null
+                undoSendGuard.finishCommit()
                 _statusMessage.value = "加入发件队列失败：${e.message}"
             }
         }
     }
 
-    fun consumeMessage() { _statusMessage.value = null }
+    fun cancelPendingForExit(reason: String = "已安全取消发送并保留草稿"): Boolean {
+        return undoPendingSend(reason)
+    }
 
-    private fun parseAddressList(raw: String): List<MailAddress> = raw
-        .split(',', ';', '，', '；', '\n')
-        .map { it.trim() }
-        .filter { '@' in it }
-        .map { MailAddress("", it) }
+    private fun clearPendingUndoData() {
+        pendingAccountId = null
+        pendingDraftId = null
+        pendingOutgoing = null
+        pendingOnQueued = null
+    }
+
+    override fun onCleared() {
+        // If ViewModel is destroyed during prepare or countdown, NEVER send; saved draft remains in Room.
+        undoSendGuard.cancelPending()
+        undoJob?.cancel()
+        undoJob = null
+        clearPendingUndoData()
+        super.onCleared()
+    }
+
+    fun consumeMessage() { _statusMessage.value = null }
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? {
         return runCatching {
@@ -436,5 +680,9 @@ class ComposerViewModel @Inject constructor(
                 if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else -1L
             } ?: -1L
         }.getOrDefault(-1L)
+    }
+
+    companion object {
+        private const val AUTO_SAVE_DEBOUNCE_MS = 1_200L
     }
 }

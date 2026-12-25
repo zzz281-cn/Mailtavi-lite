@@ -36,3 +36,36 @@ $manifest = [ordered]@{
 - 同版本、降级、错误签名、包名不匹配、损坏文件和下载摘要不匹配都应阻止安装。
 - 成功升级后重新打开应用，确认版本、主题、阅读字号和同步间隔。
 - 自分发安装流程使用 `REQUEST_INSTALL_PACKAGES`。如改为应用商店分发，请在发布前核对目标商店的更新机制和权限要求。
+
+## 正式签名配置（外置密钥）
+
+`app/build.gradle.kts` 仅从仓库外置配置读取正式签名信息，**严禁将签名文件或口令提交到 Git**。
+
+- **全部未配置**：`:app:assembleRelease` 生成未签名的 Release APK（`app/build/outputs/apk/release/app-release-unsigned.apk`，仅供本地 R8 验证）。
+- **部分配置或密钥路径不存在**：构建立即失败并提示缺失项，防止静默产出未签名包。
+- **临时测试签名与正式签名严格区分**：仅用于本地安装/启动验收时，可在仓库外 `$env:TEMP` 生成一次性测试密钥并同时设置 `ZMAIL_TEMP_TEST_SIGNING=true` 与 `ZMAIL_KEYSTORE_*`；构建后会输出明显 `WARNING`，测试产物须与仓库内未签名 Release 分开存放，用后立即销毁临时密钥，**禁止将其当作正式签名分发**。
+
+二选一提供签名参数：
+
+1. **本地 `keystore.properties`（已被 `.gitignore` 忽略）**：
+   ```properties
+   storeFile=C:\\secure\\mailtavi-release.jks
+   storePassword=YOUR_STORE_PASSWORD
+   keyAlias=mailtavi
+   keyPassword=YOUR_KEY_PASSWORD
+   ```
+2. **CI 环境变量**：`ZMAIL_KEYSTORE_FILE`、`ZMAIL_KEYSTORE_PASSWORD`、`ZMAIL_KEY_ALIAS`、`ZMAIL_KEY_PASSWORD`。
+
+## 安全操作要求
+
+- 正式密钥（建议使用 PKCS12 `.jks/.p12`）与口令必须离线/密钥管理服务分离备份；一旦丢失将无法对已安装正式版进行覆盖升级。
+- 每次正式发布同时私有归档 `app/build/outputs/mapping/release/mapping.txt`，并核对 `apksigner verify --print-certs` 与 `aapt2 dump badging` 中的 `versionCode` / `versionName`。
+- 禁止为未达到正式发布条件的构建使用生产签名密钥。
+
+## 从 0.1.0 Debug 预览版迁至 0.5.0 正式版
+
+`0.5.0`（`versionCode = 5`）正式版使用独立生产签名，与旧预览版 `v0.1.0-preview.1`（Android Debug 签名）**异签，不可直接覆盖安装**（实测 `adb install -r` 触发 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`）。卸载旧包会清空全部本地数据，请务必按以下步骤操作：
+
+1. **先保存数据并导出备份**：在旧版「设置 → 数据与备份」导出 `.zmailbak`（按需勾选含密码、Refresh Token 与规则密钥）。`ZMBK v2` 兼容读取旧版 `v1` 备份；`v2` 额外包含可信发件人、规则与**纯文本草稿**，但**明确不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**。
+2. **人工另存未包含内容**：卸载前请自行保存重要邮件附件、含附件的草稿、发件队列中待发/状态未知的邮件及临时邮箱地址/凭据。
+3. **卸载旧版后全新安装 `0.5.0`**：下载地址为 `https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.0/Mailtavi-lite-0.5.0.apk`，安装完成后导入 `.zmailbak` 并核对各账号收发与同步状态。

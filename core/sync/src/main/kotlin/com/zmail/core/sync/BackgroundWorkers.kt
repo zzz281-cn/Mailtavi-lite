@@ -131,8 +131,7 @@ class CopyOtpReceiver : BroadcastReceiver() {
         val accountId = intent.getLongExtra(ZmailNotifications.EXTRA_ACCOUNT_ID, -1L)
         val notifId = intent.getIntExtra(ZmailNotifications.EXTRA_NOTIFICATION_ID, -1)
 
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("验证码", otp))
+        SensitiveClipboard.copy(context, "验证码", otp)
         Toast.makeText(context, "已复制验证码: $otp", Toast.LENGTH_SHORT).show()
 
         if (notifId > 0) {
@@ -157,6 +156,7 @@ class CopyOtpReceiver : BroadcastReceiver() {
 object BackgroundScheduler {
     private const val WORK_PERIODIC_SYNC = "zmail_p0_periodic_sync"
     private const val WORK_DRAIN_NOW = "zmail_background_drain"
+    private const val WORK_OUTBOX_WAKEUP = "zmail_outbox_retry_wakeup"
 
     fun updatePeriodicSync(context: Context, enabled: Boolean, intervalMinutes: Int) {
         val wm = WorkManager.getInstance(context.applicationContext)
@@ -188,6 +188,24 @@ object BackgroundScheduler {
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(WORK_DRAIN_NOW, ExistingWorkPolicy.KEEP, req)
     }
+
+    fun scheduleOutboxWakeup(context: Context, delayMs: Long) {
+        val safeDelay = delayMs.coerceAtLeast(0L)
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val req = OneTimeWorkRequestBuilder<P0SyncWorker>()
+            .setConstraints(constraints)
+            .setInitialDelay(safeDelay, TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(WORK_OUTBOX_WAKEUP, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    fun cancelOutboxWakeup(context: Context) {
+        WorkManager.getInstance(context.applicationContext)
+            .cancelUniqueWork(WORK_OUTBOX_WAKEUP)
+    }
 }
 
 class P0SyncWorker(
@@ -214,17 +232,33 @@ class P0SyncWorker(
         val entry = EntryPointAccessors.fromApplication(applicationContext, SyncWorkerEntryPoint::class.java)
         // Strict 25-second budget for lightweight background execution
         var shouldRetry = false
-        withTimeoutOrNull(25_000L) {
-            try { entry.outboxCoordinator().drainOutbox() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
-            try { entry.writebackCoordinator().drainDueWritebacks() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        val completed = withTimeoutOrNull(25_000L) {
+            try {
+                entry.outboxCoordinator().drainOutbox()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("P0SyncWorker", "Outbox drain failed in background", e)
+                shouldRetry = true
+            }
+            try {
+                entry.writebackCoordinator().drainDueWritebacks()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("P0SyncWorker", "Writeback drain failed in background", e)
+                shouldRetry = true
+            }
             val reports = try {
                 entry.syncCoordinator().syncPinnedAccounts()
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                android.util.Log.w("P0SyncWorker", "Pinned account sync failed in background", e)
+                shouldRetry = true
                 emptyList()
             }
-            if (reports.isNotEmpty() && reports.all { !it.success } && runAttemptCount < 3) {
+            if (reports.isNotEmpty() && reports.all { !it.success }) {
                 shouldRetry = true
             }
             for (r in reports) {
@@ -233,7 +267,11 @@ class P0SyncWorker(
                 }
             }
         }
-        return if (shouldRetry) Result.retry() else Result.success()
+        if (completed == null) {
+            android.util.Log.w("P0SyncWorker", "Background sync timed out at 25s")
+            shouldRetry = true
+        }
+        return if (shouldRetry && runAttemptCount < 3) Result.retry() else Result.success()
     }
 
     companion object {

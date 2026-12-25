@@ -79,13 +79,8 @@ interface GroupDao {
     suspend fun updateSortOrder(id: Long, sortOrder: Int)
 }
 
-@Dao
-interface AccountDao {
-    @Query(
-        """
-        SELECT a.id, a.group_id, g.name AS group_name, a.email, a.display_name, a.provider_preset,
-               a.protocol, a.sync_tier, a.status, a.proxy_url_override, a.unread_count,
-               a.last_sync_at, a.last_sync_error, a.rt_expires_at
+// Match the whole filtered account set, independent of the pages loaded by the UI.
+private const val ACCOUNT_FILTER = """
         FROM accounts a
         INNER JOIN groups g ON g.id = a.group_id
         WHERE (:hasGroupFilter = 0 OR a.group_id IN (:groupIds))
@@ -103,7 +98,61 @@ interface AccountDao {
               OR (:proxyFilter = 'DEFAULT' AND (a.proxy_url_override IS NULL OR TRIM(a.proxy_url_override) = ''))
           )
           AND (:tagId IS NULL OR EXISTS (SELECT 1 FROM account_tags at WHERE at.account_id = a.id AND at.tag_id = :tagId))
-          AND (:search = '' OR a.email LIKE '%' || :search || '%' OR a.display_name LIKE '%' || :search || '%' OR a.remarks LIKE '%' || :search || '%' OR EXISTS (SELECT 1 FROM account_aliases al WHERE al.account_id = a.id AND al.alias_email LIKE '%' || :search || '%'))
+          AND (:search = '' OR instr(lower(a.email), lower(:search)) > 0 OR instr(lower(a.display_name), lower(:search)) > 0 OR instr(lower(a.remarks), lower(:search)) > 0 OR EXISTS (SELECT 1 FROM account_aliases al WHERE al.account_id = a.id AND instr(lower(al.alias_email), lower(:search)) > 0))
+"""
+
+// Allow temporary network/sync ERROR accounts to send via SMTP, while still blocking
+// DISABLED, AUTH_EXPIRED, and any ERROR row whose recorded sync error indicates auth failure.
+private const val SENDABLE_STATUS_FILTER = """
+    (
+        status = 'ACTIVE'
+        OR (
+            status = 'ERROR'
+            AND (
+                last_sync_error IS NULL
+                OR (
+                    instr(last_sync_error, '认证失败') = 0
+                    AND instr(last_sync_error, '授权失效') = 0
+                    AND instr(last_sync_error, '授权已失效') = 0
+                    AND instr(last_sync_error, '授权已过期') = 0
+                    AND instr(last_sync_error, '登录失败') = 0
+                    AND instr(lower(last_sync_error), 'invalid_grant') = 0
+                    AND instr(lower(last_sync_error), 'aadsts') = 0
+                    AND instr(lower(last_sync_error), 'bad credentials') = 0
+                    AND instr(lower(last_sync_error), 'invalid credentials') = 0
+                    AND instr(lower(last_sync_error), 'authentication failed') = 0
+                    AND instr(lower(last_sync_error), 'unauthorized') = 0
+                    AND instr(lower(last_sync_error), 'interaction_required') = 0
+                    AND instr(lower(last_sync_error), 'consent_required') = 0
+                    AND instr(last_sync_error, '535') = 0
+                    AND instr(last_sync_error, '534') = 0
+                )
+            )
+        )
+    )
+"""
+
+@Dao
+interface AccountDao {
+    @Query("SELECT a.id " + ACCOUNT_FILTER)
+    fun observeMatchingIds(
+        hasGroupFilter: Boolean,
+        groupIds: List<Long>,
+        syncTier: String?,
+        statusMode: String?,
+        expiringBeforeUtc: Long = 0L,
+        providerPreset: String? = null,
+        proxyFilter: String? = null,
+        tagId: Long? = null,
+        search: String,
+    ): Flow<List<Long>>
+
+    @Query(
+        """
+        SELECT a.id, a.group_id, g.name AS group_name, a.email, a.display_name, a.provider_preset,
+               a.protocol, a.sync_tier, a.status, a.proxy_url_override, a.unread_count,
+               a.last_sync_at, a.last_sync_error, a.rt_expires_at
+        """ + ACCOUNT_FILTER + """
         ORDER BY
           CASE WHEN :sortMode = 'TIER' THEN CASE a.sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END ELSE 0 END ASC,
           CASE WHEN :sortMode = 'UNREAD' THEN a.unread_count ELSE 0 END DESC,
@@ -170,6 +219,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status = 'ACTIVE' ORDER BY id ASC")
     suspend fun getActiveByTier(tier: String): List<AccountEntity>
 
+    @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND " + SENDABLE_STATUS_FILTER + " ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, id ASC")
+    suspend fun getSendableByTier(tier: String): List<AccountEntity>
+
     @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status IN (:statuses) ORDER BY id ASC")
     suspend fun getForTierSync(tier: String, statuses: List<String> = SYNC_STATUSES): List<AccountEntity>
 
@@ -181,6 +233,9 @@ interface AccountDao {
 
     @Query("SELECT * FROM accounts WHERE status = 'ACTIVE' ORDER BY CASE sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END, email ASC")
     fun observeAllActiveAccounts(): Flow<List<AccountEntity>>
+
+    @Query("SELECT * FROM accounts WHERE " + SENDABLE_STATUS_FILTER + " ORDER BY CASE sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END, CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, email ASC")
+    fun observeSendableAccounts(): Flow<List<AccountEntity>>
 
     @Query("SELECT * FROM accounts WHERE protocol = 'OUTLOOK_GRAPH' ORDER BY CASE WHEN status = 'AUTH_EXPIRED' THEN 0 WHEN status = 'ERROR' THEN 1 ELSE 2 END, COALESCE(rt_expires_at, 0) ASC, email ASC")
     fun observeOutlookAccounts(): Flow<List<AccountEntity>>
@@ -609,6 +664,9 @@ interface DraftDao {
     @Query("SELECT * FROM drafts ORDER BY updated_at DESC")
     fun observeAll(): Flow<List<DraftEntity>>
 
+    @Query("SELECT * FROM drafts ORDER BY updated_at DESC")
+    suspend fun getAll(): List<DraftEntity>
+
     @Query("SELECT * FROM drafts WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): DraftEntity?
 
@@ -633,7 +691,7 @@ interface OutboxDao {
     @Query(
         """
         SELECT o.id, o.account_id, a.email AS account_email, o.to_summary, o.subject,
-               o.channel, o.state, o.retry_count, o.last_error, o.created_at, o.updated_at
+               o.channel, o.state, o.retry_count, o.next_retry_at, o.last_error, o.created_at, o.updated_at
         FROM outbox_queue o
         INNER JOIN accounts a ON a.id = o.account_id
         ORDER BY o.created_at DESC
@@ -641,8 +699,14 @@ interface OutboxDao {
     )
     fun observeAll(): Flow<List<OutboxItemView>>
 
-    @Query("SELECT * FROM outbox_queue WHERE state = 'QUEUED' ORDER BY created_at ASC")
-    suspend fun getDueQueued(): List<OutboxQueueEntity>
+    @Query("SELECT * FROM outbox_queue WHERE state = 'QUEUED' AND next_retry_at <= :nowUtc ORDER BY next_retry_at ASC, created_at ASC")
+    suspend fun getDueQueued(nowUtc: Long = System.currentTimeMillis()): List<OutboxQueueEntity>
+
+    @Query("SELECT MIN(next_retry_at) FROM outbox_queue WHERE state = 'QUEUED'")
+    suspend fun getNextQueuedTime(): Long?
+
+    @Query("SELECT COUNT(*) FROM outbox_queue WHERE state = 'QUEUED' AND next_retry_at <= :nowUtc")
+    suspend fun countDueQueued(nowUtc: Long = System.currentTimeMillis()): Int
 
     @Query("SELECT * FROM outbox_queue WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): OutboxQueueEntity?
@@ -650,8 +714,34 @@ interface OutboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: OutboxQueueEntity): Long
 
-    @Query("UPDATE outbox_queue SET state = :state, retry_count = :retryCount, last_error = :lastError, updated_at = :updatedAt WHERE id = :id")
-    suspend fun updateState(id: Long, state: String, retryCount: Int, lastError: String?, updatedAt: Long = System.currentTimeMillis())
+    @Query("UPDATE outbox_queue SET state = 'SENDING', last_error = NULL, updated_at = :nowUtc WHERE id = :id AND state = 'QUEUED' AND next_retry_at <= :nowUtc")
+    suspend fun claimForSending(id: Long, nowUtc: Long): Int
+
+    @Query("UPDATE outbox_queue SET state = :state, retry_count = :retryCount, last_error = :lastError, next_retry_at = :nextRetryAt, updated_at = :updatedAt WHERE id = :id AND state = 'SENDING'")
+    suspend fun updateFromSending(
+        id: Long,
+        state: String,
+        retryCount: Int,
+        lastError: String?,
+        nextRetryAt: Long,
+        updatedAt: Long = System.currentTimeMillis()
+    ): Int
+
+    @Query("UPDATE outbox_queue SET state = 'QUEUED', retry_count = 0, last_error = NULL, next_retry_at = 0, updated_at = :nowUtc WHERE id = :id AND state IN (:allowedStates)")
+    suspend fun requeueManuallyFromAllowedState(id: Long, allowedStates: List<String>, nowUtc: Long): Int
+
+    @Query("UPDATE outbox_queue SET state = 'FAILED', last_error = :error, next_retry_at = 0, updated_at = :nowUtc WHERE id = :id AND state IN (:allowedStates)")
+    suspend fun markFailedIfAllowed(id: Long, allowedStates: List<String>, error: String, nowUtc: Long): Int
+
+    @Query("UPDATE outbox_queue SET state = :state, retry_count = :retryCount, last_error = :lastError, next_retry_at = :nextRetryAt, updated_at = :updatedAt WHERE id = :id")
+    suspend fun updateState(
+        id: Long,
+        state: String,
+        retryCount: Int,
+        lastError: String?,
+        nextRetryAt: Long = 0L,
+        updatedAt: Long = System.currentTimeMillis()
+    )
 
     @Query("SELECT COUNT(*) FROM outbox_queue WHERE state IN ('QUEUED', 'SENDING')")
     suspend fun countPending(): Int
@@ -659,8 +749,11 @@ interface OutboxDao {
     @Query("SELECT mime_blob_key FROM outbox_queue WHERE state IN ('QUEUED', 'SENDING', 'UNKNOWN', 'FAILED')")
     suspend fun getActiveBlobKeys(): List<String>
 
-    @Query("UPDATE outbox_queue SET state = 'UNKNOWN', last_error = '应用异常中止，发送状态未知，请确认后再决定是否重发', updated_at = :now WHERE state = 'SENDING'")
+    @Query("UPDATE outbox_queue SET state = 'UNKNOWN', next_retry_at = 0, last_error = '应用异常中止，发送状态未知，请确认后再决定是否重发', updated_at = :now WHERE state = 'SENDING'")
     suspend fun recoverStaleSendingToUnknown(now: Long = System.currentTimeMillis()): Int
+
+    @Query("DELETE FROM outbox_queue WHERE id = :id AND state IN ('UNKNOWN', 'FAILED', 'ACCEPTED')")
+    suspend fun deleteIfResolvable(id: Long): Int
 
     @Query("DELETE FROM outbox_queue WHERE id = :id")
     suspend fun deleteById(id: Long)
@@ -677,14 +770,26 @@ interface OutboxDao {
 
 @Dao
 interface WritebackDao {
-    @Query("SELECT * FROM writeback_queue WHERE execute_after_utc <= :nowUtc ORDER BY execute_after_utc ASC LIMIT 50")
+    @Query("SELECT * FROM writeback_queue WHERE failed = 0 AND execute_after_utc <= :nowUtc ORDER BY execute_after_utc ASC LIMIT 50")
     suspend fun getDue(nowUtc: Long): List<WritebackQueueEntity>
 
-    @Query("SELECT COUNT(*) FROM writeback_queue")
+    @Query("SELECT COUNT(*) FROM writeback_queue WHERE failed = 0")
     suspend fun countPending(): Int
 
-    @Query("SELECT COUNT(*) FROM writeback_queue")
+    @Query("SELECT COUNT(*) FROM writeback_queue WHERE failed = 0")
     fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM writeback_queue WHERE failed = 1")
+    fun observeFailedCount(): Flow<Int>
+
+    @Query("UPDATE writeback_queue SET failed = 1, last_error = :error WHERE id = :id")
+    suspend fun markFailed(id: Long, error: String?)
+
+    @Query("UPDATE writeback_queue SET failed = 0, retry_count = 0, last_error = NULL, execute_after_utc = :nowUtc WHERE failed = 1")
+    suspend fun retryAllFailed(nowUtc: Long = System.currentTimeMillis()): Int
+
+    @Query("DELETE FROM writeback_queue WHERE failed = 1")
+    suspend fun clearFailed(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(item: WritebackQueueEntity): Long
@@ -769,6 +874,9 @@ interface TrustedImageSenderDao {
     @Query("SELECT * FROM trusted_image_senders ORDER BY created_at DESC")
     fun observeAll(): Flow<List<TrustedImageSenderEntity>>
 
+    @Query("SELECT * FROM trusted_image_senders ORDER BY created_at DESC")
+    suspend fun getAll(): List<TrustedImageSenderEntity>
+
     @Query(
         """
         SELECT EXISTS(
@@ -804,6 +912,12 @@ interface TempMailDao {
     @Query("UPDATE temp_mailboxes SET last_sync_at = :now WHERE id = :id")
     suspend fun updateMailboxSyncAt(id: Long, now: Long)
 
+    @Query("SELECT * FROM temp_mailboxes WHERE auth_token != ''")
+    suspend fun getLegacyPlaintextMailboxes(): List<TempMailboxEntity>
+
+    @Query("UPDATE temp_mailboxes SET encrypted_auth_token = :cipher, auth_token = '' WHERE id = :id")
+    suspend fun updateEncryptedAuthToken(id: Long, cipher: ByteArray)
+
     @Query("SELECT * FROM temp_messages WHERE mailbox_id = :mailboxId ORDER BY received_at DESC, id DESC")
     fun observeMessages(mailboxId: Long): Flow<List<TempMessageEntity>>
 
@@ -815,6 +929,9 @@ interface TempMailDao {
 interface MailRuleDao {
     @Query("SELECT * FROM mail_rules ORDER BY created_at DESC")
     fun observeAll(): Flow<List<MailRuleEntity>>
+
+    @Query("SELECT * FROM mail_rules ORDER BY created_at DESC")
+    suspend fun getAll(): List<MailRuleEntity>
 
     @Query("SELECT * FROM mail_rules WHERE enabled = 1 ORDER BY id ASC")
     suspend fun getEnabledRules(): List<MailRuleEntity>

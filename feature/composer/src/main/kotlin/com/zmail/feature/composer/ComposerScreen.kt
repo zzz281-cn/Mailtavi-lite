@@ -3,6 +3,7 @@ package com.zmail.feature.composer
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,6 +15,7 @@ import com.zmail.core.designsystem.LocalMailLayout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,18 +55,26 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusRequester
@@ -112,12 +124,30 @@ fun ComposerScreen(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val recentRecipients by viewModel.recentRecipients.collectAsStateWithLifecycle()
     val hasUnsavedChanges by viewModel.hasUnsavedChanges.collectAsStateWithLifecycle()
+    val undoSendState by viewModel.undoSendState.collectAsStateWithLifecycle()
+    val preparingUndoSend by viewModel.preparingUndoSend.collectAsStateWithLifecycle()
+    val isLockedForUndo = undoSendState != null || preparingUndoSend
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val hostActivity = remember(context) { context.findActivity() }
+    DisposableEffect(lifecycleOwner, hostActivity) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && hostActivity?.isChangingConfigurations != true) {
+                viewModel.cancelPendingForExit("离开应用已安全取消发送，草稿已保留")
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var accountMenuExpanded by remember { mutableStateOf(false) }
     var showDraftsSheet by remember { mutableStateOf(false) }
+    var warnings by remember(selectedAccountId, toInput, ccInput, subject, body, attachments) {
+        mutableStateOf(emptyList<String>())
+    }
     var showCc by remember { mutableStateOf(false) }
+    var draftAction by remember { mutableStateOf<DraftAction?>(null) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var toFocused by remember { mutableStateOf(false) }
 
@@ -126,11 +156,19 @@ fun ComposerScreen(
     val bodyFocus = remember { FocusRequester() }
 
     val requestClose = {
-        if (hasUnsavedChanges && !busy) showDiscardDialog = true else onClose()
+        if (viewModel.cancelPendingForExit("已安全取消发送，草稿已保留")) {
+            Unit
+        } else if (!busy) {
+            if (hasUnsavedChanges) showDiscardDialog = true else onClose()
+        }
     }
 
-    BackHandler(enabled = hasUnsavedChanges && !busy) {
-        showDiscardDialog = true
+    BackHandler(enabled = undoSendState != null || preparingUndoSend || hasUnsavedChanges || busy) {
+        if (viewModel.cancelPendingForExit("返回已安全取消发送，草稿已保留")) {
+            Unit
+        } else if (!busy) {
+            showDiscardDialog = true
+        }
     }
 
     val headerTitle = when (viewModel.composeMode) {
@@ -185,7 +223,7 @@ fun ComposerScreen(
                         icon = Icons.Default.Drafts,
                         contentDescription = "草稿箱",
                         onClick = { showDraftsSheet = true },
-                        enabled = !busy,
+                        enabled = !busy && !isLockedForUndo,
                         containerColor = if (drafts.isNotEmpty()) colors.primarySoft else colors.card,
                         tint = if (drafts.isNotEmpty()) colors.primary else colors.inkPrimary
                     )
@@ -210,22 +248,22 @@ fun ComposerScreen(
                     icon = Icons.Default.Save,
                     contentDescription = "保存草稿",
                     onClick = { viewModel.saveDraft() },
-                    enabled = !busy,
+                    enabled = !busy && !isLockedForUndo,
                     containerColor = colors.card
                 )
                 ZmailCircleIconButton(
                     icon = Icons.Default.AttachFile,
                     contentDescription = "添加附件",
                     onClick = { attachPicker.launch(arrayOf("*/*")) },
-                    enabled = !busy,
+                    enabled = !busy && !isLockedForUndo,
                     containerColor = colors.card
                 )
                 val iconOnly = LocalConfiguration.current.screenWidthDp < 380
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (busy) colors.primary.copy(alpha = 0.6f) else colors.primary,
-                    enabled = !busy,
-                    onClick = { viewModel.send(onQueued = onClose) }
+                    color = if (busy || isLockedForUndo) colors.primary.copy(alpha = 0.55f) else colors.primary,
+                    enabled = !busy && !isLockedForUndo,
+                    onClick = { viewModel.send(onQueued = onClose, review = { warnings = it }) }
                 ) {
                     Row(
                         modifier = if (iconOnly) Modifier.size(38.dp) else Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
@@ -259,6 +297,82 @@ fun ComposerScreen(
             }
 
             val layout = LocalMailLayout.current
+            undoSendState?.let { undo ->
+                val progress = if (undo.totalSeconds > 0) {
+                    (undo.remainingSeconds.toFloat() / undo.totalSeconds.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                val stackActions = layout.fontScale >= 1.5f
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    shape = ZmailCardShape,
+                    color = colors.primarySoft,
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.4f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = if (undo.committing) "正在加入发件队列…" else "将在 ${undo.remainingSeconds} 秒后发送",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = colors.primary
+                        )
+                        Text(
+                            text = "收件人：${undo.toSummary} · ${undo.subject}${if (undo.hasAttachments) "（含附件）" else ""}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "倒计时内不会连接网络。返回、切后台或进程中止将安全取消并保留草稿。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkSecondary
+                        )
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(999.dp)),
+                            color = colors.primary,
+                            trackColor = colors.card
+                        )
+                        val undoButtons: @Composable () -> Unit = {
+                            OutlinedButton(
+                                onClick = { viewModel.undoPendingSend() },
+                                enabled = !undo.committing,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.6f)),
+                                modifier = if (stackActions) Modifier.fillMaxWidth().heightIn(min = 42.dp) else Modifier.heightIn(min = 40.dp)
+                            ) {
+                                Text("撤销发送", color = colors.primary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            Button(
+                                onClick = { viewModel.sendPendingNow() },
+                                enabled = !undo.committing,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                                modifier = if (stackActions) Modifier.fillMaxWidth().heightIn(min = 42.dp) else Modifier.heightIn(min = 40.dp)
+                            ) {
+                                Text("立即发送", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        if (stackActions) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { undoButtons() }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End)
+                            ) { undoButtons() }
+                        }
+                    }
+                }
+            }
+
             val wideEditor = layout.dualEditor
             val tallEditor = layout.width >= 600 && layout.height >= 900
             val envelope: @Composable ColumnScope.() -> Unit = {
@@ -270,33 +384,67 @@ fun ComposerScreen(
                 ) {
                     Column {
                         // From selector row
+                        val largeFrom = layout.fontScale >= 1.5f
                         Box {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { accountMenuExpanded = true }
+                                    .clickable(enabled = !isLockedForUndo) { accountMenuExpanded = true }
                                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(if (largeFrom && selectedAccount != null) 6.dp else 0.dp)
                             ) {
-                                Text("发件", style = MaterialTheme.typography.labelLarge, color = colors.inkSecondary, maxLines = 1, modifier = Modifier.widthIn(min = 48.dp).padding(end = 8.dp))
-                                Text(
-                                    text = selectedAccount?.email ?: "请选择发件账号",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (selectedAccount != null) colors.inkPrimary else colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selectedAccount != null) {
-                                    ZmailPillBadge(
-                                        text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
-                                        containerColor = colors.primarySoft,
-                                        contentColor = colors.primary
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("发件", style = MaterialTheme.typography.labelLarge, color = colors.inkSecondary, maxLines = 1, modifier = Modifier.widthIn(min = 48.dp).padding(end = 8.dp))
+                                    Text(
+                                        text = selectedAccount?.email ?: "请选择发件账号",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (selectedAccount != null) colors.inkPrimary else colors.inkMuted,
+                                        maxLines = if (largeFrom) 2 else 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
-                                    Spacer(Modifier.width(4.dp))
+                                    if (!largeFrom && selectedAccount != null) {
+                                        if (selectedAccount.status == "ERROR") {
+                                            ZmailPillBadge(
+                                                text = "收信异常",
+                                                containerColor = colors.amberSoft,
+                                                contentColor = colors.amber
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        ZmailPillBadge(
+                                            text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
+                                            containerColor = colors.primarySoft,
+                                            contentColor = colors.primary
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                    }
+                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
                                 }
-                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+                                if (largeFrom && selectedAccount != null) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 48.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selectedAccount.status == "ERROR") {
+                                            ZmailPillBadge(
+                                                text = "收信异常",
+                                                containerColor = colors.amberSoft,
+                                                contentColor = colors.amber
+                                            )
+                                        }
+                                        ZmailPillBadge(
+                                            text = if (selectedAccount.protocol == "OUTLOOK_GRAPH" && selectedAccount.preferredChannel != "IMAP") "Graph" else "SMTP",
+                                            containerColor = colors.primarySoft,
+                                            contentColor = colors.primary
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -307,6 +455,7 @@ fun ComposerScreen(
                             value = toInput,
                             onValueChange = viewModel::updateTo,
                             placeholder = "多个邮箱用逗号分隔",
+                            enabled = !isLockedForUndo,
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
                                 imeAction = ImeAction.Next
@@ -362,6 +511,7 @@ fun ComposerScreen(
                             value = ccInput,
                             onValueChange = viewModel::updateCc,
                             placeholder = "抄送邮箱地址",
+                            enabled = !isLockedForUndo,
                             modifier = Modifier.focusRequester(ccFocus),
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Email,
@@ -380,6 +530,7 @@ fun ComposerScreen(
                             value = subject,
                             onValueChange = viewModel::updateSubject,
                             placeholder = "填写邮件主题",
+                            enabled = !isLockedForUndo,
                             modifier = Modifier.focusRequester(subjectFocus),
                             boldValue = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
@@ -424,7 +575,7 @@ fun ComposerScreen(
                                         Icons.Default.Close,
                                         contentDescription = "移除",
                                         tint = colors.inkMuted,
-                                        modifier = Modifier.size(15.dp).clickable { viewModel.removeAttachment(idx) }
+                                        modifier = Modifier.size(15.dp).clickable(enabled = !isLockedForUndo) { viewModel.removeAttachment(idx) }
                                     )
                                 }
                             }
@@ -459,6 +610,7 @@ fun ComposerScreen(
                         BasicTextField(
                             value = body,
                             onValueChange = viewModel::updateBody,
+                            enabled = !isLockedForUndo,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.inkPrimary),
                             cursorBrush = SolidColor(colors.primary),
                             minLines = when {
@@ -552,6 +704,14 @@ fun ComposerScreen(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (acc.status == "ERROR") {
+                                    ZmailPillBadge(
+                                        text = "收信异常",
+                                        containerColor = colors.amberSoft,
+                                        contentColor = colors.amber
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 ZmailPillBadge(
                                     text = acc.syncTier.take(2),
                                     containerColor = colors.card,
@@ -565,7 +725,29 @@ fun ComposerScreen(
         }
     }
 
+    if (warnings.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { warnings = emptyList() },
+            containerColor = colors.card,
+            title = { Text("发送前确认") },
+            text = { Text(warnings.joinToString("\n\n")) },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    warnings = emptyList()
+                    viewModel.send(onQueued = onClose)
+                }) { Text("仍然发送") }
+            },
+            dismissButton = {
+                TextButton(onClick = { warnings = emptyList() }) { Text("返回编辑") }
+            }
+        )
+    }
+
     if (showDraftsSheet) {
+        var query by remember { mutableStateOf("") }
+        val matches = remember(drafts, query) { drafts.matchingDrafts(query) }
+        val resultsState = androidx.compose.foundation.lazy.rememberLazyListState()
+        LaunchedEffect(query) { resultsState.scrollToItem(0) }
         ModalBottomSheet(
             onDismissRequest = { showDraftsSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -578,25 +760,40 @@ fun ComposerScreen(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text("本地草稿箱 (${drafts.size})", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                val count = if (query.isBlank()) "${drafts.size}" else "${matches.size} / ${drafts.size}"
+                Text("本地草稿箱 ($count)", style = MaterialTheme.typography.titleMedium, color = colors.inkPrimary)
+                if (drafts.isNotEmpty()) {
+                    ZmailSearchPill(query, { query = it }, "搜索主题、收件人、抄送或正文")
+                }
                 if (drafts.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                         Text("暂无草稿", style = MaterialTheme.typography.bodyMedium, color = colors.inkMuted)
                     }
                 } else {
                     LazyColumn(
+                        state = resultsState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(300.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(drafts, key = { it.id }) { draft ->
+                        if (matches.isEmpty()) item {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
+                                Text("没有匹配的草稿", style = MaterialTheme.typography.bodyMedium, color = colors.inkMuted)
+                            }
+                        }
+                        items(matches, key = { it.id }) { draft ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = colors.surfaceSoft,
                                 onClick = {
-                                    viewModel.loadDraft(draft)
-                                    showDraftsSheet = false
+                                    if (!busy) {
+                                        if (hasUnsavedChanges) draftAction = DraftAction(draft, delete = false)
+                                        else {
+                                            showDraftsSheet = false
+                                            viewModel.loadDraft(draft)
+                                        }
+                                    }
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -606,21 +803,28 @@ fun ComposerScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = draft.subject.ifBlank { "(无主题草稿)" },
+                                            text = draft.previewTitle(),
                                             style = MaterialTheme.typography.titleSmall,
                                             color = colors.inkPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = draft.toJson.ifBlank { "未填写收件人" },
+                                            text = draft.toJson.ifBlank { draft.ccJson.ifBlank { "未填写收件人" } },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.inkSecondary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        Text(
+                                            text = java.time.Instant.ofEpochMilli(draft.updatedAt)
+                                                .atZone(java.time.ZoneId.systemDefault()).format(draftTime) +
+                                                if (draft.attachmentsJson != "[]") " · 含附件" else "",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted
+                                        )
                                     }
-                                    IconButton(onClick = { viewModel.deleteDraft(draft.id) }) {
+                                    IconButton(enabled = !busy, onClick = { draftAction = DraftAction(draft, delete = true) }) {
                                         Icon(Icons.Default.DeleteOutline, contentDescription = "删除草稿", tint = colors.rose)
                                     }
                                 }
@@ -630,6 +834,35 @@ fun ComposerScreen(
                 }
             }
         }
+    }
+
+    draftAction?.let { action ->
+        val name = action.draft.previewTitle().take(48)
+        AlertDialog(
+            onDismissRequest = { draftAction = null },
+            containerColor = colors.card,
+            title = { Text(if (action.delete) "删除这封草稿？" else "切换草稿？") },
+            text = {
+                Text(if (action.delete) "「$name」及其本地附件将被删除，无法撤销。"
+                    else "打开「$name」会丢弃当前未保存的修改。需要保留时，请先返回编辑页保存。")
+            },
+            confirmButton = {
+                TextButton(enabled = !busy, onClick = {
+                    draftAction = null
+                    if (action.delete) viewModel.deleteDraft(action.draft.id)
+                    else {
+                        showDraftsSheet = false
+                        viewModel.loadDraft(action.draft)
+                    }
+                }) { Text(if (action.delete) "删除草稿" else "丢弃修改并打开", color = colors.rose) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    draftAction = null
+                    if (!action.delete) showDraftsSheet = false
+                }) { Text(if (action.delete) "取消" else "返回编辑") }
+            }
+        )
     }
 
     if (showDiscardDialog) {
@@ -658,6 +891,7 @@ fun ComposerScreen(
                     TextButton(
                         onClick = {
                             showDiscardDialog = false
+                            viewModel.cancelAutoSave()
                             onClose()
                         }
                     ) {
@@ -679,6 +913,7 @@ private fun EnvelopeFieldRow(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     boldValue: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
@@ -700,6 +935,7 @@ private fun EnvelopeFieldRow(
             BasicTextField(
                 value = value,
                 onValueChange = onValueChange,
+                enabled = enabled,
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                     color = colors.inkPrimary,
@@ -725,4 +961,20 @@ private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
     bytes >= 1024 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
     else -> "$bytes B"
+}
+
+private data class DraftAction(val draft: com.zmail.core.storage.DraftEntity, val delete: Boolean)
+
+private val draftTime = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+
+internal fun com.zmail.core.storage.DraftEntity.previewTitle(): String =
+    subject.ifBlank {
+        bodyText.lineSequence().firstOrNull { it.isNotBlank() }?.trim()?.take(60)
+            ?: if (attachmentsJson != "[]") "附件草稿" else "无主题草稿"
+    }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

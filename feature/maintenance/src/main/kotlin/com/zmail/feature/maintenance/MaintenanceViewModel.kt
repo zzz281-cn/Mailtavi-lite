@@ -11,6 +11,7 @@ import com.zmail.core.model.SyncTier
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.OutboxItemView
 import com.zmail.core.storage.ZmailDatabase
+import com.zmail.core.sync.OutboxActionResult
 import com.zmail.core.sync.OutboxCoordinator
 import com.zmail.core.sync.TokenRefreshCoordinator
 import com.zmail.core.sync.TokenRefreshForegroundService
@@ -54,6 +55,10 @@ class MaintenanceViewModel @Inject constructor(
 
     val pendingWritebacks: StateFlow<Int> = database.writebackDao()
         .observePendingCount()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    val failedWritebacks: StateFlow<Int> = database.writebackDao()
+        .observeFailedCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _message = MutableStateFlow<String?>(null)
@@ -190,17 +195,54 @@ class MaintenanceViewModel @Inject constructor(
         }
     }
 
-    fun retryOutboxItem(outboxId: Long) {
+    private val _busyOutboxIds = MutableStateFlow<Set<Long>>(emptySet())
+    val busyOutboxIds: StateFlow<Set<Long>> = _busyOutboxIds.asStateFlow()
+
+    fun retryOutboxItem(outboxId: Long, allowUnknown: Boolean = false) {
+        if (outboxId in _busyOutboxIds.value) return
+        _busyOutboxIds.value = _busyOutboxIds.value + outboxId
         viewModelScope.launch {
-            outboxCoordinator.retryManually(outboxId)
-            _message.value = "已重新提交发送"
+            try {
+                _message.value = when (outboxCoordinator.retryManually(outboxId, allowUnknown = allowUnknown)) {
+                    OutboxActionResult.OK -> "已重新提交发送"
+                    OutboxActionResult.MISSING_BLOB -> "发件缓存已丢失，请重新编辑发送"
+                    OutboxActionResult.INVALID_STATE -> "任务状态已变化或正在发送，无法重发"
+                    OutboxActionResult.NOT_FOUND -> "未找到该发件记录"
+                }
+            } finally {
+                _busyOutboxIds.value = _busyOutboxIds.value - outboxId
+            }
+        }
+    }
+
+    fun retryFailedWritebacks() {
+        viewModelScope.launch {
+            val count = writebackCoordinator.retryFailedWritebacks()
+            _message.value = if (count > 0) "已重新提交 $count 条失败回写任务" else "没有需要重试的回写任务"
+        }
+    }
+
+    fun clearFailedWritebacks() {
+        viewModelScope.launch {
+            val count = writebackCoordinator.clearFailedWritebacks()
+            _message.value = if (count > 0) "已忽略 $count 条失败回写任务" else "没有失败的回写任务"
         }
     }
 
     fun resolveOutboxItem(outboxId: Long) {
+        if (outboxId in _busyOutboxIds.value) return
+        _busyOutboxIds.value = _busyOutboxIds.value + outboxId
         viewModelScope.launch {
-            outboxCoordinator.markResolvedOrRemove(outboxId)
-            _message.value = "已标记完成并移除"
+            try {
+                _message.value = when (outboxCoordinator.markResolvedOrRemove(outboxId)) {
+                    OutboxActionResult.OK -> "已标记完成并移除"
+                    OutboxActionResult.INVALID_STATE -> "任务正在发送或等待重试，暂不可移除"
+                    OutboxActionResult.NOT_FOUND -> "未找到该发件记录"
+                    OutboxActionResult.MISSING_BLOB -> "已移除"
+                }
+            } finally {
+                _busyOutboxIds.value = _busyOutboxIds.value - outboxId
+            }
         }
     }
 

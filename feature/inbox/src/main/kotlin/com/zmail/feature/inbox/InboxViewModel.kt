@@ -105,6 +105,7 @@ class InboxViewModel @Inject constructor(
         } else emptyList()
         Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, Unit)
     }
+        .distinctUntilChanged()
         .flatMapLatest { (triple, expandedGroupIds, _) ->
             val (currentScope, quickFilter, query) = triple
             Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
@@ -186,10 +187,11 @@ class InboxViewModel @Inject constructor(
                     val reports = syncCoordinator.syncPinnedAccounts()
                     val ok = reports.count { it.success }
                     val newCount = reports.sumOf { it.newMessages }
-                    _syncMessage.value = if (reports.isEmpty()) {
-                        "当前没有可同步的 P0 主力账号"
-                    } else {
-                        "已同步 $ok/${reports.size} 个主力账号，新增 $newCount 封邮件"
+                    _syncMessage.value = when {
+                        reports.isEmpty() -> "当前没有可同步的 P0 主力账号"
+                        ok == 0 -> "同步失败：0/${reports.size} 个主力账号成功"
+                        ok < reports.size -> "已同步 $ok/${reports.size} 个主力账号（${reports.size - ok} 个失败），新增 $newCount 封邮件"
+                        else -> "已同步 $ok/${reports.size} 个主力账号，新增 $newCount 封邮件"
                     }
                 }
                 is InboxScope.Account -> {
@@ -368,15 +370,32 @@ class InboxViewModel @Inject constructor(
         }
     }
 
+    // Distinct attempts on the same message must have independent timers.
+    class PendingDelete(val messageId: Long)
+    private val _pendingDelete = MutableStateFlow<PendingDelete?>(null)
+    val pendingDelete = _pendingDelete.asStateFlow()
+
     fun deleteMessage(accountId: Long, messageId: Long) {
         viewModelScope.launch {
-            writebackCoordinator.enqueueDelete(accountId, messageId)
+            val attempt = PendingDelete(messageId)
+            try {
+                writebackCoordinator.enqueueDelete(accountId, messageId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _syncMessage.value = "删除邮件失败，请刷新后重试"
+                return@launch
+            }
+            _pendingDelete.value = attempt
+            kotlinx.coroutines.delay(WritebackCoordinator.UNDO_WINDOW_MS)
+            _pendingDelete.compareAndSet(attempt, null)
         }
     }
 
-    fun undoDelete(messageId: Long) {
+    fun finishDelete(attempt: PendingDelete, undo: Boolean) {
+        if (!_pendingDelete.compareAndSet(attempt, null) || !undo) return
         viewModelScope.launch {
-            writebackCoordinator.cancelUndoableDelete(messageId)
+            writebackCoordinator.cancelUndoableDelete(attempt.messageId)
         }
     }
 

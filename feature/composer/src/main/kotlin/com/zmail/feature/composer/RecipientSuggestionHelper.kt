@@ -28,7 +28,8 @@ object RecipientSuggestionHelper {
             .distinctBy { it.lowercase() }
             .filter { candidate ->
                 val lower = candidate.lowercase()
-                lower !in existing && (activeToken.isEmpty() || lower.contains(activeToken))
+                lower != activeToken && lower !in existing &&
+                    (activeToken.isEmpty() || lower.contains(activeToken))
             }
             .take(limit)
             .toList()

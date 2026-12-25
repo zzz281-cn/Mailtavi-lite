@@ -1,0 +1,72 @@
+{
+  "ac01_undo_cancel": {
+    "countdown_shown": true,
+    "smtp_data_count_after_window": 0,
+    "fields_preserved": {
+      "to": true,
+      "subject": true,
+      "body": true,
+      "attachment_attached_initially": true,
+      "attachment_preserved": true
+    },
+    "passed": true
+  },
+  "ac02_send_now_double_tap": {
+    "smtp_data_count": 1,
+    "delivered_count": 1,
+    "delivered_subjects": [
+      "UNDO_TEST_040"
+    ],
+    "passed": true
+  },
+  "ac03_natural_expiry": {
+    "smtp_data_count": 1,
+    "delivered_count": 1,
+    "delivered_subjects": [
+      "UNDO_EXPIRE_040"
+    ],
+    "passed": true
+  },
+  "ac04_rotation_preserves_countdown": {
+    "landscape_countdown_active": true,
+    "portrait_countdown_still_active": true,
+    "smtp_data_count_after_cancel": 1,
+    "passed": false
+  },
+  "ac05_bg_and_kill_safe_cancel": {
+    "bg_smtp_data_count_after_11s": 0,
+    "kill_smtp_data_count_after_11s": 0,
+    "bg_draft_kept": true,
+    "kill_draft_kept": true,
+    "passed": true
+  },
+  "ac06_window_off_immediate": {
+    "no_countdown_shown": true,
+    "smtp_data_count": 1,
+    "delivered_count": 1,
+    "passed": true
+  },
+  "ac07_451_backoff_persistence": {
+    "init_data_count": 1,
+    "init_temp_fail_sent": true,
+    "shows_next_retry_time": true,
+    "shows_failure_reason": true,
+    "elapsed_before_due_sec": 52.81,
+    "mid_delivered_subjects": [
+      "BACKOFF_451_040",
+      "OTHER_OK_040"
+    ],
+    "backoff_not_bypassed_before_15s": false,
+    "final_delivered_subjects": [
+      "BACKOFF_451_040",
+      "OTHER_OK_040"
+    ],
+    "backoff_451_delivered_count": 1,
+    "other_ok_delivered_count": 1,
+    "passed": true
+  },
+  "ac08_unknown_no_auto_resend": {
+    "smtp_data_count_after_18s": 1,
+    "passed": true
+  }
+}

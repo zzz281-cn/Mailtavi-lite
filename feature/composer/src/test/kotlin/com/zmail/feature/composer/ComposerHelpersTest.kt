@@ -25,6 +25,12 @@ class ComposerHelpersTest {
     }
 
     @Test
+    fun completedAddressDoesNotSuggestItselfAboveSubject() {
+        assertEquals(emptyList<String>(),
+            RecipientSuggestionHelper.filterSuggestions(recents, "bob@company.org， ALICE@example.com "))
+    }
+
+    @Test
     fun filterHandlesChineseCommaDelimiter() {
         val matches = RecipientSuggestionHelper.filterSuggestions(recents, "alice@example.com，ch")
         assertEquals(listOf("charlie@test.net"), matches)

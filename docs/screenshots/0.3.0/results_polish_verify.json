@@ -1,0 +1,38 @@
+{
+  "imap_down_smtp_send": {
+    "imap_error_snackbar_seen": true,
+    "imap_mode_during_send": "drop_after_login",
+    "alice_selected_while_error": true,
+    "error_badge_shown_in_composer": true,
+    "smtp_data_count": 1,
+    "delivered_count": 1,
+    "delivered": [
+      {
+        "mode": "ok",
+        "mail_from": "<alice@example.invalid>",
+        "rcpt_to": [
+          "<sink@example.invalid>"
+        ],
+        "subject": "IMAP_DOWN_SMTP_OK_030",
+        "body": "Sent via SMTP while IMAP was broken",
+        "ts": "15:51:40"
+      }
+    ],
+    "accounts_sample": "账号库 | 标签管理 | 分组管理 | 批量多选 | 1 | 全部 | 1 | 主力 P0 | 0 | 活跃 P1 | 1 | 异常 | 多维筛选 | 分类目录 | 排序 | 层级优先 | A | alice@example.invalid | P0 主力 | IMAP | 默认分组 | IMAP 收信连接提前断开，请检查服务器地址、端口和加密方式后重试 | 重新登录 | 2 | 账号操作 | 添",
+    "passed": true
+  },
+  "large_font_2x_v2": {
+    "inbox_mark_all_read_pinned_visible": true,
+    "inbox_filter_scroll_star_visible": true,
+    "reader_title_full_untruncated": true,
+    "reader_recipient_email_visible": false,
+    "reader_reply_all_visible": false,
+    "shots": [
+      "04_inbox_2.0x_v2.png",
+      "04_accounts_2.0x_v2.png",
+      "04_reader_2.0x_v2.png",
+      "04_composer_2.0x_v2.png"
+    ],
+    "passed": false
+  }
+}

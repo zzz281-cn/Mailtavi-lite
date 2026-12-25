@@ -105,6 +105,18 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferences.setReaderTextZoom(percent) }
     }
 
+    fun setUndoSendWindowSeconds(seconds: Int) {
+        viewModelScope.launch {
+            val normalized = ZmailSettingsSnapshot.normalizeUndoSendSeconds(seconds)
+            preferences.setUndoSendWindowSeconds(normalized)
+            _message.value = if (normalized <= 0) {
+                "已关闭发送前撤销窗口，点击发送将立即入队"
+            } else {
+                "发送前撤销窗口已设为 $normalized 秒"
+            }
+        }
+    }
+
     fun setUpdateFeed(url: String) {
         viewModelScope.launch {
             preferences.setUpdateFeed(url)
@@ -190,7 +202,7 @@ class SettingsViewModel @Inject constructor(
                 }
                 backupCoordinator.restoreEncryptedBackup(bytes, passphrase)
             }.onSuccess { s ->
-                _message.value = "恢复完成：账号+${s.accountsRestored}，分组+${s.groupsRestored}，别名+${s.aliasesRestored}（跳过重复 ${s.skippedDuplicates}）"
+                _message.value = "恢复完成：账号+${s.accountsRestored}，分组+${s.groupsRestored}，别名+${s.aliasesRestored}，规则+${s.rulesRestored}，可信发件+${s.trustedSendersRestored}，纯文本草稿+${s.draftsRestored}（跳过重复 ${s.skippedDuplicates}）"
             }.onFailure { e ->
                 _message.value = "恢复失败：${e.message}"
             }
@@ -234,7 +246,7 @@ class SettingsViewModel @Inject constructor(
             runCatching {
                 backupCoordinator.restoreLatestFromWebDav(passphrase)
             }.onSuccess { (file, s) ->
-                _message.value = "已从 $file 恢复：账号+${s.accountsRestored}，分组+${s.groupsRestored}，跳过重复 ${s.skippedDuplicates}"
+                _message.value = "已从 $file 恢复：账号+${s.accountsRestored}，分组+${s.groupsRestored}，规则+${s.rulesRestored}，纯文本草稿+${s.draftsRestored}，跳过重复 ${s.skippedDuplicates}"
             }.onFailure { e ->
                 _message.value = "WebDAV 恢复失败：${e.message}"
             }

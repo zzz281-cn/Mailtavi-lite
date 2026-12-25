@@ -47,5 +47,7 @@ dependencies {
     implementation(libs.androidx.paging.compose)
     implementation(libs.androidx.hilt.navigation.compose)
     implementation(libs.hilt.android)
+    implementation(libs.androidx.activity.compose)
+    testImplementation(libs.junit)
     ksp(libs.hilt.compiler)
 }

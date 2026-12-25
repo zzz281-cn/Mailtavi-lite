@@ -1,0 +1,19 @@
+{
+  "reader_2x_fixed": {
+    "recipient_email_visible": true,
+    "reply_all_visible": true
+  },
+  "imap_fault_snackbar": {
+    "error_seen": true,
+    "sample": "菜单 | 主力收件箱 | 搜索 | 刷新 | 1 封未读 | 已置顶 1 个主力账号 | 账号库 | 全部 | 未读 1 | 验证码 | 星标 | 全部已读 | S | System Notice | 14:30 | 月度账单与多账号测试通知 | 加星标 | 用于验证多账号分组、搜索、深色模式以及横竖屏切换下的列表可读性。 | alice@example.invalid | M | Mock Sender | 14:30 | E2E 收信验收 030 | 加星标 | 来自本机模拟服务器的验收正文，验证码 482910。这是一段用于大字体和深色模式阅读检查的多行中文正文，包含链接说明与段落间隔。 第二段：请确认在 1.5x 与 2.0x 字体缩放下仍可完整阅读与滚动，按钮无重叠或裁切。 | alice@example.invalid | 验证码 482910 | 同步失败：0/1 个主力账号"
+  },
+  "outbox_unknown_fixed": {
+    "smtp_data_count_after_18s": 0,
+    "smtp_data_count_after_cancel": 0,
+    "leaked_okio_fragment": false,
+    "has_clean_reason": false,
+    "resend_button_found": false,
+    "anti_duplicate_dialog_shown": false,
+    "anti_duplicate_sample": ""
+  }
+}

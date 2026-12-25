@@ -1,0 +1,46 @@
+{
+  "large_font_2x_final": {
+    "imap_mode": "ok",
+    "reader_title_full_untruncated": true,
+    "reader_zoom_shown": true,
+    "reader_recipient_email_visible": true,
+    "reader_reply_all_visible": true,
+    "reader_reply_all_opened_composer": true,
+    "screenshot": "04_reader_2.0x_final.png",
+    "passed": true
+  },
+  "reader_offline_error_final": {
+    "leaked_okio_fragment": false,
+    "friendly_message_shown": true,
+    "error_sample": "返回 | 邮件详情 | 加载失败 | 读取正文时连接提前断开，请检查网络或代理后重试 | 重试",
+    "screenshot": "04_reader_offline_error_final.png",
+    "passed": true
+  },
+  "composer_2x_badges_final": {
+    "full_email_visible": true,
+    "error_badge_visible": true,
+    "smtp_badge_visible": true,
+    "badges_below_email": true,
+    "email_bounds": [
+      237,
+      514,
+      949,
+      594
+    ],
+    "err_badge_bounds": [
+      231,
+      625,
+      459,
+      707
+    ],
+    "smtp_badge_bounds": [
+      517,
+      632,
+      674,
+      700
+    ],
+    "sample": "关闭 | 写邮件 | 草稿箱 | 保存草稿 | 添加附件 | 发送 | 邮件信息 | 发件 | alice@example.invalid | 收信异常 | SMTP | 收件 | 多个邮箱用逗号分隔 | 抄送 | 主题 | 正文",
+    "screenshot": "04_composer_2.0x_final.png",
+    "passed": true
+  }
+}

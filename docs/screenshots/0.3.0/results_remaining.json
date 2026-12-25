@@ -1,0 +1,77 @@
+{
+  "item1b_quick_close": {
+    "type_and_close_elapsed_ms": 132,
+    "quick_close_prompt_shown": true,
+    "dialog_buttons": [
+      "放弃",
+      "继续编辑",
+      "保存草稿"
+    ],
+    "visible_texts_sample": "保留未发送的内容？ | 你可以将当前内容存入本地草稿箱，或直接放弃退出。 | 放弃 | 继续编辑 | 保存草稿",
+    "passed": true
+  },
+  "item3b_landscape_scroll": {
+    "landscape": {
+      "init_body_visible": true,
+      "scrolled_top_to_visible": true,
+      "scrolled_top_subject_visible": true,
+      "scrolled_bot_body_visible": true,
+      "send_reachable_top": true,
+      "send_reachable_bot": true
+    },
+    "portrait_after": {
+      "to": true,
+      "subject": true,
+      "body": true,
+      "send_reachable": true
+    },
+    "passed": true
+  },
+  "item4_missing_views": {
+    "1.5": {
+      "accounts_shot": "04_accounts_1.5x.png",
+      "accounts_verified": true,
+      "reader_shot": "04_reader_1.5x.png",
+      "reader_verified": true,
+      "reader_scrolled": true
+    },
+    "2.0": {
+      "accounts_shot": "04_accounts_2.0x.png",
+      "accounts_verified": true,
+      "reader_shot": "04_reader_2.0x.png",
+      "reader_verified": true,
+      "reader_scrolled": true
+    }
+  },
+  "item5_network_faults": {
+    "imap_error_surfaced": false,
+    "imap_error_text_sample": "菜单 | 主力收件箱 | 搜索 | 刷新 | 1 封未读 | 已置顶 1 个主力账号 | 账号库 | 全部 | 未读 1 | 验证码 | 星标 | 全部已读 | S | System Notice | 14:30 | 月度账单与多账号测试通知 | 加星标 | 用于验证多账号分组、搜索、深色模式以及横竖屏切换下的列表可读性。 | alice@example.invalid | M | Mock Sender | 14:30 | E2E 收信验收 030 | 加星标 | 来自本机模拟服务器的验收正文，验证码 482910。这是一段用于大字体和深色模式阅读检查的多行中文正文，包含链接说明与段落间隔。",
+    "imap_connects_during_fault": 6,
+    "imap_connects_after_recover": 7,
+    "imap_recovered": true,
+    "imap_recover_text_sample": "菜单 | 主力收件箱 | 搜索 | 刷新 | 1 封未读 | 已置顶 1 个主力账号 | 账号库 | 全部 | 未读 1 | 验证码 | 星标 | 全部已读 | S | System Notice | 14:30 | 月度账单与多账号测试通知 | 加星标 | 用于验证多账号分组、搜索、深色模式以及横竖屏切换下的列表可读性。 | alice@example.invalid | M | Mock Sender | 14:30 | E2E 收信验收 030 | 加星标 | 来自本机模拟服务器的验收正文，验证码 482910。这是一段用于大字体和深色模式阅读检查的多行中文正文，包含链接说明与段落间隔。",
+    "unknown_smtp_data_count_after_18s": 1,
+    "unknown_smtp_data_count_after_cancel": 1,
+    "unknown_delivered_len": 1,
+    "unknown_ui_shown": true,
+    "unknown_ui_sample": "维护与队列 | Outlook OAuth 授权 | 授权状态 (0) | 发件与写回 (1) | 0 | 待发 | 1 | 需确认 | 0 | 待写回 | 同步邮件操作 | 已读与星标即时同步，删除可撤销 | 立即写回 | 效率工具 | 临时邮箱 | 一次性收信 | 邮件规则与转发 | 发件箱队列 | 处理待发队列 | 状态未知 | FAULT_UNKNOWN_030 | 状态未知 · SMTP | 发自 alice@example.invalid → sink@example.invalid | 已提交结束符后连接中断，系统已禁止自动重试以免重复投递。请先在已发送确认后再操作。 | 连接在投递确认前中断，邮件可能已被服务器接收，请人工核实后再决定是否重发 (\\n not found: l",
+    "anti_duplicate_dialog_shown": false,
+    "anti_duplicate_text": "",
+    "smtp_451_temp_fail_sent": true,
+    "smtp_451_data_count": 2,
+    "smtp_451_delivered_count": 1,
+    "smtp_451_delivered": [
+      {
+        "mode": "temp_fail_451_once",
+        "mail_from": "<alice@example.invalid>",
+        "rcpt_to": [
+          "<sink@example.invalid>"
+        ],
+        "subject": "FAULT_451_030",
+        "body": "Retry after 451 once",
+        "ts": "15:20:22"
+      }
+    ],
+    "smtp_451_manual_retry_needed": false
+  }
+}

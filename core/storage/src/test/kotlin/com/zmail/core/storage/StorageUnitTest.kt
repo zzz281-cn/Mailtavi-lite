@@ -15,6 +15,18 @@ class StorageUnitTest {
     }
 
     @Test
+    fun undoSendWindowDefaultsTo5AndNormalizesOptions() {
+        assertEquals(5, ZmailSettingsSnapshot().undoSendWindowSeconds)
+        assertEquals(0, ZmailSettingsSnapshot.normalizeUndoSendSeconds(0))
+        assertEquals(5, ZmailSettingsSnapshot.normalizeUndoSendSeconds(5))
+        assertEquals(10, ZmailSettingsSnapshot.normalizeUndoSendSeconds(10))
+        assertEquals(30, ZmailSettingsSnapshot.normalizeUndoSendSeconds(30))
+        assertEquals(5, ZmailSettingsSnapshot.normalizeUndoSendSeconds(-1))
+        assertEquals(5, ZmailSettingsSnapshot.normalizeUndoSendSeconds(15))
+        assertEquals(5, ZmailSettingsSnapshot.normalizeUndoSendSeconds(99))
+    }
+
+    @Test
     fun `cjk tokenizer creates overlapping bigrams and preserves ascii`() {
         val tokens = CjkFtsTokenizer.tokenizeForIndex("GitHub 安全验证码 482910")
         assertTrue("github" in tokens)
@@ -98,5 +110,30 @@ class StorageUnitTest {
         assertTrue(AppLockPinHasher.verifyPin("1234", h4, s4))
         assertFalse(AppLockPinHasher.verifyPin("12345", h4, s4))
         assertFalse(AppLockPinHasher.verifyPin("9999", h4, s4))
+    }
+
+    @Test
+    fun `temp mailbox equality compares encryptedAuthToken bytes and writeback defaults are non-failed`() {
+        val a = TempMailboxEntity(
+            id = 1L, provider = "CLOUDFLARE", address = "a@temp.invalid",
+            encryptedAuthToken = byteArrayOf(1, 2, 3), createdAt = 10L
+        )
+        val b = TempMailboxEntity(
+            id = 1L, provider = "CLOUDFLARE", address = "a@temp.invalid",
+            encryptedAuthToken = byteArrayOf(1, 2, 3), createdAt = 10L
+        )
+        val c = TempMailboxEntity(
+            id = 1L, provider = "CLOUDFLARE", address = "a@temp.invalid",
+            encryptedAuthToken = byteArrayOf(1, 2, 4), createdAt = 10L
+        )
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertNotEquals(a, c)
+
+        val wb = WritebackQueueEntity(
+            accountId = 1L, messageId = 2L, action = "SET_SEEN", executeAfterUtc = 100L
+        )
+        assertFalse(wb.failed)
+        assertNull(wb.lastError)
     }
 }

@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TempMessageEntity::class,
         MailRuleEntity::class
     ],
-    version = 6,
+    version = 8,
     exportSchema = true
 )
 abstract class ZmailDatabase : RoomDatabase() {
@@ -123,7 +123,7 @@ abstract class ZmailDatabase : RoomDatabase() {
                 // Rebuild FTS4 table keyed by native docid = messages.id for O(log N) deletes & joins
                 db.execSQL("DROP TABLE IF EXISTS messages_fts")
                 ensureFtsSchema(db)
-                runCatching {
+                try {
                     db.query("SELECT id, subject, from_name, from_addr FROM messages").use { c ->
                         while (c.moveToNext()) {
                             val id = c.getLong(0)
@@ -138,6 +138,8 @@ abstract class ZmailDatabase : RoomDatabase() {
                             )
                         }
                     }
+                } catch (e: Exception) {
+                    android.util.Log.w("ZmailDatabase", "MIGRATION_2_3 FTS4 rebuild failed; search index may require re-sync", e)
                 }
             }
         }
@@ -236,10 +238,33 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE writeback_queue ADD COLUMN failed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE writeback_queue ADD COLUMN last_error TEXT")
+                db.execSQL("ALTER TABLE temp_mailboxes ADD COLUMN encrypted_auth_token BLOB")
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE outbox_queue ADD COLUMN next_retry_at INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_outbox_queue_state_next_retry_at ON outbox_queue (state, next_retry_at)")
+            }
+        }
+
         fun create(context: Context): ZmailDatabase {
             return Room.databaseBuilder(context.applicationContext, ZmailDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(
+                    MIGRATION_1_2,
+                    MIGRATION_2_3,
+                    MIGRATION_3_4,
+                    MIGRATION_4_5,
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8
+                )
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

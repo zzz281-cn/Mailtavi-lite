@@ -191,6 +191,52 @@ class SmtpModuleTest {
     }
 
     @Test
+    fun `smtp client maps 451 after data to retryable failure`() {
+        val server = ServerSocket(0)
+        val t = thread {
+            server.accept().use { sock ->
+                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                val w = OutputStreamWriter(sock.getOutputStream())
+                fun send(s: String) { w.write("$s\r\n"); w.flush() }
+                send("220 fake.smtp ESMTP")
+                while (true) {
+                    val line = r.readLine() ?: break
+                    when {
+                        line.startsWith("EHLO") -> send("250 AUTH PLAIN")
+                        line.startsWith("AUTH PLAIN") -> send("235 OK")
+                        line.startsWith("MAIL FROM") -> send("250 OK")
+                        line.startsWith("RCPT TO") -> send("250 OK")
+                        line == "DATA" -> {
+                            send("354 go ahead")
+                            while (true) {
+                                val d = r.readLine() ?: break
+                                if (d == ".") break
+                            }
+                            send("451 4.3.0 Temporary server error")
+                        }
+                        line == "QUIT" -> {
+                            send("221 bye")
+                            break
+                        }
+                    }
+                }
+            }
+        }
+        val outcome = SmtpClient().sendBlocking(
+            account = fakeAccount(server.localPort),
+            credentials = AccountCredentials("alice@example.com", password = "pw"),
+            effectiveProxy = ProxyConfig.DIRECT,
+            recipients = listOf("bob@example.com"),
+            mimeBytes = "Subject: test\r\n\r\nhi\r\n".toByteArray()
+        )
+        t.join(2000)
+        server.close()
+
+        assertTrue(outcome is SendOutcome.Failed)
+        assertTrue((outcome as SendOutcome.Failed).retryable)
+    }
+
+    @Test
     fun `mime builder strips crlf and escapes quotes in attachment filename`() {
         val msg = OutgoingMessage(
             from = MailAddress("Alice", "alice@example.com\r\nBcc: evil@example.com"),
@@ -250,6 +296,52 @@ class SmtpModuleTest {
 
         assertTrue(res.isSuccess)
         assertTrue(sawLoginSuccess)
+    }
+
+    @Test
+    fun `smtp client sanitizes okio eof fragment in unknown send outcome`() {
+        val server = ServerSocket(0)
+        val t = thread {
+            server.accept().use { sock ->
+                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
+                val w = OutputStreamWriter(sock.getOutputStream())
+                fun send(s: String) { w.write("$s\r\n"); w.flush() }
+                send("220 fake.smtp ESMTP")
+                while (true) {
+                    val line = r.readLine() ?: break
+                    when {
+                        line.startsWith("EHLO") -> send("250 AUTH PLAIN")
+                        line.startsWith("AUTH PLAIN") -> send("235 OK")
+                        line.startsWith("MAIL FROM") -> send("250 OK")
+                        line.startsWith("RCPT TO") -> send("250 OK")
+                        line == "DATA" -> {
+                            send("354 End data with <CR><LF>.<CR><LF>")
+                            while (true) {
+                                val dataLine = r.readLine() ?: break
+                                if (dataLine == ".") break
+                            }
+                            return@use // drop immediately before 250 reply
+                        }
+                    }
+                }
+            }
+        }
+
+        val outcome = SmtpClient().sendBlocking(
+            account = fakeAccount(server.localPort),
+            credentials = AccountCredentials("alice@example.com", password = "pw"),
+            effectiveProxy = ProxyConfig.DIRECT,
+            recipients = listOf("bob@example.com"),
+            mimeBytes = "Subject: drop\r\n\r\nhello\r\n".toByteArray()
+        )
+        t.join(2000)
+        server.close()
+
+        assertTrue(outcome is SendOutcome.Unknown)
+        val reason = (outcome as SendOutcome.Unknown).reason
+        assertFalse(reason.contains("limit="))
+        assertFalse(reason.contains("content="))
+        assertTrue(reason.contains("连接提前断开"))
     }
 
     private fun fakeAccount(port: Int) = MailAccount(

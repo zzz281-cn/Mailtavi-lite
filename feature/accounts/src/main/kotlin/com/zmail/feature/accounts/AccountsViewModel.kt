@@ -22,6 +22,8 @@ import com.zmail.core.storage.AccountAliasEntity
 import com.zmail.core.storage.AccountCategoryCounts
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AccountTagCrossRef
+import com.zmail.core.storage.AppLockPinHasher
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.GroupWithCount
@@ -155,8 +157,19 @@ class AccountsViewModel @Inject constructor(
     private val secretRepository: SecretRepository,
     private val batchImporter: BatchAccountImporter,
     private val syncCoordinator: TieredSyncCoordinator,
-    private val backupCoordinator: BackupCoordinator
+    private val backupCoordinator: BackupCoordinator,
+    private val appPreferences: AppPreferences
 ) : ViewModel() {
+
+    val requiresPinForSecretExport: StateFlow<Boolean> = appPreferences.settingsFlow
+        .map { it.appLockEnabled && it.appLockPinHash.isNotBlank() && it.appLockPinSalt.isNotBlank() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    suspend fun verifyPinForSecretExport(pin: String): Boolean {
+        val snap = appPreferences.snapshot()
+        if (!snap.appLockEnabled || snap.appLockPinHash.isBlank() || snap.appLockPinSalt.isBlank()) return true
+        return AppLockPinHasher.verifyPin(pin, snap.appLockPinHash, snap.appLockPinSalt)
+    }
 
     private val _filter = MutableStateFlow(AccountsFilter())
     val filter: StateFlow<AccountsFilter> = _filter.asStateFlow()
@@ -238,7 +251,27 @@ class AccountsViewModel @Inject constructor(
         }
         .cachedIn(viewModelScope)
 
-    private fun validateProxyTemplate(raw: String?): String? {
+    // Only read the full set of matching IDs while the bulk toolbar is active.
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val selectionCandidates = combine(_selectionMode, _filter, groups) { selecting, f, allGroups ->
+        if (!selecting) null else f to f.groupId?.let { expandDescendantGroupIds(it, allGroups) }.orEmpty()
+    }.distinctUntilChanged().flatMapLatest { request ->
+        if (request == null) return@flatMapLatest kotlinx.coroutines.flow.flowOf(emptySet<Long>())
+        val (f, groupIds) = request
+        database.accountDao().observeMatchingIds(
+            hasGroupFilter = f.groupId != null,
+            groupIds = groupIds.ifEmpty { listOf(-1L) },
+            syncTier = f.tier?.name,
+            statusMode = f.statusFilter.sqlMode,
+            expiringBeforeUtc = System.currentTimeMillis() + EXPIRING_WINDOW_MS,
+            providerPreset = f.providerPreset,
+            proxyFilter = f.proxyFilter.sqlMode,
+            tagId = f.tagId,
+            search = f.search.trim()
+        ).map { it.toSet() }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    fun validateProxyTemplate(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
         return runCatching {
@@ -329,8 +362,8 @@ class AccountsViewModel @Inject constructor(
         val clean = name.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            database.tagDao().insertIgnore(TagEntity(name = clean))
-            _message.value = "已创建标签：$clean"
+            val id = database.tagDao().insertIgnore(TagEntity(name = clean))
+            _message.value = if (id == -1L) "标签已存在：$clean" else "已创建标签：$clean"
         }
     }
 
@@ -371,10 +404,7 @@ class AccountsViewModel @Inject constructor(
                 database.accountDao().update(acc.copy(remarks = remarks.trim(), updatedAt = System.currentTimeMillis()))
                 val aliasDao = database.aliasDao()
                 aliasDao.deleteForAccount(accountId)
-                aliasesMultiline.lineSequence()
-                    .map { it.trim().lowercase() }
-                    .filter { '@' in it }
-                    .distinct()
+                AccountAliases.normalize(aliasesMultiline)
                     .forEach { alias ->
                         aliasDao.insertIgnore(AccountAliasEntity(accountId = accountId, aliasEmail = alias))
                     }
@@ -383,16 +413,17 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
-    fun exportSelectedText(includeSecrets: Boolean, onReady: (String) -> Unit) {
+    fun exportSelectedText(includeSecrets: Boolean, onReady: (String, List<String>) -> Unit) {
         val ids = _selectedIds.value.toList()
         if (ids.isEmpty()) return
         viewModelScope.launch {
-            val text = backupCoordinator.exportAccountsAsText(ids, includeSecrets)
-            onReady(text)
+            val result = backupCoordinator.exportAccountsAsTextDetailed(ids, includeSecrets)
+            onReady(result.text, result.skipped)
         }
     }
 
     fun setSearch(query: String) {
+        if (query.trim() != _filter.value.search.trim()) clearSelection()
         _filter.value = _filter.value.copy(search = query)
     }
 

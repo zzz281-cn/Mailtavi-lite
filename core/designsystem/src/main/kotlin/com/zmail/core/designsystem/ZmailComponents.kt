@@ -288,11 +288,12 @@ fun ZmailPillBadge(
     containerColor: Color,
     contentColor: Color,
     modifier: Modifier = Modifier,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    maxLines: Int = 1
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(999.dp),
+        shape = if (maxLines > 1) RoundedCornerShape(14.dp) else RoundedCornerShape(999.dp),
         color = containerColor
     ) {
         Row(
@@ -308,7 +309,8 @@ fun ZmailPillBadge(
                 color = contentColor,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

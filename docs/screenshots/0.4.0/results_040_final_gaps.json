@@ -1,0 +1,28 @@
+{
+  "gap2_2x_queued_card_and_backoff": {
+    "t_451_1_to_restart_drain_sec": 13.27,
+    "data_count_after_restart_early_drain": 1,
+    "early_restart_drain_blocked": true,
+    "delta_451_1_to_451_2_sec": 15.09,
+    "delta_451_2_to_2x_early_drain_sec": 6.22,
+    "second_backoff_blocked_early_drain": true,
+    "delta_451_2_to_delivered_sec": 29.9,
+    "header_text_found": true,
+    "header_width_px": 340,
+    "drain_btn_visible": true,
+    "subject_visible": true,
+    "queued_badge_visible": true,
+    "next_retry_visible": true,
+    "reason_visible": true,
+    "final_smtp_data_count": 3,
+    "final_delivered_subjects": [
+      "BACKOFF_GAP2_040"
+    ],
+    "server_events": [
+      "[18:32:00] SMTP fault: returning 451 temporary failure (remaining=1) for BACKOFF_GAP2_040",
+      "[18:32:15] SMTP fault: returning 451 temporary failure (remaining=0) for BACKOFF_GAP2_040",
+      "[18:32:45] SMTP DELIVERED: {\"mode\": \"temp_fail_451_n\", \"mail_from\": \"<alice@example.invalid>\", \"rcpt_to\": [\"<sink@example.invalid>\"], \"subject\": \"BACKOFF_GAP2_040\", \"body\": \"Gap 2 strict 2x queued card and backoff check\", \"ts\": \"18:32:45\"}"
+    ],
+    "passed": true
+  }
+}

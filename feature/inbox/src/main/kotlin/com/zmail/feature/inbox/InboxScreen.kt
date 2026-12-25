@@ -3,6 +3,8 @@ package com.zmail.feature.inbox
 import android.content.ClipboardManager
 import android.content.ClipData
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -143,6 +145,9 @@ import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.MessageListItem
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
+import androidx.compose.runtime.snapshotFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -181,6 +186,13 @@ fun InboxScreen(
     val showScrollToTop by remember { derivedStateOf { listState.firstVisibleItemIndex >= 5 } }
     // The ViewModel retains its query while a message is open.
     var searchExpanded by remember { mutableStateOf(searchQuery.isNotEmpty()) }
+    val searchFocus = remember { FocusRequester() }
+    var focusSearch by remember { mutableStateOf(false) }
+    fun closeSearch() {
+        focusSearch = false
+        searchExpanded = false
+        viewModel.updateSearchQuery("")
+    }
     var selectedItems by remember { mutableStateOf<Map<Long, MessageListItem>>(emptyMap()) }
     var showMarkAllReadDialog by remember { mutableStateOf(false) }
     var collapsedGroupIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -191,6 +203,8 @@ fun InboxScreen(
     var renamingGroup by remember { mutableStateOf<GroupWithCount?>(null) }
     var deletingGroup by remember { mutableStateOf<GroupWithCount?>(null) }
     val inSelectionMode = selectedItems.isNotEmpty()
+    val currentReadingId by rememberUpdatedState(readingId)
+    val dismissCurrentReader by rememberUpdatedState(onDismissReader)
 
     LaunchedEffect(scope, groups) {
         val gScope = scope as? InboxScope.Group ?: return@LaunchedEffect
@@ -204,6 +218,9 @@ fun InboxScreen(
         selectedItems = emptyMap()
     }
 
+    BackHandler(enabled = searchExpanded && readingId == null && !drawerState.isOpen && !inSelectionMode) {
+        closeSearch()
+    }
     BackHandler(enabled = inSelectionMode) {
         selectedItems = emptyMap()
     }
@@ -215,6 +232,27 @@ fun InboxScreen(
         onConsumeOpenAccount()
     }
 
+    // Keep the undo window alive across the return from a full-screen reader.
+    val pendingDelete by viewModel.pendingDelete.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingDelete) {
+        val attempt = pendingDelete ?: return@LaunchedEffect
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result = snackbarHostState.showSnackbar(
+            message = "已移出收件箱", actionLabel = "撤销", duration = SnackbarDuration.Indefinite,
+            withDismissAction = false
+        )
+        val undo = result == SnackbarResult.ActionPerformed
+        viewModel.finishDelete(attempt, undo)
+        if (undo) coroutineScope.launch {
+            // Paging keeps the next row anchored when the top row reappears.
+            val index = withTimeoutOrNull(2000L) {
+                snapshotFlow {
+                    pagingItems.itemSnapshotList.items.indexOfFirst { it.id == attempt.messageId }
+                }.first { it >= 0 }
+            } ?: return@launch
+            if (index <= listState.firstVisibleItemIndex) listState.scrollToItem(index)
+        }
+    }
     ZmailMessageEffect(syncMessage, snackbarHostState, viewModel::consumeSyncMessage)
 
     MailboxDrawer(
@@ -613,10 +651,12 @@ fun InboxScreen(
                         ZmailCircleIconButton(
                             icon = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
                             size = 42.dp,
-                            contentDescription = "搜索",
+                            contentDescription = if (searchExpanded) "关闭搜索" else "搜索",
                             onClick = {
-                                if (searchExpanded) viewModel.updateSearchQuery("")
-                                searchExpanded = !searchExpanded
+                                if (searchExpanded) closeSearch() else {
+                                    searchExpanded = true
+                                    focusSearch = true
+                                }
                             },
                             containerColor = if (searchExpanded) colors.primarySoft else colors.card,
                             tint = if (searchExpanded) colors.primary else colors.inkPrimary
@@ -657,9 +697,15 @@ fun InboxScreen(
                     ZmailSearchPill(
                         value = searchQuery,
                         onValueChange = { onDismissReader(); viewModel.updateSearchQuery(it) },
-                        placeholder = "搜索主题、发件人、正文关键词…",
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                        placeholder = "搜索全部邮箱的主题、发件人或正文",
+                        modifier = Modifier.focusRequester(searchFocus).padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
                     )
+                    LaunchedEffect(focusSearch) {
+                        if (focusSearch) {
+                            searchFocus.requestFocus()
+                            focusSearch = false
+                        }
+                    }
                 }
 
                 if (isSyncing) {
@@ -680,25 +726,32 @@ fun InboxScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                P0QuickFilter.entries.forEach { f ->
-                                    val pillLabel = if (f == P0QuickFilter.UNREAD && p0UnreadCount > 0) {
-                                        "未读 $p0UnreadCount"
-                                    } else {
-                                        f.displayName
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    P0QuickFilter.entries.forEach { f ->
+                                        val pillLabel = if (f == P0QuickFilter.UNREAD && p0UnreadCount > 0) {
+                                            "未读 $p0UnreadCount"
+                                        } else {
+                                            f.displayName
+                                        }
+                                        ZmailFilterPill(
+                                            label = pillLabel,
+                                            selected = p0Filter == f,
+                                            onClick = { if (p0Filter != f) onDismissReader(); viewModel.selectP0Filter(f) }
+                                        )
                                     }
-                                    ZmailFilterPill(
-                                        label = pillLabel,
-                                        selected = p0Filter == f,
-                                        onClick = { if (p0Filter != f) onDismissReader(); viewModel.selectP0Filter(f) }
-                                    )
                                 }
                                 if (p0UnreadCount > 0) {
-                                    if (layout.compactFilters) {
+                                    if (layout.compactFilters || layout.fontScale >= 1.5f) {
                                         ZmailCircleIconButton(Icons.Default.DoneAll, "全部已读",
                                             { showMarkAllReadDialog = true }, size = 34.dp, tint = colors.primary,
                                             containerColor = colors.card)
@@ -830,21 +883,11 @@ fun InboxScreen(
                                             val target = currentItem
                                             val delAccountId = target.accountId
                                             val delMsgId = target.id
-                                            if (readingId == delMsgId) onDismissReader()
+                                            if (currentReadingId == delMsgId) dismissCurrentReader()
                                             viewModel.deleteMessage(delAccountId, delMsgId)
-                                            // Launch snackbar in parent coroutineScope so removing the item never cancels Undo
-                                            coroutineScope.launch {
-                                                snackbarHostState.currentSnackbarData?.dismiss()
-                                                val result = snackbarHostState.showSnackbar(
-                                                    message = "已移出收件箱",
-                                                    actionLabel = "撤销",
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                                if (result == SnackbarResult.ActionPerformed) {
-                                                    viewModel.undoDelete(delMsgId)
-                                                }
-                                            }
-                                            true
+                                            // Paging removes the row. Never persist a dismissed offset
+                                            // under its stable key, or Undo restores an invisible row.
+                                            false
                                         }
                                         else -> false
                                     }
@@ -910,8 +953,7 @@ fun InboxScreen(
                                         viewModel.toggleStar(item.accountId, item.id, item.isStarred)
                                     },
                                     onCopyOtp = { otp ->
-                                        val cm = context.getSystemService(ClipboardManager::class.java)
-                                        cm?.setPrimaryClip(ClipData.newPlainText("验证码", otp))
+                                        com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", otp)
                                         coroutineScope.launch {
                                             snackbarHostState.showSnackbar("已复制验证码: $otp")
                                         }

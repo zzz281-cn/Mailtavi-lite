@@ -5,6 +5,7 @@ import com.zmail.core.imap.MimeParser
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.otp.OtpExtractor
+import com.zmail.core.security.CredentialVault
 import com.zmail.core.security.HtmlSanitizer
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.TempMailboxEntity
@@ -62,8 +63,33 @@ private data class DuckTokenResp(val token: String = "")
 @Singleton
 class TempMailClient @Inject constructor(
     private val database: ZmailDatabase,
-    private val appPreferences: AppPreferences
+    private val appPreferences: AppPreferences,
+    private val credentialVault: CredentialVault
 ) {
+    private fun encryptAuthToken(address: String, rawToken: String): ByteArray? {
+        if (rawToken.isEmpty()) return null
+        return credentialVault.encryptString(rawToken, tokenAad(address))
+    }
+
+    private fun decryptAuthToken(box: TempMailboxEntity): String {
+        val cipher = box.encryptedAuthToken
+        if (cipher != null && cipher.isNotEmpty()) {
+            return runCatching { credentialVault.decryptString(cipher, tokenAad(box.address)) }.getOrDefault("")
+        }
+        return box.authToken
+    }
+
+    suspend fun migrateLegacyPlaintextTokensIfNeeded(): Int = withContext(Dispatchers.IO) {
+        val legacy = database.tempMailDao().getLegacyPlaintextMailboxes()
+        var migrated = 0
+        for (box in legacy) {
+            val cipher = encryptAuthToken(box.address, box.authToken) ?: continue
+            database.tempMailDao().updateEncryptedAuthToken(box.id, cipher)
+            migrated++
+        }
+        migrated
+    }
+
     suspend fun createMailbox(
         provider: TempMailProvider,
         customBaseUrl: String = "",
@@ -84,8 +110,12 @@ class TempMailClient @Inject constructor(
                 TempMailProvider.DUCKMAIL -> createDuckMailBox(base, proxy)
                 TempMailProvider.CLOUDFLARE -> createCloudflareBox(base, apiKeyOrAdminPassword.trim(), proxy)
             }
-            val rowId = database.tempMailDao().insertMailbox(created)
-            Result.success(created.copy(id = rowId))
+            val secured = created.copy(
+                authToken = "",
+                encryptedAuthToken = encryptAuthToken(created.address, created.authToken)
+            )
+            val rowId = database.tempMailDao().insertMailbox(secured)
+            Result.success(secured.copy(id = rowId))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -95,7 +125,14 @@ class TempMailClient @Inject constructor(
 
     suspend fun syncMailbox(mailboxId: Long): Result<Int> = withContext(Dispatchers.IO) {
         try {
-            val box = database.tempMailDao().getMailboxById(mailboxId) ?: error("临时邮箱不存在")
+            val rawBox = database.tempMailDao().getMailboxById(mailboxId) ?: error("临时邮箱不存在")
+            val plainToken = decryptAuthToken(rawBox)
+            if (rawBox.authToken.isNotEmpty() && rawBox.encryptedAuthToken == null) {
+                encryptAuthToken(rawBox.address, rawBox.authToken)?.let { cipher ->
+                    database.tempMailDao().updateEncryptedAuthToken(rawBox.id, cipher)
+                }
+            }
+            val box = rawBox.copy(authToken = plainToken)
             val proxy = resolveGlobalProxy()
             val provider = TempMailProvider.fromName(box.provider)
             val fetched = when (provider) {
@@ -156,9 +193,13 @@ class TempMailClient @Inject constructor(
     }
 
     companion object {
+        private const val AUTH_TOKEN_AAD_PREFIX = "zmail_temp_mailbox_token_v1:"
         private val json = Json { ignoreUnknownKeys = true }
         private val jsonMedia = "application/json; charset=utf-8".toMediaType()
         private val random = SecureRandom()
+
+        private fun tokenAad(address: String): String =
+            AUTH_TOKEN_AAD_PREFIX + address.trim().lowercase()
 
         internal fun companionCreateGptMailBox(baseUrl: String, apiKey: String, proxy: ProxyConfig): TempMailboxEntity {
             val client = RoutedOkHttpFactory.getOrCreate(proxy)

@@ -9,6 +9,15 @@ import org.junit.Test
 class LoginErrorDiagnosticsTest {
 
     @Test
+    fun interruptedConnectionHidesRawServerFragment() {
+        val message = LoginErrorDiagnostics.diagnose(
+            "\\n not found: limit=0 content=private-fragment", ProviderPreset.CUSTOM_IMAP
+        )
+        assertTrue(message.contains("连接提前断开"))
+        assertTrue("private-fragment" !in message)
+    }
+
+    @Test
     fun detectsNewPresetsByEmail() {
         assertEquals(ProviderPreset.SOHU, ProviderPreset.detectByEmail("a@sohu.com"))
         assertEquals(ProviderPreset.GMX, ProviderPreset.detectByEmail("a@gmx.de"))

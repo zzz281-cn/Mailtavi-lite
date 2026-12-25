@@ -90,6 +90,7 @@ class ReaderViewModel @Inject constructor(
         val matchType = if (domainLevel) "DOMAIN" else "SENDER"
         viewModelScope.launch {
             syncCoordinator.trustImageSender(pattern, matchType)
+            if (activeMessageId.value != current.id) return@launch
             load(forceAllowRemoteImages = true)
             onDone(if (domainLevel) "已信任域名 @$pattern" else "已信任发件人 $pattern")
         }
@@ -138,7 +139,7 @@ class ReaderViewModel @Inject constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = ReaderUiState.Error(e.message ?: "读取邮件正文失败")
+                _state.value = ReaderUiState.Error(formatReaderLoadError(e.message))
             }
         }
     }
@@ -146,17 +147,21 @@ class ReaderViewModel @Inject constructor(
     suspend fun exportAttachmentToCache(cacheDir: File, attachment: AttachmentEntity): File? =
         withContext(Dispatchers.IO) {
             val bytes = blobStore.read(attachment.blobKey) ?: return@withContext null
-            val outDir = File(cacheDir, "shared_attachments").apply { if (!exists()) mkdirs() }
-            val cleaned = attachment.filename
-                .replace(Regex("[/\\\\:*?\"<>|]"), "_")
-                .trim()
-                .trimStart('.')
-            val safeName = cleaned.ifBlank { "attachment_${attachment.id}" }
-            val file = File(outDir, safeName)
+            val outDir = File(cacheDir, "shared_attachments/${attachment.id}").apply { mkdirs() }
+            val file = File(outDir, attachmentName(attachment.filename, attachment.id))
             val outCanonical = outDir.canonicalPath + File.separator
             if (!file.canonicalPath.startsWith(outCanonical)) return@withContext null
             file.writeBytes(bytes)
             file
+        }
+
+    suspend fun saveAttachment(key: String, destination: () -> java.io.OutputStream?) =
+        withContext(Dispatchers.IO) {
+            val source = blobStore.fileFor(key)?.takeIf { it.isFile } ?: return@withContext false
+            source.inputStream().use { input ->
+                destination()?.use { input.copyTo(it) } ?: return@withContext false
+            }
+            true
         }
 
     fun toggleStar() {
@@ -164,8 +169,9 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch {
             val newStar = !current.isStarred
             writebackCoordinator.enqueueSetStarred(current.accountId, current.id, newStar)
-            val updated = current.copy(isStarred = newStar)
             val loaded = _state.value as? ReaderUiState.Loaded ?: return@launch
+            if (loaded.payload.message.id != current.id) return@launch
+            val updated = loaded.payload.message.copy(isStarred = newStar)
             _state.value = loaded.copy(payload = loaded.payload.copy(message = updated))
         }
     }
@@ -174,14 +180,6 @@ class ReaderViewModel @Inject constructor(
         val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
         viewModelScope.launch {
             writebackCoordinator.enqueueSetSeen(current.accountId, current.id, false)
-            onDone()
-        }
-    }
-
-    fun deleteMessage(onDone: () -> Unit) {
-        val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
-        viewModelScope.launch {
-            writebackCoordinator.enqueueDelete(current.accountId, current.id)
             onDone()
         }
     }
@@ -201,4 +199,22 @@ class ReaderViewModel @Inject constructor(
         activeToken?.let { bodyTokenStore.remove(it) }
         super.onCleared()
     }
+}
+
+internal fun formatReaderLoadError(rawError: String?): String {
+    val raw = rawError?.trim().orEmpty()
+    if (raw.isEmpty()) return "读取邮件正文失败，请检查网络或代理后重试"
+    val lower = raw.lowercase()
+    if (("limit=" in lower && "content=" in lower) ||
+        "unexpected end of stream" in lower ||
+        "unexpected eof" in lower ||
+        "connection reset" in lower
+    ) {
+        return "读取正文时连接提前断开，请检查网络或代理后重试"
+    }
+    return com.zmail.core.model.LoginErrorDiagnostics.diagnose(
+        rawError = raw,
+        preset = com.zmail.core.model.ProviderPreset.CUSTOM_IMAP,
+        isSmtp = false
+    )
 }

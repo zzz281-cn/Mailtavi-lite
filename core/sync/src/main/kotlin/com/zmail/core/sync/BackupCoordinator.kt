@@ -3,9 +3,12 @@ package com.zmail.core.sync
 import androidx.room.withTransaction
 import com.zmail.core.backup.BackupAccount
 import com.zmail.core.backup.BackupCrypto
+import com.zmail.core.backup.BackupDraft
 import com.zmail.core.backup.BackupGroup
+import com.zmail.core.backup.BackupMailRule
 import com.zmail.core.backup.BackupRestoreSummary
 import com.zmail.core.backup.BackupTag
+import com.zmail.core.backup.BackupTrustedSender
 import com.zmail.core.backup.WebDavClient
 import com.zmail.core.backup.WebDavTestResult
 import com.zmail.core.backup.ZmailBackupPayload
@@ -19,10 +22,13 @@ import com.zmail.core.storage.AccountAliasEntity
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AccountTagCrossRef
 import com.zmail.core.storage.AppPreferences
+import com.zmail.core.storage.DraftEntity
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
+import com.zmail.core.storage.MailRuleEntity
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.TagEntity
+import com.zmail.core.storage.TrustedImageSenderEntity
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,8 +91,42 @@ class BackupCoordinator @Inject constructor(
             )
         }
 
+        val accountEmailById = accounts.associate { it.id to it.email }
+        val trustedSenders = database.trustedImageSenderDao().getAll().map {
+            BackupTrustedSender(pattern = it.pattern, matchType = it.matchType)
+        }
+        val mailRules = database.mailRuleDao().getAll().map { rule ->
+            val plainSecret = if (includeSecrets && rule.encryptedSecret != null && rule.encryptedSecret!!.isNotEmpty()) {
+                runCatching { credentialVault.decryptString(rule.encryptedSecret!!, MAIL_RULE_SECRET_AAD) }.getOrNull()
+            } else null
+            BackupMailRule(
+                name = rule.name,
+                enabled = rule.enabled,
+                accountEmail = rule.accountId?.let { accountEmailById[it] },
+                senderContains = rule.senderContains,
+                subjectContains = rule.subjectContains,
+                requireOtpOnly = rule.requireOtpOnly,
+                actionType = rule.actionType,
+                target = rule.target,
+                secret = plainSecret
+            )
+        }
+        // Text-only drafts (never exports draft attachment blobs).
+        val drafts = database.draftDao().getAll().mapNotNull { draft ->
+            val email = accountEmailById[draft.accountId] ?: return@mapNotNull null
+            BackupDraft(
+                accountEmail = email,
+                mode = draft.mode,
+                toJson = draft.toJson,
+                ccJson = draft.ccJson,
+                subject = draft.subject,
+                bodyText = draft.bodyText,
+                updatedAt = draft.updatedAt
+            )
+        }
+
         val payload = ZmailBackupPayload(
-            version = 1,
+            version = 2,
             exportedAtUtc = System.currentTimeMillis(),
             groups = groups.map {
                 BackupGroup(
@@ -99,7 +139,10 @@ class BackupCoordinator @Inject constructor(
                 )
             },
             tags = tags.map { BackupTag(name = it.name, colorHex = it.colorHex) },
-            accounts = backupAccounts
+            accounts = backupAccounts,
+            trustedImageSenders = trustedSenders,
+            mailRules = mailRules,
+            drafts = drafts
         )
         BackupCrypto.encrypt(payload, passphrase)
     }
@@ -114,6 +157,9 @@ class BackupCoordinator @Inject constructor(
         var accountsRestored = 0
         var aliasesRestored = 0
         var skippedDuplicates = 0
+        var trustedSendersRestored = 0
+        var rulesRestored = 0
+        var draftsRestored = 0
 
         database.withTransaction {
             val groupDao = database.groupDao()
@@ -239,6 +285,68 @@ class BackupCoordinator @Inject constructor(
                     tagDao.addAccountTag(AccountTagCrossRef(accountId, tid))
                 }
             }
+
+            val trustedDao = database.trustedImageSenderDao()
+            for (ts in payload.trustedImageSenders) {
+                val pattern = ts.pattern.trim().lowercase()
+                if (pattern.isNotEmpty()) {
+                    val id = trustedDao.insertIgnore(
+                        TrustedImageSenderEntity(pattern = pattern, matchType = ts.matchType)
+                    )
+                    if (id > 0L) trustedSendersRestored++
+                }
+            }
+
+            val allAccountsByEmail = accountDao.getAll().associateBy { it.email.lowercase() }
+            val ruleDao = database.mailRuleDao()
+            val existingRuleKeys = ruleDao.getAll().map {
+                Triple(it.name, it.actionType, it.target)
+            }.toMutableSet()
+            for (br in payload.mailRules) {
+                val key = Triple(br.name, br.actionType, br.target)
+                if (!existingRuleKeys.add(key)) continue
+                val mappedAccId = br.accountEmail?.lowercase()?.let { allAccountsByEmail[it]?.id }
+                val cipher = br.secret?.takeIf { it.isNotBlank() }?.let {
+                    credentialVault.encryptString(it, MAIL_RULE_SECRET_AAD)
+                }
+                ruleDao.insert(
+                    MailRuleEntity(
+                        name = br.name,
+                        enabled = br.enabled && (br.accountEmail == null || mappedAccId != null),
+                        accountId = mappedAccId,
+                        senderContains = br.senderContains,
+                        subjectContains = br.subjectContains,
+                        requireOtpOnly = br.requireOtpOnly,
+                        actionType = br.actionType,
+                        target = br.target,
+                        encryptedSecret = cipher
+                    )
+                )
+                rulesRestored++
+            }
+
+            val draftDao = database.draftDao()
+            val existingDraftKeys = draftDao.getAll().map {
+                Triple(it.accountId, it.subject, it.updatedAt)
+            }.toMutableSet()
+            for (bd in payload.drafts) {
+                val acc = allAccountsByEmail[bd.accountEmail.lowercase()] ?: continue
+                val key = Triple(acc.id, bd.subject, bd.updatedAt)
+                if (!existingDraftKeys.add(key)) continue
+                draftDao.upsert(
+                    DraftEntity(
+                        accountId = acc.id,
+                        mode = bd.mode,
+                        toJson = bd.toJson,
+                        ccJson = bd.ccJson,
+                        subject = bd.subject,
+                        bodyText = bd.bodyText,
+                        attachmentsJson = "[]",
+                        updatedAt = bd.updatedAt
+                    )
+                )
+                draftsRestored++
+            }
         }
 
         BackupRestoreSummary(
@@ -246,17 +354,28 @@ class BackupCoordinator @Inject constructor(
             tagsRestored = tagsRestored,
             accountsRestored = accountsRestored,
             aliasesRestored = aliasesRestored,
-            skippedDuplicates = skippedDuplicates
+            skippedDuplicates = skippedDuplicates,
+            trustedSendersRestored = trustedSendersRestored,
+            rulesRestored = rulesRestored,
+            draftsRestored = draftsRestored
         )
     }
+
+    data class AccountTextExportResult(val text: String, val skipped: List<String>)
 
     suspend fun exportAccountsAsText(
         accountIds: List<Long>,
         includeSecrets: Boolean
-    ): String = withContext(Dispatchers.IO) {
+    ): String = exportAccountsAsTextDetailed(accountIds, includeSecrets).text
+
+    suspend fun exportAccountsAsTextDetailed(
+        accountIds: List<Long>,
+        includeSecrets: Boolean
+    ): AccountTextExportResult = withContext(Dispatchers.IO) {
         val accounts = accountIds.chunked(500).flatMap { database.accountDao().getByIds(it) }
         val aliasesByAcc = database.aliasDao().getAll().groupBy { it.accountId }
-        buildString {
+        val skipped = mutableListOf<String>()
+        val text = buildString {
             for (acc in accounts) {
                 if (!includeSecrets) {
                     val aliases = aliasesByAcc[acc.id].orEmpty().map { it.aliasEmail }
@@ -265,20 +384,14 @@ class BackupCoordinator @Inject constructor(
                 } else {
                     val pw = secretRepository.getSecret(acc.id, SecretType.PASSWORD).orEmpty()
                     val rt = secretRepository.getSecret(acc.id, SecretType.REFRESH_TOKEN)
-                    when {
-                        acc.protocol == MailProtocol.OUTLOOK_GRAPH.name && !rt.isNullOrBlank() -> {
-                            appendLine("${acc.email}----$pw----${acc.clientId.orEmpty()}----$rt")
-                        }
-                        acc.providerPreset == "custom" -> {
-                            appendLine("${acc.email}----$pw----${acc.imapHost}----${acc.imapPort}")
-                        }
-                        else -> {
-                            appendLine("${acc.email}----$pw")
-                        }
+                    when (val result = exportAccountSecretLine(acc, pw, rt)) {
+                        is AccountTextExportLine.Exported -> appendLine(result.line)
+                        is AccountTextExportLine.Skipped -> skipped += "${result.email}（${result.reason}）"
                     }
                 }
             }
         }.trimEnd()
+        AccountTextExportResult(text, skipped)
     }
 
     suspend fun saveWebDavConfig(url: String, username: String, rawPassword: String?) = withContext(Dispatchers.IO) {
@@ -343,5 +456,6 @@ class BackupCoordinator @Inject constructor(
 
     companion object {
         private const val WEBDAV_AAD = "system:webdav_password"
+        private const val MAIL_RULE_SECRET_AAD = "zmail_mail_rule_secret_v1"
     }
 }

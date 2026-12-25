@@ -1,0 +1,10 @@
+{
+  "smtp_data_count_after_18s": 1,
+  "smtp_data_count_after_cancel": 1,
+  "leaked_okio_fragment": false,
+  "has_clean_reason": true,
+  "resend_button_found": true,
+  "anti_duplicate_dialog_shown": true,
+  "anti_duplicate_text": "可能造成重复投递 | 「FAULT_UNKNOWN_FIX」在提交结束符后连接中断，服务器可能已接收。请确认已发送文件夹中无此邮件后再重发。 | 取消 | 仍要重发",
+  "outbox_sample": "维护与队列 | Outlook OAuth 授权 | 授权状态 (0) | 发件与写回 (1) | 待发 | 需确认 | 待写回 | 同步邮件操作 | 已读与星标即时同步，删除可撤销 | 立即写回 | 效率工具 | 临时邮箱 | 一次性收信 | 邮件规则与转发 | 发件箱队列 | 处理待发队列 | 状态未知 | FAULT_UNKNOWN_FIX | 状态未知 · SMTP | 发自 alice@example.invalid → sink@example.invalid | 已提交结束符后连接中断，系统已禁止自动重试以免重复投递。请先在已发送确认后再操作。 | 连接在投递确认前中断，邮件可能已被服务器接收，请人工核实后再决定是否重发 (连接提前断开) | 再次发送… | 已确认送达 | 收件箱 | 账号库 | 维护 | 设置"
+}
