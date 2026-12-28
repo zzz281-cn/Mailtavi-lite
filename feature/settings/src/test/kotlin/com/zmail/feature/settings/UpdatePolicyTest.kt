@@ -5,6 +5,67 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class UpdatePolicyTest {
+    @Test fun fallbackOnlyForRateLimits() {
+        assertEquals(true, UpdatePolicy.isRateLimited(403, "0", null))
+        assertEquals(true, UpdatePolicy.isRateLimited(429, null, null))
+        assertEquals(false, UpdatePolicy.isRateLimited(403, "12", null))
+        assertEquals(false, UpdatePolicy.isRateLimited(401, "0", null))
+    }
+
+    @Test fun fallbackPinsRepositoryTagAndCompanion() {
+        val path = "/zzz281-cn/Mailtavi-lite/releases/tag/"
+        val item = UpdatePolicy.fromLatestPage(path + "v0.5.3")
+        assertEquals("0.5.3", item.name)
+        assertEquals("https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.3/Mailtavi-lite-0.5.3.apk", item.url)
+        assertEquals(item.url + ".sha256", item.sha256Url)
+        for (url in listOf("https://example.invalid" + path + "v0.5.3", path + "v0.5.3-rc1", path + "v0.5.3?x=1", null)) {
+            assertThrows(IllegalArgumentException::class.java) { UpdatePolicy.fromLatestPage(url) }
+        }
+    }
+
+    @Test fun missingOrMalformedDigestStopsOnlineUpdate() {
+        for (hash in listOf(null, "", "1234", "z".repeat(64))) {
+            assertThrows(IllegalArgumentException::class.java) { UpdatePolicy.requiredDigest(hash) }
+        }
+        assertEquals("a".repeat(64), UpdatePolicy.requiredDigest("a".repeat(64)))
+    }
+
+    @Test fun releaseSkipsDebugAndUnsignedPackages() {
+        val raw = """{"tag_name":"v1.2.0","assets":[
+            {"name":"Mailtavi-lite-debug.apk","browser_download_url":"https://example.invalid/debug.apk"},
+            {"name":"app-unsigned.apk","browser_download_url":"https://example.invalid/unsigned.apk"},
+            {"name":"app-release.apk","browser_download_url":"https://example.invalid/release.apk","size":1234}
+        ]}"""
+        val item = UpdatePolicy.parseGitHubRelease(raw)
+        assertEquals("https://example.invalid/release.apk", item.url)
+        assertEquals(1234L, item.size)
+        assertEquals(true, UpdatePolicy.isNewer(item, 1, "1.2.0-rc.1"))
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdatePolicy.isNewer(item.copy(name = "latest"), 1, "1.2.0")
+        }
+    }
+
+    @Test fun progressPreservesBytesWithOrWithoutContentLength() = kotlinx.coroutines.runBlocking {
+        val bytes = ByteArray(600001) { it.toByte() }
+        for (size in listOf(null, bytes.size.toLong())) {
+            val output = java.io.ByteArrayOutputStream()
+            val seen = mutableListOf<Long>()
+            copyBounded(bytes.inputStream(), output, bytes.size, size) { seen.add(it) }
+            assertEquals(listOf(0L, 262144L, 524288L, 600001L), seen)
+            org.junit.Assert.assertArrayEquals(bytes, output.toByteArray())
+        }
+    }
+
+    @Test fun truncatedAndOversizedFilesFail() {
+        for (size in listOf(3L, 5L, null)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                kotlinx.coroutines.runBlocking {
+                    copyBounded(ByteArray(4).inputStream(), java.io.ByteArrayOutputStream(), if (size == null) 3 else 8, size)
+                }
+            }
+        }
+    }
+
     private val manifest = """
         {"packageName":"com.zmail.app","versionName":"0.2.0","versionCode":2,
          "apkUrl":"https://updates.example.invalid/app.apk","sha256":"${"A".repeat(64)}","notes":"更新说明"}

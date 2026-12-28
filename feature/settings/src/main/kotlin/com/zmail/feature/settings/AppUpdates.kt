@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -38,16 +39,29 @@ import okhttp3.Request
 internal const val DEFAULT_GITHUB_RELEASES_API =
     "https://api.github.com/repos/zzz281-cn/Mailtavi-lite/releases/latest"
 
+private const val GITHUB_RELEASES = "https://github.com/zzz281-cn/Mailtavi-lite/releases"
+private const val LATEST_PAGE = "$GITHUB_RELEASES/latest"
+
 internal data class Release(
     val code: Long?,
     val name: String,
     val url: String,
     val digest: String?,
     val notes: String,
-    val sha256Url: String? = null
+    val sha256Url: String? = null,
+    val size: Long? = null
 )
 
 internal object UpdatePolicy {
+    const val MAX_APK_BYTES = 128 * 1024 * 1024
+
+    fun requiredDigest(value: String?): String {
+        require(value != null && value.matches(Regex("[0-9a-f]{64}"))) {
+            "未获取到有效的 SHA-256 校验值，请联系发布者补充校验文件"
+        }
+        return value
+    }
+
     fun https(value: String): String {
         val url = value.trim().toHttpUrlOrNull()
         require(url != null && url.isHttps && url.username.isEmpty() && url.password.isEmpty() &&
@@ -80,6 +94,19 @@ internal object UpdatePolicy {
         return Release(code, name, https(field("apkUrl")), hash, field("notes").take(2000))
     }
 
+    // Only the official repository follows the fixed APK + checksum naming convention.
+    fun fromLatestPage(location: String?): Release {
+        val url = resolveRedirect(LATEST_PAGE, location)
+        val version = Regex("""v([0-9]+[.][0-9]+[.][0-9]+)""")
+            .matchEntire(url.removePrefix("$GITHUB_RELEASES/tag/"))?.groupValues?.get(1)
+        require(version != null && version.length <= 60) { "无法确认正式版本，请稍后再试" }
+        val apk = "$GITHUB_RELEASES/download/v$version/Mailtavi-lite-$version.apk"
+        return Release(null, version, apk, null, "通过 GitHub 正式发布页检查，下载时将核对同名校验文件。", "$apk.sha256")
+    }
+
+    fun isRateLimited(code: Int, remaining: String?, retryAfter: String?): Boolean =
+        code == 429 || (code == 403 && (remaining == "0" || retryAfter != null))
+
     fun parseGitHubRelease(raw: String): Release {
         val data = Json.parseToJsonElement(raw).jsonObject
         val draft = data["draft"]?.jsonPrimitive?.booleanOrNull == true
@@ -92,10 +119,14 @@ internal object UpdatePolicy {
         val apkAssets = assets.filter {
             it["name"]?.jsonPrimitive?.contentOrNull.orEmpty().endsWith(".apk", ignoreCase = true)
         }
-        val apk = apkAssets.firstOrNull {
+        val candidates = apkAssets.filterNot {
+            val file = it["name"]?.jsonPrimitive?.contentOrNull.orEmpty().lowercase()
+            "debug" in file || "unsigned" in file || "androidtest" in file
+        }
+        val apk = candidates.firstOrNull {
             it["name"]?.jsonPrimitive?.contentOrNull.orEmpty().contains("Mailtavi-lite", ignoreCase = true)
-        } ?: apkAssets.firstOrNull()
-            ?: throw IllegalArgumentException("此发布版本未包含 APK 安装包")
+        } ?: candidates.firstOrNull()
+            ?: throw IllegalArgumentException("此版本未提供可升级的正式 APK")
         val apkName = apk["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
         val apkUrl = https(apk["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty())
         val rawDigest = apk["digest"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().lowercase()
@@ -105,7 +136,8 @@ internal object UpdatePolicy {
             it["name"]?.jsonPrimitive?.contentOrNull.equals("$apkName.sha256", ignoreCase = true)
         }?.get("browser_download_url")?.jsonPrimitive?.contentOrNull?.let { https(it) }
         val notes = data["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim().take(2000)
-        return Release(code = null, name = name, url = apkUrl, digest = digest, notes = notes, sha256Url = sha256AssetUrl)
+        return Release(code = null, name = name, url = apkUrl, digest = digest, notes = notes, sha256Url = sha256AssetUrl,
+            size = apk["size"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > 0 })
     }
 
     fun compareVersions(candidate: String, installed: String): Int? {
@@ -130,7 +162,8 @@ internal object UpdatePolicy {
     fun isNewer(release: Release, installedCode: Long, installedName: String): Boolean {
         if (release.code != null) return release.code > installedCode
         val cmp = compareVersions(release.name, installedName)
-        return cmp == null || cmp > 0
+        require(cmp != null) { "无法比较版本号，请检查发布标签" }
+        return cmp > 0 || (cmp == 0 && '-' in installedName.substringBefore('+') && '-' !in release.name)
     }
 
     fun parseSha256Text(raw: String): String? {
@@ -148,9 +181,9 @@ internal object UpdatePolicy {
 
 internal sealed interface UpdateState {
     data object Idle : UpdateState
-    data class Busy(val message: String) : UpdateState
+    data class Busy(val message: String, val bytes: Long = 0, val total: Long? = null) : UpdateState
     data class Notice(val message: String) : UpdateState
-    data class Available(val release: Release) : UpdateState
+    data class Available(val release: Release, val error: String? = null) : UpdateState
     data class Ready(val name: String, val code: Long, val file: File) : UpdateState
 }
 
@@ -176,40 +209,87 @@ internal class UpdateViewModel @Inject constructor(
         if (_state.value !is UpdateState.Busy) _state.value = UpdateState.Idle
     }
 
-    private fun runUpdate(label: String, operation: suspend () -> UpdateState) {
+    private var job: kotlinx.coroutines.Job? = null
+    @Volatile private var activeCall: okhttp3.Call? = null
+
+    fun cancel() {
+        job?.cancel()
+        activeCall?.cancel()
+    }
+
+    override fun onCleared() {
+        cancel()
+        super.onCleared()
+    }
+
+    private fun runUpdate(label: String, release: Release? = null, operation: suspend () -> UpdateState) {
         if (_state.value is UpdateState.Busy) return
         _state.value = UpdateState.Busy(label)
-        viewModelScope.launch {
-            _state.value = try {
-                withContext(Dispatchers.IO) { operation() }
+        fun failure(message: String) = if (release == null) UpdateState.Notice(message)
+            else UpdateState.Available(release, message)
+        job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            try {
+                _state.value = withContext(Dispatchers.IO) { operation() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalArgumentException) {
-                UpdateState.Notice(e.message ?: "更新信息无效")
+                _state.value = failure(e.message ?: "更新信息无效")
+            } catch (_: java.io.InterruptedIOException) {
+                _state.value = failure("请求超时，请检查网络后重试")
             } catch (_: Exception) {
-                UpdateState.Notice("无法完成操作，请检查网络、文件和可用存储空间后重试")
+                _state.value = failure("操作失败，请检查网络、文件或存储空间后重试")
+            } finally {
+                if (!currentCoroutineContext().isActive) {
+                    _state.value = release?.let { UpdateState.Available(it) } ?: UpdateState.Idle
+                }
             }
         }
     }
 
-    private suspend fun <T> request(address: String, read: suspend (InputStream) -> T): T {
+    private suspend fun <T> request(
+        address: String,
+        onLatestTag: ((String?) -> T)? = null,
+        read: suspend (InputStream, Long?) -> T
+    ): T {
         val proxy = ProxyTemplateResolver.resolveProxyUrl("", null, emptyList(), preferences.snapshot().globalProxyUrl)
         val client = RoutedOkHttpFactory.getOrCreate(proxy).newBuilder()
             .followRedirects(false).followSslRedirects(false).callTimeout(120, TimeUnit.SECONDS).build()
         var current = UpdatePolicy.https(address)
+        var checkingPage = false
         for (hop in 0..5) {
             val builder = Request.Builder().url(current)
             if (current.toHttpUrlOrNull()?.host.equals("api.github.com", ignoreCase = true)) {
                 builder.header("Accept", "application/vnd.github+json")
             }
-            client.newCall(builder.build()).execute().use { response ->
-                if (response.code in setOf(301, 302, 303, 307, 308)) {
-                    require(hop < 5) { "重定向次数过多，请稍后重试" }
-                    current = UpdatePolicy.resolveRedirect(current, response.header("Location"))
-                } else {
-                    require(response.code == 200) { "更新服务器返回 HTTP ${response.code}" }
-                    return read(requireNotNull(response.body).byteStream())
+            val call = client.newCall(builder.build())
+            activeCall = call
+            try {
+                currentCoroutineContext().ensureActive()
+                call.execute().use { response ->
+                    if (onLatestTag != null && current == DEFAULT_GITHUB_RELEASES_API && !checkingPage &&
+                        UpdatePolicy.isRateLimited(response.code, response.header("X-RateLimit-Remaining"), response.header("Retry-After"))) {
+                        checkingPage = true
+                        current = LATEST_PAGE
+                        _state.value = UpdateState.Busy("GitHub 接口限流，正在查询正式发布页…")
+                    } else if (response.code in setOf(301, 302, 303, 307, 308)) {
+                        if (checkingPage && onLatestTag != null) return onLatestTag(response.header("Location"))
+                        require(hop < 5) { "重定向次数过多，请稍后重试" }
+                        current = UpdatePolicy.resolveRedirect(current, response.header("Location"))
+                    } else {
+                        require(response.code == 200) {
+                            when (response.code) {
+                                404 -> if (address == DEFAULT_GITHUB_RELEASES_API) "尚未找到可用的正式发布版本" else "找不到更新文件，请重新检查更新"
+                                429 -> "请求过于频繁，请稍后重试"
+                                else -> "更新服务器返回 HTTP ${response.code}"
+                            }
+                        }
+                        require(!checkingPage) { "无法确认最新正式版本，请稍后再试" }
+                        val body = requireNotNull(response.body)
+                        return read(body.byteStream(), body.contentLength().takeIf { it >= 0 })
+                    }
                 }
+            } finally {
+                activeCall = null
             }
         }
         throw IllegalArgumentException("重定向次数过多，请稍后重试")
@@ -217,7 +297,7 @@ internal class UpdateViewModel @Inject constructor(
 
     fun check(feed: String) = runUpdate("正在检查版本…") {
         val target = feed.trim().ifBlank { DEFAULT_GITHUB_RELEASES_API }
-        val release = request(target) { input ->
+        val release = request(target, if (target == DEFAULT_GITHUB_RELEASES_API) UpdatePolicy::fromLatestPage else null) { input, _ ->
             val output = java.io.ByteArrayOutputStream()
             copyBounded(input, output, 256 * 1024)
             val raw = output.toString("UTF-8")
@@ -231,29 +311,28 @@ internal class UpdateViewModel @Inject constructor(
         else UpdateState.Notice("当前已是最新版本（$versionName）")
     }
 
-    fun download(release: Release) = runUpdate("正在下载并校验安装包…") {
-        val resolvedDigest = release.digest ?: release.sha256Url?.let { shaUrl ->
-            runCatching {
-                request(shaUrl) { input ->
-                    val output = java.io.ByteArrayOutputStream()
-                    copyBounded(input, output, 4 * 1024)
-                    UpdatePolicy.parseSha256Text(output.toString("UTF-8"))
-                }
-            }.getOrNull()
+    fun download(release: Release) = runUpdate("正在获取校验信息…", release) {
+        require((release.size ?: 0) <= UpdatePolicy.MAX_APK_BYTES) { "安装包超过 128 MiB 限制" }
+        val hash = release.digest ?: release.sha256Url?.let { url ->
+            request(url) { input, _ ->
+                val output = java.io.ByteArrayOutputStream()
+                copyBounded(input, output, 4 * 1024)
+                UpdatePolicy.parseSha256Text(output.toString("UTF-8"))
+            }
         }
-        val effective = if (resolvedDigest != null && resolvedDigest != release.digest) {
-            release.copy(digest = resolvedDigest)
-        } else {
-            release
-        }
-        request(effective.url) { inspect(it, effective) }
+        val verified = release.copy(digest = UpdatePolicy.requiredDigest(hash))
+        _state.value = UpdateState.Busy("正在连接下载服务器…")
+        request(release.url) { input, length -> inspect(input, verified, length) }
     }
 
     fun openLocal(uri: Uri) = runUpdate("正在校验安装包…") {
         requireNotNull(context.contentResolver.openInputStream(uri)) { "无法读取安装包" }.use { inspect(it, null) }
     }
 
-    private suspend fun inspect(input: InputStream, expected: Release?): UpdateState.Ready {
+    private suspend fun inspect(input: InputStream, expected: Release?, length: Long? = null): UpdateState.Ready {
+        val total = length ?: expected?.size
+        require(total == null || total in 1..UpdatePolicy.MAX_APK_BYTES.toLong()) { "安装包为空或超过 128 MiB 限制" }
+        require(expected?.size == null || total == expected.size) { "文件大小与发布信息不一致，请重新检查更新" }
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.filter { it.name.startsWith("zmail-") && it.extension == "apk" }
             ?.forEach { it.delete() }
@@ -261,10 +340,15 @@ internal class UpdateViewModel @Inject constructor(
         try {
             val digest = MessageDigest.getInstance("SHA-256")
             file.outputStream().use { out ->
-                copyBounded(java.security.DigestInputStream(input, digest), out, 128 * 1024 * 1024)
+                val label = if (expected == null) "正在读取本地安装包…" else "正在下载安装包…"
+                copyBounded(java.security.DigestInputStream(input, digest), out, UpdatePolicy.MAX_APK_BYTES, total) {
+                    _state.value = UpdateState.Busy(label, it, total)
+                }
             }
-            if (expected?.digest != null) {
-                require(digest.digest().joinToString("") { "%02x".format(it) } == expected.digest) {
+            currentCoroutineContext().ensureActive()
+            _state.value = UpdateState.Busy("正在校验安装包与签名…")
+            if (expected != null) {
+                require(digest.digest().joinToString("") { "%02x".format(it) } == UpdatePolicy.requiredDigest(expected.digest)) {
                     "安装包校验失败，请重新下载"
                 }
             }
@@ -273,23 +357,35 @@ internal class UpdateViewModel @Inject constructor(
             val signers = installed.signers()
             UpdatePolicy.validate(versionCode, code, apk.packageName == installed.packageName,
                 signers.isNotEmpty() && signers == apk.signers(), expected?.code)
+            currentCoroutineContext().ensureActive()
             return UpdateState.Ready(apk.versionName ?: code.toString(), code, file)
         } catch (e: Exception) {
             file.delete()
             throw e
         }
     }
+}
 
-    private suspend fun copyBounded(input: InputStream, output: java.io.OutputStream, limit: Int) {
-        val buffer = ByteArray(16384)
-        var size = 0
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val count = input.read(buffer)
-            if (count < 0) break
-            size += count
-            require(size <= limit) { "文件超过大小限制" }
-            output.write(buffer, 0, count)
+internal suspend fun copyBounded(
+    input: InputStream, output: java.io.OutputStream, limit: Int,
+    total: Long? = null, progress: (Long) -> Unit = {}
+) {
+    val buffer = ByteArray(16384)
+    var size = 0L
+    var reported = 0L
+    progress(0)
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val count = input.read(buffer)
+        if (count < 0) break
+        size += count
+        require(size <= limit && (total == null || size <= total)) { "文件超过允许大小" }
+        output.write(buffer, 0, count)
+        if (size - reported >= 256 * 1024) {
+            reported = size
+            progress(size)
         }
     }
+    require(total == null || size == total) { "文件下载不完整，请重试" }
+    if (size != reported) progress(size)
 }

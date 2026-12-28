@@ -7,7 +7,7 @@
 面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
-  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.3"><img alt="Release 0.5.3" src="https://img.shields.io/badge/release-0.5.3-237A57?style=flat-square"></a>
+  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.4"><img alt="Release 0.5.4" src="https://img.shields.io/badge/release-0.5.4-237A57?style=flat-square"></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-2563EB?style=flat-square">
   <img alt="Kotlin 2.1.21" src="https://img.shields.io/badge/Kotlin-2.1.21-7541CB?style=flat-square">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-1D4ED8?style=flat-square">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#快速上手">快速上手</a> ·
-  <a href="#053-新变化">0.5.3 新变化</a> ·
+  <a href="#054-新变化">0.5.4 新变化</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能清单">功能清单</a> ·
   <a href="#隐私与备份">隐私与备份</a> ·
@@ -48,16 +48,22 @@
 
 ## 快速上手
 
-**[下载 Mailtavi lite 0.5.3 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.3/Mailtavi-lite-0.5.3.apk)** · [v0.5.3 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.3) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.3/Mailtavi-lite-0.5.3.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.4 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.4/Mailtavi-lite-0.5.4.apk)** · [v0.5.4 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.4) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.4/Mailtavi-lite-0.5.4.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
 
 > [!IMPORTANT]
-> **`0.5.3`（`versionCode = 8`）与 `0.5.0`–`0.5.2` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** 本地数据库将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.3` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
+> **`0.5.4`（`versionCode = 9`）与 `0.5.0`–`0.5.3` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** 0.5.3 用户继续使用 Room `v10`。从 0.5.2 升级时，本地数据库将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.4` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
 
 1. **添加邮箱**：打开「邮箱库」，点击右下角 `+` →「添加单个账号」，选择服务商并填入授权信息，测试连接通过后保存。
 2. **设置主要账号**：把常用邮箱设为 **P0 主要**，回到「收件箱」下拉刷新即可统一收信。其他账号随时可以从邮箱库打开。
 3. **试发一封邮件**：点击写信图标，确认发件账号与附件，点击发送后会进入撤销倒计时；发送状态与待回写任务可在「维护」中查看。
 4. **按需配置隐私与同步**：在「设置」中调整外观主题、后台同步、通知权限、应用锁和外部图片加载策略。
 5. **以后的升级**：在「设置 → 关于与升级 → 检查更新」中直接获取 GitHub 上的最新正式版，不需要再手动下载 APK。
+
+## 0.5.4 新变化
+
+- **下载与重试**　下载按钮移到更新说明上方，长说明可以展开。下载时可查看进度和文件大小，取消或中断后可以重新下载。
+- **更新源**　默认 GitHub API 明确限流时自动查询本仓库的正式发布页。此功能从安装 0.5.4 后生效。
+- **安装包校验**　在线更新必须取得有效的 SHA-256 校验值。文件不完整、包名或签名不匹配、版本号未提高时会停止安装。
 
 ## 0.5.3 新变化
 

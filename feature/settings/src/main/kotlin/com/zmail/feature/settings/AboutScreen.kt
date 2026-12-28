@@ -22,6 +22,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zmail.core.designsystem.*
 
+private fun formatSize(bytes: Long) = String.format(java.util.Locale.ROOT, "%.1f MiB", bytes / 1048576.0)
+
 @Composable
 internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (String) -> Unit) {
     val c = ZmailTheme.colors
@@ -52,20 +54,53 @@ internal fun AboutScreen(updates: UpdateViewModel, feed: String, saveFeed: (Stri
             )
             is UpdateState.Busy -> {
                 Text(result.message, color = c.primary)
-                LinearProgressIndicator(Modifier.fillMaxWidth())
+                val total = result.total
+                if (total != null && total > 0) {
+                    val fraction = result.bytes.toFloat() / total
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    Text("${result.bytes * 100 / total}% · ${formatSize(result.bytes)} / ${formatSize(total)}",
+                        style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (result.bytes > 0) Text("已读取 ${formatSize(result.bytes)}", color = c.inkSecondary)
+                }
+                TextButton(onClick = updates::cancel) { Text("取消") }
             }
             is UpdateState.Notice -> Text(result.message, color = c.inkPrimary)
             is UpdateState.Available -> {
                 val release = result.release
                 val versionLabel = if (release.code != null) "${release.name} (${release.code})" else release.name
                 Text("发现新版本 $versionLabel", color = c.primary, style = MaterialTheme.typography.titleMedium)
-                if (release.notes.isNotEmpty()) Text(release.notes, color = c.inkSecondary)
                 Text("下载自 ${Uri.parse(release.url).host}", color = c.inkSecondary, style = MaterialTheme.typography.bodySmall)
-                Button(onClick = { updates.download(release) }, modifier = Modifier.fillMaxWidth()) { Text("下载并校验") }
+                result.error?.let { Text(it, color = c.rose) }
+                val canVerify = release.digest != null || release.sha256Url != null
+                if (!canVerify) Text("发布者未提供 SHA-256 校验值，已暂停在线下载。", color = c.rose)
+                if (canVerify) {
+                    Button(onClick = { updates.download(release) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (result.error != null) "重新下载" else "下载并校验" + release.size?.let { " · ${formatSize(it)}" }.orEmpty())
+                    }
+                }
+                if (!canVerify || result.error != null) {
+                    TextButton(onClick = { updates.check(feed) }) { Text("重新检查更新") }
+                }
+                if (release.notes.isNotBlank()) {
+                    var expanded by remember(release) { mutableStateOf(false) }
+                    var canExpand by remember(release) { mutableStateOf(false) }
+                    Text(
+                        release.notes, color = c.inkSecondary, maxLines = if (expanded) Int.MAX_VALUE else 4,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        onTextLayout = { if (!expanded) canExpand = it.hasVisualOverflow }
+                    )
+                    if (canExpand || expanded) {
+                        TextButton(onClick = { expanded = !expanded }) {
+                            Text(if (expanded) "收起说明" else "展开更新说明")
+                        }
+                    }
+                }
             }
             is UpdateState.Ready -> {
                 Text("可以升级到 ${result.name} (${result.code})", color = c.primary, style = MaterialTheme.typography.titleMedium)
-                Text("包名与签名匹配。安装需要 Android 系统确认。", color = c.inkSecondary)
+                Text("已核对包名、签名和版本号。安装需要 Android 系统确认。", color = c.inkSecondary)
                 var allowed by remember { mutableStateOf(ctx.packageManager.canRequestPackageInstalls()) }
                 androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
                     allowed = ctx.packageManager.canRequestPackageInstalls()
