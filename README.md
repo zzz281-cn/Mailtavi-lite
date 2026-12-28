@@ -108,6 +108,12 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
   <img src="docs/images/settings-showcase.png" alt="本地加密、三级代理、加密备份与设置首页预览" width="100%">
 </p>
 
+### 交互演示（0.5.3）
+
+| 邮箱库：标签、分组、菜单与资料编辑 | 设置：三级代理（含 HTTPS）与并发限流 |
+| :---: | :---: |
+| <img src="docs/images/demo-accounts.gif" alt="Mailtavi lite 0.5.3 邮箱库标签与分组管理演示" width="290"> | <img src="docs/images/demo-network.gif" alt="Mailtavi lite 0.5.3 网络与代理设置演示" width="290"> |
+
 ## 功能清单
 
 | 模块 | 核心能力 |
