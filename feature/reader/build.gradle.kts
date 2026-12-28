@@ -9,9 +9,11 @@ plugins {
 android {
     namespace = "com.zmail.feature.reader"
     compileSdk = 35
+    testOptions.targetSdk = 35
 
     defaultConfig {
         minSdk = 26
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -26,6 +28,9 @@ android {
     buildFeatures {
         compose = true
     }
+
+    // Both Mime4j artifacts contribute this metadata to the standalone reader test APK.
+    packaging.resources.merges += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE", "META-INF/NOTICE")
 }
 
 dependencies {
@@ -44,6 +49,8 @@ dependencies {
     implementation(libs.androidx.webkit)
     implementation(libs.androidx.activity.compose)
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.ext.junit)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.hilt.navigation.compose)

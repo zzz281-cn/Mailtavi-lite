@@ -23,23 +23,30 @@ class SecretRepository(
         return runCatching { vault.decryptString(entity.ciphertextBlob, aad) }.getOrNull()
     }
 
-    suspend fun getAllSecretsByAccount(): Map<Long, Map<SecretType, String>> {
-        val rows = secretDao.getAll()
-        val result = mutableMapOf<Long, MutableMap<SecretType, String>>()
-        for (row in rows) {
-            val type = runCatching { SecretType.valueOf(row.secretType) }.getOrNull() ?: continue
-            val aad = "${row.accountId}:${type.name}"
-            val plaintext = runCatching { vault.decryptString(row.ciphertextBlob, aad) }.getOrNull() ?: continue
-            result.getOrPut(row.accountId) { mutableMapOf() }[type] = plaintext
+    /** An unreadable stored secret must not silently turn into a successful but incomplete backup. */
+    fun decodeForBackup(rows: List<AccountSecretEntity>): Map<Long, Map<SecretType, String>> =
+        rows.groupBy { it.accountId }.mapValues { (id, secrets) ->
+            secrets.associate { row ->
+                val type = SecretType.valueOf(row.secretType)
+                require(type == SecretType.PASSWORD || type == SecretType.REFRESH_TOKEN)
+                type to vault.decryptString(row.ciphertextBlob, "$id:${type.name}")
+            }
         }
-        return result
-    }
 
-    suspend fun loadCredentials(account: AccountEntity): AccountCredentials = AccountCredentials(
-        email = account.email,
-        password = getSecret(account.id, SecretType.PASSWORD),
-        accessToken = getSecret(account.id, SecretType.ACCESS_TOKEN),
-        refreshToken = getSecret(account.id, SecretType.REFRESH_TOKEN),
-        clientId = account.clientId
-    )
+    suspend fun loadCredentials(account: AccountEntity): AccountCredentials {
+        val rows = secretDao.getForAccount(account.id).associateBy { it.secretType }
+        fun read(type: SecretType): String? {
+            val row = rows[type.name] ?: return null
+            return runCatching {
+                vault.decryptString(row.ciphertextBlob, "${account.id}:${type.name}")
+            }.getOrNull()
+        }
+        return AccountCredentials(
+            email = account.email,
+            password = read(SecretType.PASSWORD),
+            accessToken = read(SecretType.ACCESS_TOKEN),
+            refreshToken = read(SecretType.REFRESH_TOKEN),
+            clientId = account.clientId
+        )
+    }
 }

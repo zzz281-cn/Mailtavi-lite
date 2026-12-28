@@ -327,22 +327,14 @@ class ZmailDatabaseMigrationTest {
         db.execSQL("INSERT INTO messages_fts (message_row_id, search_tokens) VALUES (10, 'oldtoken')")
     }
 
-    private fun verifyMigratedToV7WithRoomAndFts(context: Context, dbName: String, expectedNote: String, expectedChannel: String, expectDraft: Boolean) {
+    private fun verifyMigratedToCurrentWithRoomAndFts(context: Context, dbName: String, expectedNote: String, expectedChannel: String, expectDraft: Boolean) {
         val roomDb = Room.databaseBuilder(context, ZmailDatabase::class.java, dbName)
-            .addMigrations(
-                ZmailDatabase.MIGRATION_1_2,
-                ZmailDatabase.MIGRATION_2_3,
-                ZmailDatabase.MIGRATION_3_4,
-                ZmailDatabase.MIGRATION_4_5,
-                ZmailDatabase.MIGRATION_5_6,
-                ZmailDatabase.MIGRATION_6_7,
-                ZmailDatabase.MIGRATION_7_8, ZmailDatabase.MIGRATION_8_9
-            )
+            .addMigrations(*ZmailDatabase.migrations())
             .build()
         try {
-            // Opening triggers Room's strict runtime schema validation against compiled v8 entities.
+            // Opening triggers Room's strict runtime schema validation against the current entities.
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(9, db.version)
+            assertEquals(SCHEMA_VERSION, db.version)
 
             db.query("SELECT remarks, preferred_channel FROM accounts WHERE id = 1").use { c ->
                 assertTrue(c.moveToFirst())
@@ -396,14 +388,14 @@ class ZmailDatabaseMigrationTest {
     }
 
     @Test
-    fun migrate1To7FromInferredBaselinePreservesDataAndRebuildsFts() {
+    fun migrate1ToCurrentFromInferredBaselinePreservesDataAndRebuildsFts() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "zmail-migration-1-to-7-inferred-test"
         openAndSeedHistoricalDatabase(context, dbName, version = 1) { db ->
             createV1BaseTablesInferredFromMigration1To2(db)
             seedCommonHistoricalRows(db, includeV2Columns = false)
         }
-        verifyMigratedToV7WithRoomAndFts(context, dbName, expectedNote = "v1-note", expectedChannel = "AUTO", expectDraft = false)
+        verifyMigratedToCurrentWithRoomAndFts(context, dbName, expectedNote = "v1-note", expectedChannel = "AUTO", expectDraft = false)
     }
 
     /**
@@ -440,7 +432,7 @@ class ZmailDatabaseMigrationTest {
     }
 
     @Test
-    fun migrate2To7From1935b75BaselinePreservesDataAndRebuildsFts() {
+    fun migrate2ToCurrentFrom1935b75BaselinePreservesDataAndRebuildsFts() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val dbName = "zmail-migration-2-to-7-1935b75-test"
         openAndSeedHistoricalDatabase(context, dbName, version = 2) { db ->
@@ -448,7 +440,7 @@ class ZmailDatabaseMigrationTest {
             applyExactV2DeltaFrom1935b75(db)
             seedCommonHistoricalRows(db, includeV2Columns = true)
         }
-        verifyMigratedToV7WithRoomAndFts(context, dbName, expectedNote = "v2-note", expectedChannel = "GRAPH", expectDraft = true)
+        verifyMigratedToCurrentWithRoomAndFts(context, dbName, expectedNote = "v2-note", expectedChannel = "GRAPH", expectDraft = true)
     }
 
     @Test
@@ -652,7 +644,58 @@ class ZmailDatabaseMigrationTest {
     }
 
     @Test
-    fun migrate1To8FullChainPreservesLegacyDataAndValidatesSchema() {
+    fun migrate9To10AddsUnreadIndexAndPreservesMessagesDraftsAndPendingWork() {
+        val dbName = "zmail-migration-9-to-10-test"
+        helper.createDatabase(dbName, 9).use { old ->
+            old.execSQL("INSERT INTO groups(id, name, sort_order, default_sync_tier, created_at) VALUES (1, 'Local', 0, 'P1_ACTIVE', 1)")
+            old.execSQL("""
+                INSERT INTO accounts(id, email, display_name, provider_preset, protocol, sync_tier, status, imap_host,
+                    imap_port, imap_use_tls, smtp_host, smtp_port, smtp_use_tls, remarks, unread_count, created_at, updated_at)
+                VALUES (1, 'local@example.invalid', 'Test', 'custom', 'IMAP_SMTP', 'P1_ACTIVE', 'ACTIVE', 'localhost',
+                    993, 1, 'localhost', 465, 1, 'Keep', 1, 1, 1)
+            """)
+            old.execSQL("""
+                INSERT INTO folders(id, account_id, remote_name, display_name, role, uid_validity, uid_next, total_count, unread_count, last_sync_at)
+                VALUES (1, 1, 'INBOX', 'Inbox', 'INBOX', 1, 2, 1, 1, 0)
+            """)
+            old.execSQL("""
+                INSERT INTO messages(id, account_id, folder_id, uid, uid_validity, from_addr, from_name, to_json, cc_json,
+                    subject, preview_text, date_utc, size_bytes, has_attachments, is_seen, is_starred, is_local_archived, is_local_deleted, body_state)
+                VALUES (11, 1, 1, 1, 1, 'sender@example.invalid', '', '[]', '[]', 'Test', '', 1, 0, 0, 0, 1, 0, 0, 'NONE')
+            """)
+            old.execSQL("""
+                INSERT INTO drafts(id, account_id, mode, to_json, cc_json, subject, body_text, attachments_json, revision, updated_at)
+                VALUES (2, 1, 'NEW', '[]', '[]', 'Draft', 'Keep this text', '[]', 3, 9)
+            """)
+            old.execSQL("""
+                INSERT INTO outbox_queue(id, account_id, idempotency_key, mime_blob_key, state, retry_count, created_at, next_retry_at)
+                VALUES (3, 1, 'unique', 'blob-3', 'QUEUED', 2, 220, 330)
+            """)
+        }
+        helper.runMigrationsAndValidate(dbName, 10, true, ZmailDatabase.MIGRATION_9_10).use { db ->
+            db.query("PRAGMA index_info('index_messages_unread_mailbox')").use { cursor ->
+                val columns = buildList { while (cursor.moveToNext()) add(cursor.getString(2)) }
+                assertEquals(listOf("is_seen", "is_local_deleted", "is_local_archived", "account_id", "folder_id"), columns)
+            }
+            db.query("""
+                SELECT m.subject, m.is_seen, m.is_starred, d.body_text, d.revision, q.state, q.next_retry_at
+                FROM messages m JOIN drafts d ON d.account_id = m.account_id
+                JOIN outbox_queue q ON q.account_id = m.account_id WHERE m.id = 11
+            """).use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("Test", c.getString(0))
+                assertEquals(0, c.getInt(1))
+                assertEquals(1, c.getInt(2))
+                assertEquals("Keep this text", c.getString(3))
+                assertEquals(3, c.getInt(4))
+                assertEquals("QUEUED", c.getString(5))
+                assertEquals(330L, c.getLong(6))
+            }
+        }
+    }
+
+    @Test
+    fun migrate1ToCurrentFullChainPreservesLegacyDataAndValidatesSchema() {
         val dbName = "zmail-migration-1-to-8-test"
         openAndSeedHistoricalDatabase(InstrumentationRegistry.getInstrumentation().targetContext, dbName, 1) { db ->
             createV1BaseTablesInferredFromMigration1To2(db)
@@ -673,19 +716,11 @@ class ZmailDatabaseMigrationTest {
 
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val roomDb = Room.databaseBuilder(context, ZmailDatabase::class.java, dbName)
-            .addMigrations(
-                ZmailDatabase.MIGRATION_1_2,
-                ZmailDatabase.MIGRATION_2_3,
-                ZmailDatabase.MIGRATION_3_4,
-                ZmailDatabase.MIGRATION_4_5,
-                ZmailDatabase.MIGRATION_5_6,
-                ZmailDatabase.MIGRATION_6_7,
-                ZmailDatabase.MIGRATION_7_8, ZmailDatabase.MIGRATION_8_9
-            )
+            .addMigrations(*ZmailDatabase.migrations())
             .build()
         try {
             val db = roomDb.openHelper.writableDatabase
-            assertEquals(9, db.version)
+            assertEquals(SCHEMA_VERSION, db.version)
             db.query("SELECT email, remarks FROM accounts WHERE id = 1").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals("v1chain@example.invalid", c.getString(0))

@@ -2,6 +2,8 @@ package com.zmail.core.smtp
 
 import com.zmail.core.model.MailAddress
 import com.zmail.core.model.OutgoingMessage
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Base64
@@ -18,7 +20,12 @@ import java.util.UUID
 object MimeBuilder {
     const val MAX_TOTAL_ATTACHMENTS_BYTES = 20L * 1024 * 1024
 
-    fun build(message: OutgoingMessage): ByteArray {
+    fun build(message: OutgoingMessage): ByteArray = ByteArrayOutputStream().also {
+        writeTo(message, it)
+    }.toByteArray()
+
+    /** Encode directly into the queue file. The caller owns [output]. */
+    fun writeTo(message: OutgoingMessage, output: OutputStream) {
         val totalAttachmentBytes = message.attachments.sumOf { it.bytes.size.toLong() }
         require(totalAttachmentBytes <= MAX_TOTAL_ATTACHMENTS_BYTES) {
             "附件总大小超过上限 (20 MB)"
@@ -31,7 +38,7 @@ object MimeBuilder {
         val messageId = "<${UUID.randomUUID()}@$domain>"
         val dateStr = formatRfc2822Date(Date())
 
-        val sb = StringBuilder(1024)
+        val sb = MimeWriter(output)
         sb.append("From: ").append(formatAddress(message.from)).append("\r\n")
         if (message.to.isNotEmpty()) {
             sb.append("To: ").append(message.to.joinToString(", ") { formatAddress(it) }).append("\r\n")
@@ -59,7 +66,7 @@ object MimeBuilder {
             !hasHtml && !hasAttachments -> {
                 sb.append("Content-Type: text/plain; charset=UTF-8\r\n")
                 sb.append("Content-Transfer-Encoding: base64\r\n\r\n")
-                sb.append(encodeBase64Lines(message.plainBody.toByteArray(StandardCharsets.UTF_8)))
+                sb.base64(message.plainBody.toByteArray(StandardCharsets.UTF_8))
             }
 
             hasHtml && !hasAttachments -> {
@@ -92,20 +99,20 @@ object MimeBuilder {
                     sb.append("Content-Type: ").append(safeMime).append("; name=\"").append(encodedFilename).append("\"\r\n")
                     sb.append("Content-Disposition: attachment; filename=\"").append(encodedFilename).append("\"\r\n")
                     sb.append("Content-Transfer-Encoding: base64\r\n\r\n")
-                    sb.append(encodeBase64Lines(att.bytes))
+                    sb.base64(att.bytes)
                 }
                 sb.append("--").append(mixedBoundary).append("--\r\n")
             }
         }
 
-        return sb.toString().toByteArray(StandardCharsets.UTF_8)
+        sb.flush()
     }
 
-    private fun appendTextPart(sb: StringBuilder, boundary: String, mimeType: String, content: String) {
+    private fun appendTextPart(sb: MimeWriter, boundary: String, mimeType: String, content: String) {
         sb.append("--").append(boundary).append("\r\n")
         sb.append("Content-Type: ").append(mimeType).append("; charset=UTF-8\r\n")
         sb.append("Content-Transfer-Encoding: base64\r\n\r\n")
-        sb.append(encodeBase64Lines(content.toByteArray(StandardCharsets.UTF_8)))
+        sb.base64(content.toByteArray(StandardCharsets.UTF_8))
     }
 
     private fun formatAddress(addr: MailAddress): String {
@@ -131,17 +138,29 @@ object MimeBuilder {
         return "=?UTF-8?B?$b64?="
     }
 
-    private fun encodeBase64Lines(bytes: ByteArray): String {
-        val raw = Base64.getEncoder().encodeToString(bytes)
-        if (raw.isEmpty()) return "\r\n"
-        val out = StringBuilder(raw.length + (raw.length / 76) * 2 + 4)
-        var i = 0
-        while (i < raw.length) {
-            val end = (i + 76).coerceAtMost(raw.length)
-            out.append(raw, i, end).append("\r\n")
-            i = end
+    private class MimeWriter(private val output: OutputStream) {
+        private val text = output.bufferedWriter(StandardCharsets.UTF_8)
+        private val partSink = object : OutputStream() {
+            override fun write(b: Int) = output.write(b)
+            override fun write(b: ByteArray, off: Int, len: Int) = output.write(b, off, len)
+            // Closing the Base64 encoder must not close the surrounding multipart stream.
         }
-        return out.toString()
+
+        fun append(value: String): MimeWriter = apply { text.write(value) }
+        fun flush() = text.flush()
+
+        fun base64(bytes: ByteArray) {
+            flush()
+            Base64.getMimeEncoder().wrap(partSink).use { encoder ->
+                var offset = 0
+                while (offset < bytes.size) {
+                    val count = minOf(8192, bytes.size - offset)
+                    encoder.write(bytes, offset, count)
+                    offset += count
+                }
+            }
+            append("\r\n")
+        }
     }
 
     private fun formatRfc2822Date(date: Date): String {

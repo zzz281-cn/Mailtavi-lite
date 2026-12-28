@@ -46,7 +46,8 @@ data class MailAccount(
     val remarks: String = "",
     val unreadCount: Int = 0,
     val lastSyncError: String? = null,
-    val rtExpiresAt: Long? = null
+    val rtExpiresAt: Long? = null,
+    val scopeMode: String = "AUTO"
 )
 
 @Serializable
@@ -77,7 +78,9 @@ data class AccountCredentials(
     val accessToken: String? = null,
     val refreshToken: String? = null,
     val clientId: String? = null
-)
+) {
+    override fun toString(): String = "AccountCredentials(redacted)"
+}
 
 data class MessageHeader(
     val uid: Long,
@@ -112,7 +115,8 @@ data class AttachmentPart(
 data class FetchedMessageBody(
     val plainText: String,
     val htmlBody: String?,
-    val attachments: List<AttachmentPart>
+    val attachments: List<AttachmentPart>,
+    val attachmentsComplete: Boolean = true
 )
 
 data class ConnectionTestResult(
@@ -139,7 +143,9 @@ data class FolderSyncOutcome(
     val totalCount: Int,
     val unreadCount: Int,
     val headers: List<MessageHeader>,
-    val vanishedUids: Set<Long> = emptySet()
+    val vanishedUids: Set<Long> = emptySet(),
+    // Only a verified, untruncated snapshot can prove that older local mail has disappeared.
+    val coversEntireFolder: Boolean = false
 )
 
 data class OutgoingAttachment(
@@ -162,7 +168,7 @@ data class OutgoingMessage(
 
 sealed interface SendOutcome {
     data class Accepted(val serverMessage: String) : SendOutcome
-    data class Failed(val reason: String, val retryable: Boolean) : SendOutcome
+    data class Failed(val reason: String, val retryable: Boolean, val retryAfterMs: Long = 0L) : SendOutcome
     data class Unknown(val reason: String) : SendOutcome
 }
 
@@ -171,7 +177,9 @@ data class TokenRefreshOutcome(
     val newRefreshToken: String?,
     val rotated: Boolean,
     val expiresInSeconds: Long
-)
+) {
+    override fun toString(): String = "TokenRefreshOutcome(rotated=$rotated, expiresInSeconds=$expiresInSeconds)"
+}
 
 interface MailBackend {
     suspend fun testConnection(
@@ -204,7 +212,8 @@ interface MailBackend {
         credentials: AccountCredentials,
         effectiveProxy: ProxyConfig,
         folderRemoteName: String,
-        uids: List<Long>
+        uids: List<Long>,
+        expectedUidValidity: Long = 0L
     ): Map<Long, String>
 
     suspend fun fetchMessageBody(
@@ -212,7 +221,8 @@ interface MailBackend {
         credentials: AccountCredentials,
         effectiveProxy: ProxyConfig,
         folderRemoteName: String,
-        uid: Long
+        uid: Long,
+        expectedUidValidity: Long = 0L
     ): FetchedMessageBody
 
     suspend fun setMessageFlags(

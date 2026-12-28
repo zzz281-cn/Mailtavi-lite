@@ -1,5 +1,6 @@
 package com.zmail.core.security
 
+import com.zmail.core.model.MAIL_BODY_FONT_SIZE
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -139,7 +140,7 @@ object HtmlSanitizer {
             val url = m.value
             "<a href=\"$url\">$url</a>"
         }
-        val html = "<pre style=\"white-space:pre-wrap;word-wrap:break-word;font-family:sans-serif;font-size:15px;line-height:1.55;\">$linkified</pre>"
+        val html = "<pre style=\"white-space:pre-wrap;word-wrap:break-word;font-family:sans-serif;font-size:${MAIL_BODY_FONT_SIZE}px;line-height:1.55;\">$linkified</pre>"
         return sanitize(html, token, allowRemoteImages = false)
     }
 
@@ -227,15 +228,16 @@ object HtmlSanitizer {
             :root { color-scheme: light dark; }
             html, body {
               margin: 0;
-              padding: 16px 18px 28px 18px;
+              padding: 0;
               font-family: -apple-system, Roboto, "Noto Sans SC", sans-serif;
-              font-size: 15px;
+              font-size: ${MAIL_BODY_FONT_SIZE}px;
               line-height: 1.65;
               color: #0F172A;
               word-break: break-word;
               overflow-wrap: anywhere;
               background: transparent;
             }
+            body { padding: 16px 18px 28px; }
             a { color: #2563EB; text-decoration: none; font-weight: 500; }
             a:hover { text-decoration: underline; }
             p { margin: 0 0 12px 0; }
@@ -252,7 +254,7 @@ object HtmlSanitizer {
               color: #64748B;
             }
             table { max-width: 100%; }
-            pre { white-space: pre-wrap; font-size: 14px; }
+            pre { white-space: pre-wrap; margin: 0 0 12px; font-size: inherit; }
             blockquote {
               margin: 10px 0;
               padding: 2px 0 2px 12px;

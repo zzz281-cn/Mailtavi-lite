@@ -312,7 +312,8 @@ fun TempMailScreen(
                     }
                 } else {
                     items(messages, key = { it.id }) { msg ->
-                        val preview = remember(msg.id) { viewModel.safePreviewText(msg).take(140) }
+                        val preview = remember(msg) { viewModel.safePreviewText(msg).take(140) }
+                        val code = remember(msg) { com.zmail.core.otp.OtpExtractor.forList(msg.extractedOtp, msg.subject, preview) }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = ZmailCardShape,
@@ -354,13 +355,13 @@ fun TempMailScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                if (!msg.extractedOtp.isNullOrBlank()) {
+                                if (code != null) {
                                     Spacer(Modifier.height(2.dp))
                                     ZmailOtpCapsule(
-                                        code = msg.extractedOtp!!,
+                                        code = code,
                                         onClick = {
-                                            com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", msg.extractedOtp!!)
-                                            coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码：${msg.extractedOtp}") }
+                                            com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", code)
+                                            coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码") }
                                         }
                                     )
                                 }
@@ -390,7 +391,7 @@ fun TempMailScreen(
                             prominent = true,
                             onClick = {
                                 com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", msg.extractedOtp!!)
-                                coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码：${msg.extractedOtp}") }
+                                coroutineScope.launch { snackbarHostState.showSnackbar("已复制验证码") }
                             }
                         )
                     }

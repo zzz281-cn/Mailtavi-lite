@@ -56,18 +56,22 @@ enum class FolderRole(val displayName: String) {
 
 @Serializable
 enum class BodyState {
+    // NONE is also the legacy value for unverified caches, which can still have body terms.
     NONE,
     PARTIAL,
     READY,
-    FAILED
+    FAILED,
+    // Only headers and preview are indexed. Set in the same transaction as the FTS write.
+    HEADER_ONLY
 }
 
 @Serializable
-enum class ProxyType {
-    DIRECT,
-    SOCKS5,
-    SOCKS5H,
-    HTTP
+enum class ProxyType(val defaultPort: Int) {
+    DIRECT(0),
+    SOCKS5(1080),
+    SOCKS5H(1080),
+    HTTP(8080),
+    HTTPS(443)
 }
 
 @Serializable

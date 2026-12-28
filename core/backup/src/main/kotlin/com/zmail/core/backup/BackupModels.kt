@@ -3,7 +3,7 @@ package com.zmail.core.backup
 import kotlinx.serialization.Serializable
 
 /**
- * Portable configuration backup snapshot (never includes email bodies, attachments, or drafts).
+ * Portable configuration backup snapshot (includes text drafts, excludes received mail and attachments).
  */
 @Serializable
 data class ZmailBackupPayload(
@@ -33,7 +33,8 @@ data class BackupMailRule(
     val requireOtpOnly: Boolean = false,
     val actionType: String,
     val target: String,
-    val secret: String? = null
+    val secret: String? = null,
+    val requiresSecret: Boolean = false
 )
 
 @Serializable
@@ -85,7 +86,13 @@ data class BackupAccount(
     val aliases: List<String> = emptyList(),
     val tagNames: List<String> = emptyList(),
     val password: String? = null,
-    val refreshToken: String? = null
+    val refreshToken: String? = null,
+    val sortOrder: Int = 0,
+    val mailAlerts: Boolean = true,
+    val autoRenew: Boolean = false,
+    val scopeMode: String = "AUTO",
+    val lastScopeMode: String = "FULL",
+    val tokenScopePref: String = "AUTO"
 )
 
 data class BackupRestoreSummary(

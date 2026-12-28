@@ -4,8 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.Pager
 import androidx.paging.PagingConfig
-import androidx.paging.PagingData
-import androidx.paging.cachedIn
 import androidx.room.withTransaction
 import com.zmail.core.model.AccountCredentials
 import com.zmail.core.model.AccountStatus
@@ -22,16 +20,17 @@ import com.zmail.core.storage.AccountAliasEntity
 import com.zmail.core.storage.AccountCategoryCounts
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AccountTagCrossRef
-import com.zmail.core.storage.AppLockPinHasher
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.ProviderCountItem
+import com.zmail.core.storage.QueryPages
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.TagEntity
 import com.zmail.core.storage.TagWithCount
 import com.zmail.core.storage.ZmailDatabase
+import com.zmail.core.storage.cachedPagesByQuery
 import com.zmail.core.sync.BackupCoordinator
 import com.zmail.core.sync.BatchAccountImporter
 import com.zmail.core.sync.BatchImportSummary
@@ -41,8 +40,8 @@ import com.zmail.core.sync.MailServerProbeResult
 import com.zmail.core.sync.TieredSyncCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,9 +49,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -165,7 +167,6 @@ class AccountsViewModel @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository,
     private val refreshCoordinator: com.zmail.core.sync.TokenRefreshCoordinator,
-    @dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context,
     private val batchImporter: BatchAccountImporter,
     private val syncCoordinator: TieredSyncCoordinator,
     private val backupCoordinator: BackupCoordinator,
@@ -173,14 +174,8 @@ class AccountsViewModel @Inject constructor(
 ) : ViewModel() {
 
     val requiresPinForSecretExport: StateFlow<Boolean> = appPreferences.settingsFlow
-        .map { it.appLockEnabled && it.appLockPinHash.isNotBlank() && it.appLockPinSalt.isNotBlank() }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
-
-    suspend fun verifyPinForSecretExport(pin: String): Boolean {
-        val snap = appPreferences.snapshot()
-        if (!snap.appLockEnabled || snap.appLockPinHash.isBlank() || snap.appLockPinSalt.isBlank()) return true
-        return AppLockPinHasher.verifyPin(pin, snap.appLockPinHash, snap.appLockPinSalt)
-    }
+        .map { it.appLockEnabled }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), true)
 
     private val _filter = MutableStateFlow(AccountsFilter())
     val filter: StateFlow<AccountsFilter> = _filter.asStateFlow()
@@ -194,8 +189,12 @@ class AccountsViewModel @Inject constructor(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    val tags: StateFlow<List<TagEntity>> = database.tagDao()
+        .observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val accountTagsByAccountId: StateFlow<Map<Long, List<TagEntity>>> = combine(
-        database.tagDao().observeAll(),
+        tags,
         database.tagDao().observeAllCrossRefs()
     ) { allTags, refs ->
         val tagMap = allTags.associateBy { it.id }
@@ -203,7 +202,8 @@ class AccountsViewModel @Inject constructor(
             .mapValues { (_, list) ->
                 list.mapNotNull { tagMap[it.tagId] }.sortedBy { it.name.lowercase() }
             }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
     private val _batchProgress = MutableStateFlow<BatchSyncProgress?>(null)
     val batchProgress: StateFlow<BatchSyncProgress?> = _batchProgress.asStateFlow()
@@ -221,44 +221,30 @@ class AccountsViewModel @Inject constructor(
         .observeGroupsWithCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val tags: StateFlow<List<TagEntity>> = database.tagDao()
-        .observeAll()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val tagsWithCounts: StateFlow<List<TagWithCount>> = database.tagDao()
         .observeAllWithCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val categoryCounts: StateFlow<AccountCategoryCounts> = database.accountDao()
+    val categoryCounts: StateFlow<AccountCategoryCounts?> = database.accountDao()
         .observeCategoryCounts()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountCategoryCounts())
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val providerCounts: StateFlow<List<ProviderCountItem>> = database.accountDao()
         .observeProviderCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val expiringCount: StateFlow<Int> = database.accountDao()
-        .observeExpiringOutlookCount(System.currentTimeMillis() + EXPIRING_WINDOW_MS)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    val totalCount: StateFlow<Int> = database.accountDao()
-        .observeTotalCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-    val accountsPaging: Flow<PagingData<com.zmail.core.storage.AccountListItem>> = combine(
-        _filter,
-        _filter.map { it.search.trim() }.debounce { if (it.isEmpty()) 0L else 250L }.distinctUntilChanged(),
-        groups
-    ) { f, debouncedSearch, allGroups ->
-        val expandedIds = f.groupId?.let { expandDescendantGroupIds(it, allGroups) }.orEmpty()
-        Triple(f.copy(search = debouncedSearch), f.groupId != null, expandedIds)
+    // Calculate the cutoff when opening the filter, even if the app has been running for days.
+    val expiringCount: Flow<Int> = flow {
+        emitAll(database.accountDao().observeExpiringOutlookCount(System.currentTimeMillis() + EXPIRING_WINDOW_MS))
     }
-        .distinctUntilChanged()
-        .flatMapLatest { (f, hasGroupFilter, expandedIds) ->
+
+    internal var returnPosition: LibraryPosition? = null
+
+    internal val accountPages = accountQueries(_filter, groups)
+        .cachedPagesByQuery { (f, expandedIds) ->
             Pager(PagingConfig(pageSize = 40, enablePlaceholders = false)) {
                 database.accountDao().pagingAccounts(
-                    hasGroupFilter = hasGroupFilter,
+                    hasGroupFilter = f.groupId != null,
                     groupIds = expandedIds.ifEmpty { listOf(-1L) },
                     syncTier = f.tier?.name,
                     statusMode = f.statusFilter.sqlMode,
@@ -271,14 +257,14 @@ class AccountsViewModel @Inject constructor(
                 )
             }.flow
         }
-        .cachedIn(viewModelScope)
+        .stateIn(viewModelScope, SharingStarted.Lazily, QueryPages())
 
     // Only read the full set of matching IDs while the bulk toolbar is active.
     @OptIn(ExperimentalCoroutinesApi::class)
-    val selectionCandidates = combine(_selectionMode, _filter, groups) { selecting, f, allGroups ->
-        if (!selecting) null else f to f.groupId?.let { expandDescendantGroupIds(it, allGroups) }.orEmpty()
+    internal val selectionCandidates = combine(_selectionMode, accountPages) { selecting, pages ->
+        pages.query.takeIf { selecting }
     }.distinctUntilChanged().flatMapLatest { request ->
-        if (request == null) return@flatMapLatest kotlinx.coroutines.flow.flowOf(emptySet<Long>())
+        if (request == null) return@flatMapLatest flowOf(null)
         val (f, groupIds) = request
         database.accountDao().observeMatchingIds(
             hasGroupFilter = f.groupId != null,
@@ -289,9 +275,9 @@ class AccountsViewModel @Inject constructor(
             providerPreset = f.providerPreset,
             proxyFilter = f.proxyFilter.sqlMode,
             tagId = f.tagId,
-            search = f.search.trim()
-        ).map { it.toSet() }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+            search = f.search
+        ).map { AccountMatches(request, it.toSet()) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), null)
 
     fun validateProxyTemplate(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
@@ -299,23 +285,6 @@ class AccountsViewModel @Inject constructor(
         return runCatching {
             ProxyTemplateResolver.resolveProxyUrl("test@example.com", trimmed, emptyList(), null)
         }.exceptionOrNull()?.message
-    }
-
-    private fun expandDescendantGroupIds(rootId: Long, allGroups: List<GroupWithCount>): List<Long> {
-        val childrenByParent = allGroups.groupBy { it.parentId }
-        val result = mutableListOf<Long>()
-        val visited = mutableSetOf<Long>()
-        val queue = ArrayDeque<Long>()
-        queue.add(rootId)
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            if (!visited.add(current)) continue
-            result += current
-            childrenByParent[current]?.forEach { child ->
-                if (child.id !in visited) queue.add(child.id)
-            }
-        }
-        return result
     }
 
     fun selectQuickViewAll() {
@@ -470,13 +439,10 @@ class AccountsViewModel @Inject constructor(
         }
     }
 
-    fun exportSelectedText(includeSecrets: Boolean, onReady: (String, List<String>) -> Unit) {
+    suspend fun exportSelectedText(includeSecrets: Boolean, pin: String? = null): BackupCoordinator.AccountTextExportResult {
         val ids = _selectedIds.value.toList()
-        if (ids.isEmpty()) return
-        viewModelScope.launch {
-            val result = backupCoordinator.exportAccountsAsTextDetailed(ids, includeSecrets)
-            onReady(result.text, result.skipped)
-        }
+        check(ids.isNotEmpty()) { "请先选择邮箱" }
+        return backupCoordinator.exportAccountsAsTextDetailed(ids, includeSecrets, pin)
     }
 
     suspend fun shareSummary(id: Long): String {
@@ -492,7 +458,6 @@ class AccountsViewModel @Inject constructor(
     fun toggleRenewal(id: Long, enable: Boolean) {
         viewModelScope.launch {
             database.accountDao().setAutoRenew(id, enable)
-            if (enable) com.zmail.core.sync.BackgroundScheduler.ensureMailboxRenewals(context)
             _message.value = if (enable) "已加入自动续期，需本人确认的授权仍需重新登录" else "已移出自动续期"
         }
     }
@@ -617,11 +582,16 @@ class AccountsViewModel @Inject constructor(
         clearSelection()
         batchSyncJob?.cancel()
         batchSyncJob = viewModelScope.launch {
-            syncCoordinator.syncAccountsBatch(ids).collect { progress ->
-                _batchProgress.value = progress
-                if (progress.completed >= progress.total) {
-                    _message.value = "批量拉信完成：成功 ${progress.succeeded}，失败 ${progress.failed}"
+            try {
+                syncCoordinator.syncAccountsBatch(ids).collect { progress ->
+                    _batchProgress.value = progress
+                    if (progress.completed == progress.total) _message.value = progress.summary("已选邮箱")
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _batchProgress.value = null
+                _message.value = "批量同步中断，请稍后重试"
             }
         }
     }
@@ -842,7 +812,8 @@ class AccountsViewModel @Inject constructor(
                     smtpPort = if (isOutlook) ProviderPreset.OUTLOOK.smtpPort else req.smtpPort,
                     smtpUseTls = if (isOutlook) ProviderPreset.OUTLOOK.smtpUseTls else req.smtpUseTls,
                     clientId = resolvedClientId,
-                    preferredChannel = req.preferredChannel
+                    preferredChannel = req.preferredChannel,
+                    scopeMode = req.scopeMode
                 )
                 val result = syncCoordinator.testConnection(
                     account = draftAccount,
@@ -1019,28 +990,39 @@ class AccountsViewModel @Inject constructor(
                 preferredChannel = if (isOutlook) req.preferredChannel.name else PreferredChannel.AUTO.name,
                 rtExpiresAt = if (isOutlook) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else null
             )
-            val id = database.accountDao().insertIgnore(entity)
-            if (id <= 0L) {
+            val added = try {
+                database.withTransaction {
+                    val id = database.accountDao().insertIgnore(entity)
+                    if (id <= 0L) return@withTransaction false
+                    if (isOutlook) {
+                        secretRepository.putSecret(id, SecretType.REFRESH_TOKEN, req.refreshToken.trim())
+                        val optionalPw = req.password.trim()
+                        if (optionalPw.isNotEmpty()) {
+                            secretRepository.putSecret(id, SecretType.PASSWORD, optionalPw)
+                        }
+                    } else {
+                        secretRepository.putSecret(id, SecretType.PASSWORD, req.preset.normalizeCredential(req.password))
+                    }
+                    database.folderDao().insertIgnore(
+                        FolderEntity(
+                            accountId = id,
+                            remoteName = "INBOX",
+                            displayName = "收件箱",
+                            role = FolderRole.INBOX.name
+                        )
+                    )
+                    true
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                onError("无法保存邮箱，请检查分组和设备存储后重试")
+                return@launch
+            }
+            if (!added) {
                 onError("该邮箱已存在：$cleanEmail")
                 return@launch
             }
-            if (isOutlook) {
-                secretRepository.putSecret(id, SecretType.REFRESH_TOKEN, req.refreshToken.trim())
-                val optionalPw = req.password.trim()
-                if (optionalPw.isNotEmpty()) {
-                    secretRepository.putSecret(id, SecretType.PASSWORD, optionalPw)
-                }
-            } else {
-                secretRepository.putSecret(id, SecretType.PASSWORD, req.preset.normalizeCredential(req.password))
-            }
-            database.folderDao().insertIgnore(
-                FolderEntity(
-                    accountId = id,
-                    remoteName = "INBOX",
-                    displayName = "收件箱",
-                    role = FolderRole.INBOX.name
-                )
-            )
             _message.value = "已添加账号：$cleanEmail"
             onSuccess()
         }

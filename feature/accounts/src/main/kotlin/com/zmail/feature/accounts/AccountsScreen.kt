@@ -38,7 +38,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import com.zmail.core.designsystem.LocalMailLayout
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -105,6 +105,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -125,6 +126,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.paging.compose.collectAsLazyPagingItems
 import androidx.paging.compose.itemKey
@@ -161,6 +167,7 @@ import com.zmail.core.storage.AccountListItem
 import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.ProviderCountItem
 import com.zmail.core.sync.MailServerProbeResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -173,28 +180,29 @@ fun AccountsScreen(
     viewModel: AccountsViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
-    val filter by viewModel.filter.collectAsStateWithLifecycle()
+    val filter = viewModel.filter.collectAsStateWithLifecycle().value
     val selectedIds by viewModel.selectedIds.collectAsStateWithLifecycle()
     val selectionMode by viewModel.selectionMode.collectAsStateWithLifecycle()
-    val candidates by viewModel.selectionCandidates.collectAsStateWithLifecycle()
     val compactActions = LocalMailLayout.current.content < 800
     var searchFocused by remember { mutableStateOf(false) }
     val searching = searchFocused && WindowInsets.ime.getBottom(LocalDensity.current) > 0
     BackHandler(enabled = selectionMode) { viewModel.clearSelection() }
     val groups by viewModel.groups.collectAsStateWithLifecycle()
     val tags by viewModel.tags.collectAsStateWithLifecycle()
-    val tagsWithCounts by viewModel.tagsWithCounts.collectAsStateWithLifecycle()
     val accountTagsByAccountId by viewModel.accountTagsByAccountId.collectAsStateWithLifecycle()
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
-    val providerCounts by viewModel.providerCounts.collectAsStateWithLifecycle()
-    val expiringCount by viewModel.expiringCount.collectAsStateWithLifecycle()
-    val totalCount by viewModel.totalCount.collectAsStateWithLifecycle()
+    val totalCount = categoryCounts?.total
     val message by viewModel.message.collectAsStateWithLifecycle()
     val batchProgress by viewModel.batchProgress.collectAsStateWithLifecycle()
     val testResult by viewModel.testResult.collectAsStateWithLifecycle()
     val isTestingConnection by viewModel.isTestingConnection.collectAsStateWithLifecycle()
     val isProbingServer by viewModel.isProbingServer.collectAsStateWithLifecycle()
-    val pagingItems = viewModel.accountsPaging.collectAsLazyPagingItems()
+    val requested = remember(filter, groups) { filter.query(groups) }
+    val pages = viewModel.accountPages.collectAsStateWithLifecycle().value
+    val pagingItems = pages.rows.collectAsLazyPagingItems()
+    val loadState = pagingItems.loadState
+    val listState = accountListState(requested, pages.query, totalCount, pagingItems.itemCount, loadState.refresh)
+    val rowCount = if (listState == AccountListState.CONTENT) pagingItems.itemCount else 0
 
     val snackbarHostState = remember { SnackbarHostState() }
     val uiScope = rememberCoroutineScope()
@@ -220,10 +228,27 @@ fun AccountsScreen(
 
     ZmailMessageEffect(message, snackbarHostState, viewModel::consumeMessage)
 
+    val accountGrid = rememberSaveable(requested, saver = LazyGridState.Saver) { LazyGridState() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun copySelectedAddresses() {
+        uiScope.launch {
+            try {
+                val result = viewModel.exportSelectedText(includeSecrets = false)
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+                val cm = context.getSystemService(ClipboardManager::class.java)
+                cm?.setPrimaryClip(ClipData.newPlainText("邮箱列表", result.text))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                snackbarHostState.showSnackbar("未能复制邮箱列表，请重试")
+            }
+        }
+    }
+
     Scaffold(
         containerColor = colors.canvas,
         floatingActionButton = {
-            if (!selectionMode && !searching && (totalCount == 0 || !filter.hasAnyFilter || pagingItems.itemCount > 0)) {
+            if (!selectionMode && !searching && (totalCount == 0 || !filter.hasAnyFilter || rowCount > 0)) {
                 Box {
                     FloatingActionButton(
                         onClick = { fabExpanded = true },
@@ -283,12 +308,7 @@ fun AccountsScreen(
                         "分组" to { showBatchMoveDialog = true },
                         "标签" to { showBatchTagDialog = true },
                         "改代理" to { showBatchProxyDialog = true },
-                        "复制" to {
-                            viewModel.exportSelectedText(includeSecrets = false) { text, _ ->
-                                val cm = context.getSystemService(ClipboardManager::class.java)
-                                cm?.setPrimaryClip(ClipData.newPlainText("邮箱列表", text))
-                            }
-                        },
+                        "复制" to { copySelectedAddresses() },
                         "导出" to { showBatchExportDialog = true },
                         "停用" to { viewModel.batchSetStatus(AccountStatus.DISABLED) },
                         "启用" to { viewModel.batchSetStatus(AccountStatus.ACTIVE) },
@@ -338,6 +358,8 @@ fun AccountsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    val matches by viewModel.selectionCandidates.collectAsStateWithLifecycle()
+                    val candidates = matches?.selectableIds(requested, listState).orEmpty()
                     val allSelected = candidates.isNotEmpty() && selectedIds == candidates
                     if (!compactActions) ZmailCircleIconButton(
                         icon = Icons.Default.Close,
@@ -359,6 +381,7 @@ fun AccountsScreen(
                         shape = RoundedCornerShape(999.dp),
                         color = colors.card,
                         border = BorderStroke(1.dp, colors.cardBorder),
+                        enabled = candidates.isNotEmpty(),
                         onClick = {
                             if (allSelected) {
                                 viewModel.clearSelection()
@@ -470,18 +493,18 @@ fun AccountsScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
+                                    MailboxMetric("全部", totalCount, filter.tier == null && allStatuses) {
                                         viewModel.selectQuickViewAll()
                                     }
-                                    MailboxMetric("主要 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                    MailboxMetric("主要 P0", categoryCounts?.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
                                         viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
                                     }
                                 }
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    MailboxMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
+                                    MailboxMetric("活跃 P1", categoryCounts?.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
                                         viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE)
                                     }
-                                    MailboxMetric("异常", categoryCounts.issueCount,
+                                    MailboxMetric("异常", categoryCounts?.issueCount,
                                         filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null, alert = true) {
                                         viewModel.selectQuickViewIssues()
                                     }
@@ -491,16 +514,16 @@ fun AccountsScreen(
                             Row(Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                MailboxMetric("全部", categoryCounts.total, filter.tier == null && allStatuses) {
+                                MailboxMetric("全部", totalCount, filter.tier == null && allStatuses) {
                                     viewModel.selectQuickViewAll()
                                 }
-                                MailboxMetric("主要 P0", categoryCounts.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
+                                MailboxMetric("主要 P0", categoryCounts?.p0Count, filter.tier == SyncTier.P0_PINNED && allStatuses) {
                                     viewModel.selectQuickViewTier(SyncTier.P0_PINNED)
                                 }
-                                MailboxMetric("活跃 P1", categoryCounts.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
+                                MailboxMetric("活跃 P1", categoryCounts?.p1Count, filter.tier == SyncTier.P1_ACTIVE && allStatuses) {
                                     viewModel.selectQuickViewTier(SyncTier.P1_ACTIVE)
                                 }
-                                MailboxMetric("异常", categoryCounts.issueCount,
+                                MailboxMetric("异常", categoryCounts?.issueCount,
                                     filter.statusFilter == AccountStatusFilter.ISSUES && filter.tier == null, alert = true) {
                                     viewModel.selectQuickViewIssues()
                                 }
@@ -603,10 +626,8 @@ fun AccountsScreen(
                     }
                 }
             }
-            val empty = pagingItems.itemCount == 0 && pagingItems.loadState.refresh !is LoadState.Loading
             val emptyState: @Composable () -> Unit = {
-                val hasActiveFilter = filter.hasAnyFilter
-                if (totalCount > 0 && hasActiveFilter) {
+                if (listState == AccountListState.NO_MATCH) {
                     ZmailEmptyState(
                         icon = Icons.Default.ManageAccounts,
                         title = "当前筛选无匹配账号",
@@ -642,15 +663,26 @@ fun AccountsScreen(
                 }
             }
             if (!scrollFilters) filters()
-            val accountGrid = rememberLazyGridState()
-            var wasSearching by remember { mutableStateOf(false) }
-            LaunchedEffect(searching) {
-                if (wasSearching && !searching) accountGrid.scrollToItem(0)
-                wasSearching = searching
+            val headerCount = (if (scrollFilters) 1 else 0) + (if (searching) 0 else 1)
+            LaunchedEffect(lifecycle, accountGrid, pagingItems, headerCount) {
+                lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                    val position = viewModel.returnPosition ?: return@repeatOnLifecycle
+                    if (position.query != requested) {
+                        viewModel.returnPosition = null
+                        return@repeatOnLifecycle
+                    }
+                    if (pages.query != requested) return@repeatOnLifecycle
+                    snapshotFlow { pagingItems.loadState.refresh }.first { it !is LoadState.Loading }
+                    val ids = pagingItems.itemSnapshotList.items.map { it.id }
+                    if (ids.isNotEmpty()) {
+                        accountGrid.requestScrollToItem(position.indexFor(ids, headerCount), position.offset)
+                    }
+                    viewModel.returnPosition = null
+                }
             }
             LazyVerticalGrid(
                 state = accountGrid,
-                columns = GridCells.Fixed(layout.accountColumns(pagingItems.itemCount)),
+                columns = GridCells.Fixed(layout.accountColumns(rowCount)),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp,
@@ -716,7 +748,6 @@ fun AccountsScreen(
                                 }
                             }
                             val groupTotals = remember(groups) { categoryGroupCounts(groups) }
-                            val totalAccountsCount = groups.sumOf { it.accountCount }
                             val orderedGroups = remember(groups) { flattenGroupTree(groups) }
                             Row(
                                 modifier = Modifier
@@ -727,7 +758,7 @@ fun AccountsScreen(
                             ) {
                                 GroupStripPill(
                                     label = "全部",
-                                    count = totalAccountsCount,
+                                    count = totalCount,
                                     selected = filter.groupId == null,
                                     isChild = false,
                                     onClick = { viewModel.setGroupFilter(null) }
@@ -766,9 +797,23 @@ fun AccountsScreen(
                         }
                     }
                 }
-                if (empty) item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { emptyState() }
+                when (listState) {
+                    AccountListState.LOADING -> item(key = "loading", span = { GridItemSpan(maxLineSpan) }) {
+                        AccountListNotice(if (filter.search.isBlank()) "正在读取邮箱…" else "正在搜索邮箱…")
+                    }
+                    AccountListState.EMPTY, AccountListState.NO_MATCH ->
+                        item(key = "empty", span = { GridItemSpan(maxLineSpan) }) { emptyState() }
+                    AccountListState.ERROR -> item(key = "error", span = { GridItemSpan(maxLineSpan) }) {
+                        AccountListNotice("邮箱列表读取失败", pagingItems::retry)
+                    }
+                    AccountListState.CONTENT -> if (loadState.refresh is LoadState.Error || loadState.prepend is LoadState.Error) {
+                        item(key = "retry", span = { GridItemSpan(maxLineSpan) }) {
+                            AccountListNotice("邮箱列表未能更新", pagingItems::retry)
+                        }
+                    }
+                }
                 items(
-                    count = pagingItems.itemCount,
+                    count = rowCount,
                     key = pagingItems.itemKey { it.id }
                 ) { idx ->
                     val item = pagingItems[idx] ?: return@items
@@ -780,7 +825,14 @@ fun AccountsScreen(
                         checked = checked,
                         onClick = {
                             if (selectionMode) viewModel.toggleSelect(item.id)
-                            else onOpenAccount(item.id, item.email)
+                            else {
+                                val first = accountGrid.firstVisibleItemIndex
+                                val key = accountGrid.layoutInfo.visibleItemsInfo.firstOrNull { it.index == first }?.key
+                                viewModel.returnPosition = LibraryPosition(
+                                    requested, key as? Long, first - headerCount, accountGrid.firstVisibleItemScrollOffset
+                                )
+                                onOpenAccount(item.id, item.email)
+                            }
                         },
                         onLongClick = { viewModel.toggleSelect(item.id) },
                         onSync = { viewModel.syncSingleAccount(item.id) },
@@ -795,6 +847,11 @@ fun AccountsScreen(
                         onRenew = { viewModel.toggleRenewal(item.id, !item.autoRenew) },
                         onDelete = { deleteAccount = item }
                     )
+                }
+                if (rowCount > 0 && loadState.append is LoadState.Error) {
+                    item(key = "retryMore", span = { GridItemSpan(maxLineSpan) }) {
+                        AccountListNotice("更多邮箱读取失败", pagingItems::retry)
+                    }
                 }
             }
         }
@@ -867,6 +924,8 @@ fun AccountsScreen(
     }
 
     if (showTagDialog) {
+        val tagCounts by viewModel.tagsWithCounts.collectAsStateWithLifecycle()
+        val byId = remember(tagCounts) { tagCounts.associateBy { it.id } }
         var newTagName by remember { mutableStateOf("") }
         var newTagColor by remember { mutableStateOf(ZMAIL_TAG_COLORS.first()) }
         var editingTagId by remember { mutableStateOf<Long?>(null) }
@@ -880,7 +939,7 @@ fun AccountsScreen(
                         Text("暂无标签，在下方创建第一个彩色标签。", color = colors.inkSecondary, style = MaterialTheme.typography.bodySmall)
                     } else {
                         tags.forEach { t ->
-                            val count = tagsWithCounts.firstOrNull { it.id == t.id }?.accountCount ?: 0
+                            val count = byId[t.id]?.accountCount ?: 0
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier.weight(1f),
@@ -1101,10 +1160,7 @@ fun AccountsScreen(
                         )
                         OutlinedButton(
                             onClick = {
-                                viewModel.exportSelectedText(includeSecrets = false) { text, _ ->
-                                    val cm = context.getSystemService(ClipboardManager::class.java)
-                                    cm?.setPrimaryClip(ClipData.newPlainText("Mailtavi lite 导出", text))
-                                }
+                                copySelectedAddresses()
                                 showBatchExportDialog = false
                             },
                             shape = RoundedCornerShape(14.dp),
@@ -1121,6 +1177,9 @@ fun AccountsScreen(
                 confirmButton = { TextButton(onClick = { showBatchExportDialog = false }) { Text("取消") } }
             )
         } else {
+            // Leaving the confirmation dialog must cancel pending verification and clipboard work.
+            val exportScope = rememberCoroutineScope()
+            var exporting by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { showBatchExportDialog = false },
                 containerColor = colors.card,
@@ -1135,26 +1194,26 @@ fun AccountsScreen(
                         if (requiresPin) {
                             ZmailCleanTextField(
                                 value = pinInput,
-                                onValueChange = { pinInput = it; pinError = null },
+                                onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) {
+                                    pinInput = it
+                                    pinError = null
+                                } },
                                 label = "请输入应用锁 PIN 以继续",
                                 visualTransformation = PasswordVisualTransformation()
                             )
-                            if (pinError != null) {
-                                Text(pinError!!, style = MaterialTheme.typography.labelSmall, color = colors.rose)
-                            }
                         }
+                        pinError?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = colors.rose) }
                     }
                 },
                 confirmButton = {
                     Button(
+                        enabled = !exporting && (!requiresPin || pinInput.length in 4..6),
                         onClick = {
-                            uiScope.launch {
-                                if (requiresPin && !viewModel.verifyPinForSecretExport(pinInput)) {
-                                    pinError = "PIN 错误"
-                                    return@launch
-                                }
-                                showBatchExportDialog = false
-                                viewModel.exportSelectedText(includeSecrets = true) { text, skipped ->
+                            exporting = true
+                            exportScope.launch {
+                                try {
+                                    val (text, skipped) = viewModel.exportSelectedText(includeSecrets = true, pin = pinInput)
+                                    if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
                                     if (text.isNotBlank()) {
                                         com.zmail.core.sync.SensitiveClipboard.copy(
                                             context = context,
@@ -1164,17 +1223,26 @@ fun AccountsScreen(
                                         )
                                     }
                                     val msg = when {
-                                        text.isBlank() && skipped.isNotEmpty() -> "未导出：${skipped.first()}"
+                                        text.isBlank() -> "未导出：${skipped.firstOrNull() ?: "未找到所选邮箱"}"
                                         skipped.isNotEmpty() -> "已复制敏感凭据（60 秒后尝试清空）；跳过 ${skipped.size} 个账号：${skipped.first()}"
                                         else -> "已复制敏感凭据（60 秒后尝试清空），请妥善保管"
                                     }
+                                    showBatchExportDialog = false
                                     uiScope.launch { snackbarHostState.showSnackbar(msg) }
+                                } catch (cancel: CancellationException) {
+                                    throw cancel
+                                } catch (_: SecurityException) {
+                                    pinError = "请核对应用锁 PIN 后重试"
+                                } catch (_: Exception) {
+                                    pinError = "无法完成导出，请检查所选邮箱后重试"
+                                } finally {
+                                    exporting = false
                                 }
                             }
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = colors.rose, contentColor = Color.White),
                         shape = RoundedCornerShape(999.dp)
-                    ) { Text("确认复制明文") }
+                    ) { Text(if (exporting) "正在验证…" else "确认复制明文") }
                 },
                 dismissButton = { TextButton(onClick = { confirmPlaintextSecrets = false }) { Text("返回") } }
             )
@@ -1559,6 +1627,8 @@ fun AccountsScreen(
     }
 
     if (showFilterSheet) {
+        val providerCounts by viewModel.providerCounts.collectAsStateWithLifecycle()
+        val expiringCount by viewModel.expiringCount.collectAsStateWithLifecycle(initialValue = null)
         MultiFilterSheet(
             filter = filter,
             counts = categoryCounts,
@@ -1611,13 +1681,30 @@ private fun RemovableFilterChip(
 }
 
 @Composable
+private fun AccountListNotice(label: String, retry: (() -> Unit)? = null) {
+    val colors = ZmailTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(18.dp))
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (retry == null) {
+            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.primary)
+        }
+        Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = colors.inkSecondary)
+        if (retry != null) TextButton(onClick = retry) { Text("重试") }
+    }
+}
+
+@Composable
 private fun RowScope.MailboxMetric(
-    label: String, count: Int, selected: Boolean, alert: Boolean = false, onClick: () -> Unit
+    label: String, count: Int?, selected: Boolean, alert: Boolean = false, onClick: () -> Unit
 ) {
     val fg = if (selected) Color(0xFF174AB3) else Color.White
     val bg = when {
         selected -> Color.White
-        alert && count > 0 -> Color.White.copy(alpha = .15f)
+        alert && count != null && count > 0 -> Color.White.copy(alpha = .15f)
         else -> Color.Transparent
     }
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
@@ -1628,7 +1715,7 @@ private fun RowScope.MailboxMetric(
     ) {
         Box(Modifier.height((18 * scale).dp), contentAlignment = Alignment.Center) {
             Text(
-                count.toString(),
+                count.countLabel(),
                 color = fg,
                 maxLines = 1,
                 fontWeight = FontWeight.Bold,
@@ -1711,8 +1798,8 @@ private fun flattenGroupTree(groups: List<GroupWithCount>): List<Pair<GroupWithC
 @Composable
 private fun MultiFilterSheet(
     filter: AccountsFilter,
-    counts: AccountCategoryCounts,
-    expiringCount: Int,
+    counts: AccountCategoryCounts?,
+    expiringCount: Int?,
     providerCounts: List<ProviderCountItem>,
     onSelectTier: (SyncTier?) -> Unit,
     onSelectStatus: (AccountStatusFilter) -> Unit,
@@ -1744,22 +1831,22 @@ private fun MultiFilterSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ZmailFilterPill(
-                    label = "全部 (${counts.total})",
+                    label = "全部 (${counts?.total.countLabel()})",
                     selected = filter.tier == null,
                     onClick = { onSelectTier(null) }
                 )
                 ZmailFilterPill(
-                    label = "P0 主要 (${counts.p0Count})",
+                    label = "P0 主要 (${counts?.p0Count.countLabel()})",
                     selected = filter.tier == SyncTier.P0_PINNED,
                     onClick = { onSelectTier(if (filter.tier == SyncTier.P0_PINNED) null else SyncTier.P0_PINNED) }
                 )
                 ZmailFilterPill(
-                    label = "P1 活跃 (${counts.p1Count})",
+                    label = "P1 活跃 (${counts?.p1Count.countLabel()})",
                     selected = filter.tier == SyncTier.P1_ACTIVE,
                     onClick = { onSelectTier(if (filter.tier == SyncTier.P1_ACTIVE) null else SyncTier.P1_ACTIVE) }
                 )
                 ZmailFilterPill(
-                    label = "P2 冷备 (${counts.p2Count})",
+                    label = "P2 冷备 (${counts?.p2Count.countLabel()})",
                     selected = filter.tier == SyncTier.P2_DORMANT,
                     onClick = { onSelectTier(if (filter.tier == SyncTier.P2_DORMANT) null else SyncTier.P2_DORMANT) }
                 )
@@ -1772,13 +1859,13 @@ private fun MultiFilterSheet(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val statusItems = listOf(
-                    Triple(AccountStatusFilter.ALL, "全部", counts.total),
-                    Triple(AccountStatusFilter.ACTIVE, "正常", counts.activeCount),
-                    Triple(AccountStatusFilter.ISSUES, "全部异常", counts.issueCount),
-                    Triple(AccountStatusFilter.AUTH_EXPIRED, "授权失效", counts.authExpiredCount),
-                    Triple(AccountStatusFilter.ERROR, "连接异常", counts.errorCount),
+                    Triple(AccountStatusFilter.ALL, "全部", counts?.total),
+                    Triple(AccountStatusFilter.ACTIVE, "正常", counts?.activeCount),
+                    Triple(AccountStatusFilter.ISSUES, "全部异常", counts?.issueCount),
+                    Triple(AccountStatusFilter.AUTH_EXPIRED, "授权失效", counts?.authExpiredCount),
+                    Triple(AccountStatusFilter.ERROR, "连接异常", counts?.errorCount),
                     Triple(AccountStatusFilter.EXPIRING, "Token 临期≤7天", expiringCount),
-                    Triple(AccountStatusFilter.DISABLED, "已停用", counts.disabledCount)
+                    Triple(AccountStatusFilter.DISABLED, "已停用", counts?.disabledCount)
                 )
                 statusItems.forEach { (mode, label, c) ->
                     val (selBg, selFg) = when (mode) {
@@ -1789,7 +1876,7 @@ private fun MultiFilterSheet(
                         AccountStatusFilter.ALL -> colors.primary to colors.onPrimary
                     }
                     ZmailFilterPill(
-                        label = "$label ($c)",
+                        label = "$label (${c.countLabel()})",
                         selected = filter.statusFilter == mode,
                         selectedContainerColor = selBg,
                         selectedContentColor = selFg,
@@ -1835,14 +1922,14 @@ private fun MultiFilterSheet(
                     onClick = { onSelectProxy(ProxyFilter.ALL) }
                 )
                 ZmailFilterPill(
-                    label = "独立代理 (${counts.customProxyCount})",
+                    label = "独立代理 (${counts?.customProxyCount.countLabel()})",
                     selected = filter.proxyFilter == ProxyFilter.CUSTOM,
                     selectedContainerColor = colors.emerald,
                     selectedContentColor = Color.White,
                     onClick = { onSelectProxy(ProxyFilter.CUSTOM) }
                 )
                 ZmailFilterPill(
-                    label = "默认/继承 (${(counts.total - counts.customProxyCount).coerceAtLeast(0)})",
+                    label = "默认/继承 (${counts?.let { (it.total - it.customProxyCount).coerceAtLeast(0) }.countLabel()})",
                     selected = filter.proxyFilter == ProxyFilter.DEFAULT,
                     onClick = { onSelectProxy(ProxyFilter.DEFAULT) }
                 )
@@ -2783,7 +2870,8 @@ private fun EditAccountLoginSheetContent(
     var newPassword by remember(account.id, existingPassword) { mutableStateOf(existingPassword) }
     var passwordVisible by remember { mutableStateOf(false) }
     var newRefreshToken by remember(account.id, existingRefreshToken) { mutableStateOf(existingRefreshToken) }
-    var rtVisible by remember { mutableStateOf(true) }
+    var rtVisible by remember(account.id) { mutableStateOf(false) }
+    var pasteWarning by remember(account.id) { mutableStateOf<String?>(null) }
     var clientId by remember(account.id) { mutableStateOf(account.clientId ?: AccountsViewModel.DEFAULT_OUTLOOK_CLIENT_ID) }
     var preferredChannel by remember(account.id) {
         mutableStateOf(runCatching { PreferredChannel.valueOf(account.preferredChannel) }.getOrDefault(PreferredChannel.AUTO))
@@ -2826,8 +2914,8 @@ private fun EditAccountLoginSheetContent(
         displayName = displayName,
         preset = preset,
         protocol = protocol,
-        newPassword = newPassword,
-        newRefreshToken = newRefreshToken,
+        newPassword = changedSecret(newPassword, existingPassword),
+        newRefreshToken = changedSecret(newRefreshToken, existingRefreshToken),
         clientId = clientId,
         preferredChannel = preferredChannel,
         imapHost = imapHost,
@@ -2840,9 +2928,9 @@ private fun EditAccountLoginSheetContent(
     )
 
     val authTypeOptions = listOf(
-        PreferredChannel.AUTO to "未设置（Graph 优先）",
-        PreferredChannel.GRAPH to "Graph",
-        PreferredChannel.IMAP to "IMAP"
+        PreferredChannel.AUTO to "自动（首次优先 Graph）",
+        PreferredChannel.GRAPH to "仅 Graph",
+        PreferredChannel.IMAP to "仅 IMAP"
     )
     val scopeOptions = listOf(
         "AUTO" to "自动（依次回退并记住成功项）",
@@ -3309,7 +3397,7 @@ private fun EditAccountLoginSheetContent(
                                         }
                                     }
                                     Text(
-                                        "首选通道失败时会自动回退到另一通道，并记录实际成功通道。",
+                                        "自动模式记住上次授权通道，仅在权限范围不匹配时尝试另一通道。固定通道不会自动切换。",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted
                                     )
@@ -3368,9 +3456,13 @@ private fun EditAccountLoginSheetContent(
                                             if (newRefreshToken.isNotBlank()) {
                                                 TextButton(
                                                     onClick = {
-                                                        val cb = context.getSystemService(android.content.ClipboardManager::class.java)
-                                                        cb.setPrimaryClip(android.content.ClipData.newPlainText("Refresh Token", newRefreshToken))
-                                                        android.widget.Toast.makeText(context, "已复制 Refresh Token", android.widget.Toast.LENGTH_SHORT).show()
+                                                        val copied = com.zmail.core.sync.SensitiveClipboard.copy(
+                                                            context, "Refresh Token", newRefreshToken, autoClearAfterMs = 60_000L
+                                                        )
+                                                        android.widget.Toast.makeText(
+                                                            context, if (copied) "已复制 Refresh Token" else "无法访问剪贴板",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
                                                     },
                                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                                     modifier = Modifier.height(24.dp)
@@ -3391,14 +3483,16 @@ private fun EditAccountLoginSheetContent(
                                         value = newRefreshToken,
                                         onValueChange = { raw ->
                                             onClearError()
-                                            val isPaste = (raw.length - newRefreshToken.length) >= 6
-                                            val parsed = if (isPaste) BatchImportParser.parseSingleOutlookLine(raw) else null
-                                            if (parsed != null) {
-                                                newRefreshToken = parsed.refreshToken.orEmpty()
-                                                parsed.clientId?.let { clientId = it }
-                                                parsed.password?.let { newPassword = it }
-                                            } else {
-                                                newRefreshToken = raw
+                                            val result = outlookLineForMailbox(raw, account.email)
+                                            pasteWarning = result.exceptionOrNull()?.message
+                                            result.onSuccess { parsed ->
+                                                if (parsed == null) {
+                                                    newRefreshToken = raw
+                                                } else {
+                                                    newRefreshToken = parsed.refreshToken.orEmpty()
+                                                    parsed.clientId?.let { clientId = it }
+                                                    parsed.password?.let { newPassword = it }
+                                                }
                                             }
                                         },
                                         label = "",
@@ -3408,6 +3502,9 @@ private fun EditAccountLoginSheetContent(
                                         maxLines = 6,
                                         visualTransformation = if (rtVisible) VisualTransformation.None else PasswordVisualTransformation()
                                     )
+                                    pasteWarning?.let { warning ->
+                                        Text(warning, color = colors.rose, style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
                                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     OutlinedButton(
@@ -4423,7 +4520,7 @@ private fun SolidTagPill(name: String, colorHex: String, modifier: Modifier = Mo
 @Composable
 private fun GroupStripPill(
     label: String,
-    count: Int,
+    count: Int?,
     selected: Boolean,
     isChild: Boolean,
     onClick: () -> Unit
@@ -4473,7 +4570,7 @@ private fun GroupStripPill(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "$count",
+                    text = count.countLabel(),
                     style = MaterialTheme.typography.labelSmall,
                     color = badgeFg,
                     fontWeight = FontWeight.SemiBold,

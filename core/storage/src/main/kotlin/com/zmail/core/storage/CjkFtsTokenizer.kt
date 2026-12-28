@@ -6,7 +6,9 @@ package com.zmail.core.storage
  * Chinese phrases (`验证码`) and English identifiers (`GitHub`) match in milliseconds.
  */
 object CjkFtsTokenizer {
-    fun tokenizeForIndex(vararg fields: String?): String {
+    fun tokenizeForIndex(vararg fields: String?): String = terms(fields).joinToString(" ")
+
+    private fun terms(fields: Array<out String?>): Set<String> {
         val tokens = LinkedHashSet<String>()
         for (raw in fields) {
             if (raw.isNullOrBlank()) continue
@@ -19,18 +21,12 @@ object CjkFtsTokenizer {
                     isCjk(ch) -> {
                         val start = i
                         while (i < len && isCjk(text[i])) i++
-                        val run = text.substring(start, i)
-                        if (run.length == 1) {
-                            tokens += run
-                        } else {
-                            for (j in 0 until run.length - 1) {
-                                tokens += run.substring(j, j + 2)
-                            }
-                        }
+                        if (i - start == 1) tokens += text.substring(start, i)
+                        else for (j in start until i - 1) tokens += text.substring(j, j + 2)
                     }
                     ch.isLetterOrDigit() -> {
                         val start = i
-                        while (i < len && (text[i].isLetterOrDigit() || text[i] == '@' || text[i] == '.' || text[i] == '_' || text[i] == '-')) i++
+                        while (i < len && !isCjk(text[i]) && (text[i].isLetterOrDigit() || text[i] == '@' || text[i] == '.' || text[i] == '_' || text[i] == '-')) i++
                         val word = text.substring(start, i).trim('.', '-', '_')
                         if (word.isNotEmpty()) tokens += word
                     }
@@ -38,21 +34,20 @@ object CjkFtsTokenizer {
                 }
             }
         }
-        return tokens.joinToString(" ")
+        return tokens
     }
 
-    /**
-     * Converts a user search string into an FTS4 MATCH expression, or returns null
-     * when the query contains a lone CJK character or punctuation where LIKE fallback is safer.
-     */
-    fun buildFtsQuery(query: String): String? {
-        val trimmed = query.trim().lowercase()
-        if (trimmed.isEmpty()) return null
-        val terms = tokenizeForIndex(trimmed).split(' ').filter { it.isNotBlank() }
-        if (terms.isEmpty()) return null
-        if (terms.any { it.length == 1 && isCjk(it[0]) }) return null
-        return terms.joinToString(" ") { "\"${it.replace("\"", "")}*\"" }
+    internal data class SearchTerms(val match: String?, val singleCharacters: List<String>)
+
+    /** The last character of an indexed bigram is not necessarily an FTS prefix. */
+    internal fun searchTerms(query: String): SearchTerms {
+        val (singles, words) = terms(arrayOf(query)).partition { it.length == 1 && isCjk(it[0]) }
+        val match = words.takeIf { it.isNotEmpty() }?.joinToString(" ") { "\"$it*\"" }
+        return SearchTerms(match, singles)
     }
+
+    fun buildFtsQuery(query: String): String? =
+        searchTerms(query).takeIf { it.singleCharacters.isEmpty() }?.match
 
     private fun isCjk(ch: Char): Boolean {
         val code = ch.code

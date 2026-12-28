@@ -13,6 +13,7 @@ import com.zmail.core.security.CredentialVault
 import com.zmail.core.storage.AccountAliasEntity
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AccountTagCrossRef
+import com.zmail.core.storage.AppLockPinHasher
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.DraftEntity
 import com.zmail.core.storage.GroupEntity
@@ -67,6 +68,35 @@ class BackupCoordinatorInstrumentedTest {
                 }
             })
             .build()
+    }
+
+    @Test
+    fun protectedTextExportRequiresCurrentPinEvenWithoutUiState() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val db = createInMemoryDb(context)
+        val prefs = AppPreferences(context)
+        val before = prefs.snapshot()
+        try {
+            val vault = AadCheckingTestVault()
+            val coordinator = BackupCoordinator(db, SecretRepository(db.accountSecretDao(), vault),
+                vault, WebDavClient(), prefs)
+            val (hash, salt) = AppLockPinHasher.hashPin("1234")
+            prefs.setAppLockPin(hash, salt, 4)
+            prefs.setAppLock(true, 0)
+            val missing = runCatching { coordinator.exportAccountsAsText(emptyList(), true) }
+            val invalid = runCatching { coordinator.exportAccountsAsTextDetailed(emptyList(), true, "0000") }
+            assertTrue(missing.exceptionOrNull() is SecurityException)
+            assertTrue(invalid.exceptionOrNull() is SecurityException)
+            assertEquals("", coordinator.exportAccountsAsTextDetailed(emptyList(), true, "1234").text)
+            assertEquals("", coordinator.exportAccountsAsText(emptyList(), false))
+            prefs.setAppLockPin("", "", 0)
+            assertTrue(runCatching { coordinator.exportAccountsAsTextDetailed(emptyList(), true, "1234") }
+                .exceptionOrNull() is SecurityException)
+        } finally {
+            prefs.setAppLockPin(before.appLockPinHash, before.appLockPinSalt, before.appLockPinLength)
+            prefs.setAppLock(before.appLockEnabled, before.appLockTimeoutSec)
+            db.close()
+        }
     }
 
     @Test
@@ -220,6 +250,57 @@ class BackupCoordinatorInstrumentedTest {
         } finally {
             sourceDb.close()
             targetDb.close()
+        }
+    }
+
+    @Test
+    fun backupPreservesMailboxPreferencesAndRuleScopeWithAndWithoutSecrets() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val vault = AadCheckingTestVault()
+        val prefs = AppPreferences(context)
+        val source = createInMemoryDb(context)
+        val secrets = SecretRepository(source.accountSecretDao(), vault)
+        val coordinator = BackupCoordinator(source, secrets, vault, WebDavClient(), prefs)
+        try {
+            val id = source.accountDao().insertIgnore(AccountEntity(
+                email = "demo@example.invalid", displayName = "Demo", providerPreset = "outlook",
+                protocol = "OUTLOOK_GRAPH", imapHost = "mail.example.invalid", mailAlerts = false,
+                sortOrder = 27, autoRenew = true, scopeMode = "READ", lastScopeMode = "READ", tokenScopePref = "GRAPH"
+            ))
+            secrets.putSecret(id, SecretType.REFRESH_TOKEN, "fixture")
+            val rule = MailRuleEntity(name = "test", actionType = "WEBHOOK", target = "https://example.invalid",
+                accountId = id, encryptedSecret = vault.encryptString("demo", "zmail_mail_rule_secret_v1"))
+            source.mailRuleDao().insert(rule)
+            source.mailRuleDao().insert(rule.copy(subjectContains = "different"))
+            source.mailRuleDao().insert(rule.copy(name = "orphan", accountId = 999))
+            for (body in listOf("one", "two")) {
+                source.draftDao().upsert(DraftEntity(accountId = id, subject = "duplicate", updatedAt = 200L, bodyText = body))
+            }
+            for (include in listOf(false, true)) {
+                val bytes = coordinator.exportEncryptedBackup("fixture-test", include)
+                val target = createInMemoryDb(context)
+                try {
+                    val restored = BackupCoordinator(target, SecretRepository(target.accountSecretDao(), vault), vault, WebDavClient(), prefs)
+                    val summary = restored.restoreEncryptedBackup(bytes, "fixture-test")
+                    assertEquals(2, summary.rulesRestored)
+                    assertEquals(2, summary.draftsRestored)
+                    val acc = target.accountDao().getAll().single()
+                    assertEquals(27, acc.sortOrder)
+                    assertEquals(false, acc.mailAlerts)
+                    assertEquals(include, acc.autoRenew)
+                    assertEquals("READ", acc.scopeMode)
+                    assertEquals("READ", acc.lastScopeMode)
+                    assertEquals("GRAPH", acc.tokenScopePref)
+                    assertTrue(target.mailRuleDao().getAll().all { it.accountId == acc.id && it.enabled == include })
+                    val again = restored.restoreEncryptedBackup(bytes, "fixture-test")
+                    assertEquals(0, again.draftsRestored)
+                    assertEquals(0, again.rulesRestored)
+                } finally {
+                    target.close()
+                }
+            }
+        } finally {
+            source.close()
         }
     }
 

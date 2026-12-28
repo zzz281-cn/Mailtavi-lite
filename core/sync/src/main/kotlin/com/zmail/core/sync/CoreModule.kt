@@ -21,7 +21,6 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import java.io.File
 import javax.inject.Singleton
 
 @Module
@@ -47,7 +46,7 @@ object CoreModule {
     @Provides
     @Singleton
     fun provideBlobStore(@ApplicationContext context: Context): BlobStore =
-        BlobStore(File(context.filesDir, "blobs"))
+        BlobStore(BlobStore.directory(context.filesDir))
 
     @Provides
     @Singleton
@@ -83,8 +82,9 @@ object CoreModule {
     @Provides
     @Singleton
     fun provideOutlookOAuthClient(
-        socketFactory: RoutedSocketFactory
-    ): OutlookOAuthClient = OutlookOAuthClient(socketFactory)
+        socketFactory: RoutedSocketFactory,
+        rateLimiter: BucketedRateLimiter
+    ): OutlookOAuthClient = OutlookOAuthClient(socketFactory, rateLimiter = rateLimiter)
 
     @Provides
     @Singleton

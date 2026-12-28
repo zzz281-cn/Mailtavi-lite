@@ -16,10 +16,6 @@ class UndoSendGuardTest {
         val guard = UndoSendGuard()
         val persistStarted = CompletableDeferred<Unit>()
         val allowPersistFinish = CompletableDeferred<Long>()
-        var countdownStarted = 0
-        var enqueueCount = 0
-        var retainedDraftId: Long? = null
-
         val token = guard.beginPrepare()!!
         assertTrue(guard.isPreparing.value)
 
@@ -48,15 +44,9 @@ class UndoSendGuardTest {
         val outcome = prepJob.await()
 
         assertTrue(outcome is PrepareOutcome.CancelledAfterPersist)
-        retainedDraftId = (outcome as PrepareOutcome.CancelledAfterPersist).saved
-        if (outcome is PrepareOutcome.EnterCountdown<*>) {
-            countdownStarted++
-            enqueueCount++
-        }
-
-        assertEquals(42L, retainedDraftId)
-        assertEquals(0, countdownStarted)
-        assertEquals(0, enqueueCount)
+        assertEquals(42L, (outcome as PrepareOutcome.CancelledAfterPersist).saved)
+        assertEquals(UndoSendPhase.IDLE, guard.currentPhase())
+        assertFalse(guard.isPreparing.value)
         assertFalse(guard.claimCommit())
     }
 

@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.zmail.core.graph.OAuthInvalidGrantException
 import com.zmail.core.graph.RoutedOkHttpFactory
 import com.zmail.core.imap.ImapAuthException
+import com.zmail.core.model.mailPreview
 import com.zmail.core.model.AccountCredentials
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.BodyState
@@ -13,15 +14,12 @@ import com.zmail.core.model.LoginErrorDiagnostics
 import com.zmail.core.model.MailAccount
 import com.zmail.core.model.MailBackend
 import com.zmail.core.model.MailProtocol
-import com.zmail.core.model.PreferredChannel
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.SyncTier
 import com.zmail.core.network.BucketedRateLimiter
-import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.network.RoutedSocketFactory
-import com.zmail.core.otp.OtpExtractor
 import com.zmail.core.security.BodyResourceBinding
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.security.HtmlSanitizer
@@ -30,7 +28,6 @@ import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.AttachmentEntity
 import com.zmail.core.storage.BlobStore
-import com.zmail.core.storage.CjkFtsTokenizer
 import com.zmail.core.storage.DraftAttachmentRefs
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
@@ -39,21 +36,22 @@ import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.single
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.net.URI
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -71,8 +69,18 @@ data class BatchSyncProgress(
     val completed: Int,
     val succeeded: Int,
     val failed: Int,
-    val lastEmail: String? = null
-)
+    val lastEmail: String? = null,
+    val newMessages: Int = 0
+) {
+    fun summary(label: String): String = when {
+        total == 0 -> "当前没有可同步的$label"
+        completed < total -> "正在同步$label（$completed/$total）"
+        succeeded == 0 -> "$label 同步失败（$failed 个），请到邮箱库查看原因"
+        failed > 0 -> "$label 已同步 $succeeded/$total 个，失败 $failed 个，新增 $newMessages 封"
+        newMessages == 0 -> "$label 已同步 $succeeded 个，暂无新邮件"
+        else -> "$label 已同步 $succeeded 个，新增 $newMessages 封邮件"
+    }
+}
 
 data class LoadedReaderPayload(
     val message: MessageEntity,
@@ -93,8 +101,6 @@ data class MailServerProbeResult(
     val smtpUseTls: Boolean = true,
     val message: String = ""
 )
-
-internal fun bodyPreview(plain: String) = plain.replace(Regex("\\s+"), " ").trim().take(160)
 
 object ConversationThreadNormalizer {
     private val prefixRegex = Regex("^(?:\\s*(?:re|fw|fwd|回复|答复|转发)\\s*[:：]\\s*)+", RegexOption.IGNORE_CASE)
@@ -133,106 +139,108 @@ class TieredSyncCoordinator @Inject constructor(
     private val bodyTokenStore: BodyTokenStore,
     private val appPreferences: AppPreferences,
     private val writebackCoordinator: WritebackCoordinator,
+    private val proxyResolver: ProxyResolverHelper,
     private val mailRuleEngine: MailRuleEngine,
     private val smtpClient: SmtpClient,
     private val socketFactory: RoutedSocketFactory
 ) {
-    private val activeSyncCount = AtomicInteger(0)
+    private val sharedRefresh = SharedRefresh<Triple<Long, Long?, Boolean>, AccountSyncReport>()
+    private var activeSyncCount = 0
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    private val json = Json { ignoreUnknownKeys = true }
+    private val headerStore = FolderHeaderStore(database, blobStore)
+    private val messageBodies = MessageBodyStore(database, blobStore)
+    private val cache = MessageCache(database, blobStore)
+    private val bodyLoads = SharedRefresh<Long, StoredBody>()
 
-    private suspend inline fun <T> withSyncIndicator(block: () -> T): T {
-        activeSyncCount.incrementAndGet()
-        _isSyncing.value = true
+    @Synchronized
+    private fun changeSyncCount(delta: Int) {
+        activeSyncCount += delta
+        _isSyncing.value = activeSyncCount > 0
+    }
+
+    private suspend fun <T> withSyncIndicator(block: suspend () -> T): T {
+        changeSyncCount(1)
         return try {
             block()
         } finally {
-            if (activeSyncCount.decrementAndGet() <= 0) {
-                activeSyncCount.set(0)
-                _isSyncing.value = false
-            }
+            changeSyncCount(-1)
         }
     }
 
-    suspend fun syncPinnedAccounts(): List<AccountSyncReport> = withContext(Dispatchers.IO) {
-        applyConcurrencySettings()
-        val pinned = database.accountDao().getForTierSync(SyncTier.P0_PINNED.name)
-        if (pinned.isEmpty()) return@withContext emptyList()
-        val cachedGroups = database.groupDao().getAll().associateBy { it.id }
-        val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
-        withSyncIndicator {
-            coroutineScope {
-                pinned.map { account ->
-                    async { syncAccountInternal(account, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy) }
-                }.awaitAll()
-            }
-        }
+    internal fun pinnedReports(): Flow<AccountSyncReport> = flow {
+        val ids = database.accountDao().getIdsForSync(listOf(SyncTier.P0_PINNED.name))
+        refreshReports(ids).collect { emit(it) }
     }
 
-    suspend fun syncAccount(accountId: Long, folderId: Long? = null): AccountSyncReport =
-        withContext(Dispatchers.IO) {
-            applyConcurrencySettings()
-            val account = database.accountDao().getById(accountId)
-                ?: return@withContext AccountSyncReport(accountId, "", false, error = "账号不存在")
-            withSyncIndicator {
-                syncAccountInternal(account, folderId)
-            }
-        }
+    suspend fun syncPinnedAccounts(): List<AccountSyncReport> = pinnedReports().toList()
 
-    suspend fun syncAccounts(accountIds: List<Long>): List<AccountSyncReport> =
-        withContext(Dispatchers.IO) {
-            val distinctIds = accountIds.distinct()
-            if (distinctIds.isEmpty()) return@withContext emptyList()
-            applyConcurrencySettings()
-            val cachedGroups = database.groupDao().getAll().associateBy { it.id }
-            val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
-            withSyncIndicator {
-                val results = mutableListOf<AccountSyncReport>()
-                for (chunk in distinctIds.chunked(8)) {
-                    val reports = coroutineScope {
-                        chunk.map { id ->
-                            async {
-                                val acc = database.accountDao().getById(id)
-                                if (acc == null) AccountSyncReport(id, "", false, error = "账号不存在")
-                                else syncAccountInternal(acc, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy)
-                            }
-                        }.awaitAll()
-                    }
-                    results += reports
-                }
-                results
-            }
+    suspend fun syncJunk(accountId: Long): AccountSyncReport {
+        val folder = database.folderDao().getByRole(accountId, FolderRole.JUNK.name)
+        return refreshReports(listOf(accountId), folder?.id, discoverJunk = folder == null).single()
+    }
+
+    suspend fun syncAccount(accountId: Long, folderId: Long? = null): AccountSyncReport {
+        // Explicit and unified inbox requests refer to the same work.
+        val target = folderId?.takeUnless { database.folderDao().getInboxForAccount(accountId)?.id == it }
+        return refreshReports(listOf(accountId), target).single()
+    }
+
+    suspend fun syncAccounts(accountIds: List<Long>): List<AccountSyncReport> {
+        val ids = accountIds.distinct()
+        val results = mutableMapOf<Long, AccountSyncReport>()
+        refreshReports(ids).collect { report ->
+            results[report.accountId] = report
         }
+        return ids.map { results.getValue(it) }
+    }
 
     fun syncAccountsBatch(accountIds: List<Long>): Flow<BatchSyncProgress> = flow {
-        applyConcurrencySettings()
-        val total = accountIds.size
-        var completed = 0
+        val ids = accountIds.distinct()
         var succeeded = 0
         var failed = 0
-        emit(BatchSyncProgress(total, 0, 0, 0))
-        val cachedGroups = database.groupDao().getAll().associateBy { it.id }
-        val cachedGlobalProxy = appPreferences.snapshot().globalProxyUrl
-
-        for (chunk in accountIds.chunked(8)) {
-            val reports = coroutineScope {
-                chunk.map { id ->
-                    async(Dispatchers.IO) {
-                        val acc = database.accountDao().getById(id)
-                        if (acc == null) AccountSyncReport(id, "", false, error = "账号不存在")
-                        else syncAccountInternal(acc, cachedGroups = cachedGroups, cachedGlobalProxy = cachedGlobalProxy)
-                    }
-                }.awaitAll()
+        var newMessages = 0
+        emit(BatchSyncProgress(ids.size, 0, 0, 0))
+        refreshReports(ids).collect { report ->
+            if (report.success) {
+                succeeded++
+                newMessages += report.newMessages
+            } else {
+                failed++
             }
-            for (r in reports) {
-                completed++
-                if (r.success) succeeded++ else failed++
-                emit(BatchSyncProgress(total, completed, succeeded, failed, r.email))
-            }
+            emit(BatchSyncProgress(ids.size, succeeded + failed, succeeded, failed, report.email, newMessages))
         }
     }
+
+    private fun refreshReports(ids: List<Long>, folderId: Long? = null, discoverJunk: Boolean = false): Flow<AccountSyncReport> = channelFlow {
+        if (ids.isEmpty()) return@channelFlow
+        withSyncIndicator {
+            val settings = appPreferences.snapshot()
+            rateLimiter.maxGlobalConcurrency = settings.maxGlobalConcurrency
+            rateLimiter.maxPerBucketConcurrency = settings.maxPerBucketConcurrency
+            val groups = database.groupDao().getAll().associateBy { it.id }
+            runRefreshQueue(ids, settings.maxGlobalConcurrency) { id ->
+                val report = sharedRefresh.run(Triple(id, folderId, discoverJunk)) {
+                    try {
+                        writebackCoordinator.mailboxLocks.withLock(id) {
+                            val account = database.accountDao().getById(id)
+                            when {
+                                account == null -> AccountSyncReport(id, "", false, error = "账号不存在")
+                                account.status == "DISABLED" -> AccountSyncReport(id, account.email, false, error = "邮箱已停用")
+                                else -> syncAccountInternal(account, folderId, groups, settings.globalProxyUrl, discoverJunk)
+                            }
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        AccountSyncReport(id, "", false, error = "邮箱同步失败，请稍后重试")
+                    }
+                }
+                send(report)
+            }
+        }
+    }.buffer(4).flowOn(Dispatchers.IO)
 
     suspend fun testConnection(
         account: MailAccount,
@@ -241,7 +249,7 @@ class TieredSyncCoordinator @Inject constructor(
     ): ConnectionTestResult = withContext(Dispatchers.IO) {
         applyConcurrencySettings()
         val preset = ProviderPreset.fromId(account.providerPreset)
-        val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, groupId)
+        val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, groupId)
         val imapRes = mailBackend.testConnection(account, credentials, proxy)
         if (!imapRes.success) {
             return@withContext imapRes.copy(
@@ -274,7 +282,7 @@ class TieredSyncCoordinator @Inject constructor(
         if ('.' !in domain || domain.isBlank()) {
             return@withContext MailServerProbeResult(false, message = "请先输入完整邮箱地址")
         }
-        val proxy = resolveProxyFor(cleanEmail, proxyOverride, groupId)
+        val proxy = proxyResolver.resolveFor(cleanEmail, proxyOverride, groupId)
         val imapCandidates = listOf(
             Triple("imap.$domain", 993, true),
             Triple("mail.$domain", 993, true),
@@ -354,7 +362,8 @@ class TieredSyncCoordinator @Inject constructor(
 
     suspend fun loadMessageForReader(
         messageId: Long,
-        forceAllowRemoteImages: Boolean = false
+        forceAllowRemoteImages: Boolean = false,
+        retryAttachments: Boolean = false
     ): LoadedReaderPayload = withContext(Dispatchers.IO) {
         val msgDao = database.messageDao()
         val msg = msgDao.getById(messageId) ?: error("邮件不存在")
@@ -370,16 +379,23 @@ class TieredSyncCoordinator @Inject constructor(
             settings.remoteImagePolicy == RemoteImagePolicy.ALLOW
 
         var updatedMsg = msg
-        val cachedHtml = blobStore.read(msg.bodyHtmlBlob)?.toString(StandardCharsets.UTF_8)
-        val cachedPlain = blobStore.read(msg.bodyPlainBlob)?.toString(StandardCharsets.UTF_8)
+        // Older quota cleanup could mark an intact body NONE after evicting one attachment.
+        // The files themselves determine offline availability. Only an explicit retry bypasses them.
+        val useCache = !retryAttachments
+        val cachedHtml = if (useCache) blobStore.read(msg.bodyHtmlBlob)?.decodeToString() else null
+        val cachedPlain = if (useCache && cachedHtml.isNullOrBlank()) {
+            blobStore.read(msg.bodyPlainBlob)?.decodeToString()
+        } else null
 
         val token = bodyTokenStore.generateToken()
-        val sanitized = if (msg.bodyState == BodyState.READY.name && (cachedHtml != null || cachedPlain != null)) {
-            // Repair cached previews from older versions without refetching the message.
-            if (cachedPlain != null && msg.remoteId == null) {
-                val preview = bodyPreview(cachedPlain)
-                if (preview != msg.previewText) {
-                    msgDao.updatePreview(msg.id, preview)
+        val sanitized = if (!cachedHtml.isNullOrBlank() || cachedPlain != null) {
+            // Repair legacy IMAP previews without decoding an entire second copy of an HTML mail.
+            val plainKey = msg.bodyPlainBlob
+            if (msg.remoteId == null && plainKey != null) {
+                val preview = cachedPlain?.let { mailPreview(it) }
+                    ?: blobStore.withTextReader(plainKey) { mailPreview(it) }
+                if (preview != null && preview != msg.previewText &&
+                    msgDao.updatePreview(msg.id, plainKey, preview) == 1) {
                     updatedMsg = msg.copy(previewText = preview)
                 }
             }
@@ -389,85 +405,60 @@ class TieredSyncCoordinator @Inject constructor(
                 HtmlSanitizer.renderPlainTextToHtml(cachedPlain.orEmpty(), token)
             }
         } else {
-            applyConcurrencySettings()
-            val credentials = secretRepository.loadCredentials(account)
-            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId)
-            val fetched = hybridBackend.fetchMessageBodyWithRemoteId(
-                account = account.toDomain(),
-                credentials = credentials,
-                effectiveProxy = proxy,
-                folderRemoteName = folder.remoteName,
-                uid = msg.uid,
-                remoteId = msg.remoteId
-            )
-
-            val htmlBlobKey = fetched.htmlBody?.let {
-                blobStore.write(it.toByteArray(StandardCharsets.UTF_8), "html")
-            }
-            val plainForIndex = fetched.plainText.ifBlank {
-                fetched.htmlBody?.let { HtmlSanitizer.sanitize(it, token, false, msg.subject).plainText }.orEmpty()
-            }
-            val plainBlobKey = blobStore.write(plainForIndex.toByteArray(StandardCharsets.UTF_8), "txt")
-            val otp = msg.extractedOtp ?: OtpExtractor.extract(msg.subject, plainForIndex)
-            val preview = if (msg.remoteId == null) bodyPreview(plainForIndex)
-                else msg.previewText.ifBlank { bodyPreview(plainForIndex) }
-
-            val savedAttachments = fetched.attachments.map { part ->
-                val blobKey = blobStore.write(part.bytes, if (part.isInline) "cid" else "att")
-                AttachmentEntity(
-                    messageId = msg.id,
-                    partId = part.partId,
-                    filename = part.filename,
-                    mimeType = part.mimeType,
-                    sizeBytes = part.sizeBytes,
-                    contentId = part.contentId,
-                    isInline = part.isInline,
-                    blobKey = blobKey
+            check(account.status != AccountStatus.DISABLED.name) { "邮箱已停用，无法下载邮件" }
+            val body = bodyLoads.run(messageId) {
+                applyConcurrencySettings()
+                val credentials = secretRepository.loadCredentials(account)
+                val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
+                val fetched = hybridBackend.fetchMessageBodyWithRemoteId(
+                    account = account.toDomainAccount(),
+                    credentials = credentials,
+                    effectiveProxy = proxy,
+                    folderRemoteName = folder.remoteName,
+                    uid = msg.uid,
+                    remoteId = msg.remoteId,
+                    expectedUidValidity = msg.uidValidity
                 )
-            }
-
-            updatedMsg = msg.copy(
-                bodyState = BodyState.READY.name,
-                bodyHtmlBlob = htmlBlobKey,
-                bodyPlainBlob = plainBlobKey,
-                previewText = preview,
-                extractedOtp = otp,
-                hasAttachments = savedAttachments.any { !it.isInline } || msg.hasAttachments
-            )
-
-            val ftsTokens = CjkFtsTokenizer.tokenizeForIndex(
-                updatedMsg.subject,
-                updatedMsg.fromName,
-                updatedMsg.fromAddr,
-                plainForIndex,
-                savedAttachments.joinToString(" ") { it.filename }
-            )
-            database.withTransaction {
-                msgDao.update(updatedMsg)
-                database.attachmentDao().deleteForMessage(msg.id)
-                if (savedAttachments.isNotEmpty()) {
-                    database.attachmentDao().insertAll(savedAttachments)
+                val plainForIndex = fetched.plainText.ifBlank {
+                    fetched.htmlBody?.let { HtmlSanitizer.sanitize(it, token, false, msg.subject).plainText }.orEmpty()
                 }
-                database.upsertMessageFts(msg.id, ftsTokens)
+                currentCoroutineContext().ensureActive()
+                messageBodies.save(msg, fetched, plainForIndex).also {
+                    // A maintenance failure must not turn a committed download into a reader error.
+                    try {
+                        enforceBlobQuota(msg.id)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (failure: Exception) {
+                        android.util.Log.w("MessageCache", "Quota check failed: ${failure.javaClass.simpleName}")
+                    }
+                }
             }
-
-            // Enforce blob quota softly after saving
-            enforceBlobQuota()
-
-            if (!fetched.htmlBody.isNullOrBlank()) {
-                HtmlSanitizer.sanitize(fetched.htmlBody!!, token, allowRemote, updatedMsg.subject)
+            updatedMsg = body.message
+            if (!body.html.isNullOrBlank()) {
+                HtmlSanitizer.sanitize(body.html, token, allowRemote, updatedMsg.subject)
             } else {
-                HtmlSanitizer.renderPlainTextToHtml(plainForIndex, token)
+                HtmlSanitizer.renderPlainTextToHtml(body.plain, token)
             }
         }
 
-        val attachments = database.attachmentDao().getForMessage(msg.id)
+        val attachments = mutableListOf<AttachmentEntity>()
         val cidMap = mutableMapOf<String, Pair<String, ByteArray>>()
-        attachments.filter { it.isInline && !it.contentId.isNullOrBlank() }.forEach { att ->
-            val bytes = blobStore.read(att.blobKey) ?: return@forEach
-            cidMap[att.contentId!!.trim('<', '>').lowercase()] = att.mimeType to bytes
+        var missingPart = false
+        for (att in database.attachmentDao().getForMessage(msg.id)) {
+            if (att.isInline) {
+                val contentId = att.contentId?.trim('<', '>')?.lowercase().orEmpty()
+                if (contentId.isBlank()) continue
+                val bytes = blobStore.read(att.blobKey)
+                if (bytes == null) missingPart = true else cidMap[contentId] = att.mimeType to bytes
+            } else if (att.blobKey?.let(blobStore::fileFor) != null) {
+                attachments += att
+            } else {
+                missingPart = true
+            }
         }
-
+        if (missingPart) updatedMsg = updatedMsg.copy(bodyState = BodyState.PARTIAL.name)
+        currentCoroutineContext().ensureActive()
         bodyTokenStore.put(
             BodyResourceBinding(
                 token = token,
@@ -484,7 +475,7 @@ class TieredSyncCoordinator @Inject constructor(
             accountEmail = account.email,
             bodyToken = token,
             hasBlockedRemoteImages = sanitized.hasBlockedRemoteImages,
-            attachments = attachments.filter { !it.isInline },
+            attachments = attachments,
             isSenderTrustedForImages = isSenderTrusted
         )
     }
@@ -500,32 +491,11 @@ class TieredSyncCoordinator @Inject constructor(
         )
     }
 
-    suspend fun clearNonP0BodyCache(): Long = withContext(Dispatchers.IO) {
-        val protected = buildProtectedBlobKeys()
-        val freed = blobStore.deleteUnprotected(protected)
-        database.messageDao().clearNonP0BodyReferences()
-        freed
-    }
+    suspend fun clearNonP0BodyCache(): Long = cache.clearNonPrimary()
 
-    suspend fun enforceBlobQuota(): Long = withContext(Dispatchers.IO) {
-        val quotaMb = appPreferences.snapshot().blobCacheQuotaMb
-        val maxBytes = quotaMb.toLong() * 1024L * 1024L
-        if (blobStore.totalBytes() <= maxBytes) return@withContext 0L
-        val protected = buildProtectedBlobKeys()
-        val result = blobStore.enforceQuotaWithKeys(maxBytes, protected)
-        if (result.evictedKeys.isNotEmpty()) {
-            result.evictedKeys.chunked(500).forEach { chunk ->
-                val affectedMsgIds = database.attachmentDao().getMessageIdsForBlobKeys(chunk).distinct()
-                database.attachmentDao().clearBlobKeys(chunk)
-                database.messageDao().clearBodyReferencesForKeys(chunk)
-                if (affectedMsgIds.isNotEmpty()) {
-                    affectedMsgIds.chunked(500).forEach { msgChunk ->
-                        database.messageDao().resetBodyStateForIds(msgChunk)
-                    }
-                }
-            }
-        }
-        result.freedBytes
+    suspend fun enforceBlobQuota(activeMessageId: Long? = null): Long {
+        val quota = appPreferences.snapshot().blobCacheQuotaMb.toLong() * 1024L * 1024L
+        return cache.enforce(quota, activeMessageId)
     }
 
     suspend fun deleteAccountsWithCleanup(accountIds: List<Long>) = withContext(Dispatchers.IO) {
@@ -556,7 +526,7 @@ class TieredSyncCoordinator @Inject constructor(
             }
             val account = database.accountDao().getById(accountId) ?: return@withContext null
             val host = runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext null
-            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId)
+            val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId)
             runCatching {
                 rateLimiter.withPermit(proxy.bucketIdentity, host) {
                     val client = RoutedOkHttpFactory.getOrCreate(proxy)
@@ -585,65 +555,54 @@ class TieredSyncCoordinator @Inject constructor(
             }.getOrNull()
         }
 
-    private suspend fun buildProtectedBlobKeys(): Set<String> = buildSet {
-        addAll(database.messageDao().getP0HtmlBlobKeys())
-        addAll(database.messageDao().getP0PlainBlobKeys())
-        addAll(database.attachmentDao().getP0AttachmentBlobKeys())
-        addAll(database.outboxDao().getActiveBlobKeys())
-        database.draftDao().getAllAttachmentJsons().forEach { rawJson ->
-            addAll(DraftAttachmentRefs.extractBlobKeys(rawJson))
-        }
-    }
-
     private suspend fun syncAccountInternal(
         account: AccountEntity,
         targetFolderId: Long? = null,
         cachedGroups: Map<Long, GroupEntity>? = null,
-        cachedGlobalProxy: String? = null
+        cachedGlobalProxy: String? = null,
+        discoverJunk: Boolean = false
     ): AccountSyncReport {
         val now = System.currentTimeMillis()
         return try {
-            // Flush due local mutations first so server pull doesn't overwrite just-changed flags
-            try {
-                writebackCoordinator.drainDueWritebacks()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {}
-
             val credentials = secretRepository.loadCredentials(account)
-            val proxy = resolveProxyFor(account.email, account.proxyUrlOverride, account.groupId, cachedGroups, cachedGlobalProxy)
+            val proxy = proxyResolver.resolveFor(account.email, account.proxyUrlOverride, account.groupId, cachedGroups, cachedGlobalProxy)
             val tier = runCatching { SyncTier.valueOf(account.syncTier) }.getOrDefault(SyncTier.P1_ACTIVE)
-            val domainAccount = account.toDomain()
+            val domainAccount = account.toDomainAccount()
 
             val folderDao = database.folderDao()
             val targetFolder = if (targetFolderId != null) {
-                folderDao.getById(targetFolderId)
+                folderDao.getById(targetFolderId)?.takeIf { it.accountId == account.id }
             } else {
-                // Sync remote folder list when only placeholder INBOX exists, or daily for P0
-                if (folderDao.countForAccount(account.id) <= 1 ||
-                    (tier == SyncTier.P0_PINNED && now - (account.lastSyncAt ?: 0L) > 24L * 60 * 60 * 1000L)
-                ) {
+                // A mailbox with only INBOX should not need another LIST on every pull.
+                val inbox = folderDao.getInboxForAccount(account.id)
+                val lastPull = inbox?.lastSyncAt ?: 0L
+                if (discoverJunk || shouldDiscoverFolders(lastPull, now)) {
                     val discovered = try {
                         mailBackend.listFolders(domainAccount, credentials, proxy)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        if (discoverJunk || e is OAuthInvalidGrantException || e is ImapAuthException || e is StaleAuthorizationException) throw e
                         null
                     }
-                    discovered
-                        ?.filter { it.selectable }
-                        ?.forEach { remote ->
-                            folderDao.insertIgnore(
-                                FolderEntity(
-                                    accountId = account.id,
-                                    remoteName = remote.remoteName,
-                                    displayName = remote.displayName,
-                                    role = remote.role.name
-                                )
-                            )
-                        }
+                    val folders = discovered.orEmpty().filter { it.selectable }.map { remote ->
+                        FolderEntity(
+                            accountId = account.id,
+                            remoteName = remote.remoteName,
+                            displayName = remote.displayName,
+                            role = remote.role.name
+                        )
+                    }
+                    if (folders.isNotEmpty()) folderDao.insertAllIgnore(folders)
+                    // Older clients may have persisted a localized spam folder as CUSTOM.
+                    for (folder in folders.filter { it.role == FolderRole.JUNK.name }) {
+                        folderDao.recognizeJunk(account.id, folder.remoteName)
+                    }
                 }
-                folderDao.getInboxForAccount(account.id) ?: run {
+                if (discoverJunk) {
+                    folderDao.getByRole(account.id, FolderRole.JUNK.name)
+                        ?: return AccountSyncReport(account.id, account.email, false, error = "服务商未返回垃圾邮件目录")
+                } else inbox ?: folderDao.getInboxForAccount(account.id) ?: run {
                     val id = folderDao.insertIgnore(
                         FolderEntity(
                             accountId = account.id,
@@ -669,139 +628,7 @@ class TieredSyncCoordinator @Inject constructor(
                 maxMessages = tier.defaultHeaderRetention
             )
 
-            var insertedCount = 0
-            val newlyArrivedUnread = mutableListOf<MessageEntity>()
-            val insertedPreviewCandidates = mutableListOf<Pair<Long, Long>>()
-            val isFirstSync = targetFolder.lastSyncAt == 0L
-            val msgDao = database.messageDao()
-            database.withTransaction {
-                folderDao.update(targetFolder.afterSync(outcome, now))
-                if (outcome.coversWindow()) {
-                    val validityChanged = targetFolder.uidValidity > 0L && outcome.uidValidity > 0L &&
-                        outcome.uidValidity != targetFolder.uidValidity
-                    if (validityChanged || (outcome.headers.isEmpty() && outcome.totalCount == 0)) {
-                        msgDao.deleteForFolder(account.id, targetFolder.id)
-                    } else if (outcome.headers.isNotEmpty()) {
-                        val local = msgDao.getSyncRefsForFolder(account.id, targetFolder.id)
-                        outcome.vanishedIds(local).chunked(500).forEach { msgDao.deleteByIds(it) }
-                    }
-                }
-
-                // Bulk lookup existing UIDs to eliminate N+1 queries during sync
-                val existingByUid = mutableMapOf<Long, MessageEntity>()
-                outcome.headers.map { it.uid }.distinct().chunked(500).forEach { uidChunk ->
-                    msgDao.getByUids(account.id, targetFolder.id, uidChunk).forEach { row ->
-                        existingByUid[row.uid] = row
-                    }
-                }
-
-                for (h in outcome.headers) {
-                    val existing = existingByUid[h.uid]
-                    if (existing != null) {
-                        val previewUpdate = if (existing.previewText.isBlank() && h.previewText.isNotBlank()) h.previewText else existing.previewText
-                        if (existing.isSeen != h.isSeen || existing.isStarred != h.isStarred || previewUpdate != existing.previewText) {
-                            msgDao.update(existing.copy(isSeen = h.isSeen, isStarred = h.isStarred, previewText = previewUpdate))
-                        }
-                        continue
-                    }
-
-                    val otp = OtpExtractor.extract(h.subject, h.previewText.ifBlank { null })
-                    val convId = ConversationThreadNormalizer.normalizeConversationId(
-                        references = h.references,
-                        inReplyTo = h.inReplyTo,
-                        messageId = h.messageId,
-                        subject = h.subject
-                    )
-                    val entity = MessageEntity(
-                        accountId = account.id,
-                        folderId = targetFolder.id,
-                        uid = h.uid,
-                        uidValidity = h.uidValidity,
-                        messageId = h.messageId,
-                        conversationId = convId,
-                        fromAddr = h.fromAddr,
-                        fromName = h.fromName,
-                        toJson = json.encodeToString(h.to),
-                        ccJson = json.encodeToString(h.cc),
-                        subject = h.subject,
-                        previewText = h.previewText,
-                        dateUtc = h.dateUtc,
-                        sizeBytes = h.sizeBytes,
-                        hasAttachments = h.hasAttachments,
-                        isSeen = h.isSeen,
-                        isStarred = h.isStarred,
-                        extractedOtp = otp,
-                        remoteId = h.remoteId
-                    )
-                    val msgRowId = msgDao.insertIgnore(entity)
-                    if (msgRowId > 0L) {
-                        insertedCount++
-                        if (h.previewText.isBlank()) {
-                            insertedPreviewCandidates += msgRowId to h.uid
-                        }
-                        if (!isFirstSync && !h.isSeen && targetFolder.role == FolderRole.INBOX.name) {
-                            newlyArrivedUnread += entity.copy(id = msgRowId)
-                        }
-                        val tokens = CjkFtsTokenizer.tokenizeForIndex(h.subject, h.fromName, h.fromAddr)
-                        database.upsertMessageFts(msgRowId, tokens)
-                    }
-                }
-
-                if (targetFolder.role == FolderRole.INBOX.name) {
-                    database.accountDao().updateSyncResult(
-                        accountId = account.id,
-                        unread = outcome.unreadCount,
-                        syncAt = now,
-                        error = null,
-                        status = AccountStatus.ACTIVE.name
-                    )
-                } else {
-                    database.accountDao().updateSyncStatusOnly(
-                        accountId = account.id,
-                        syncAt = now,
-                        error = null,
-                        status = AccountStatus.ACTIVE.name
-                    )
-                }
-            }
-
-            // Best-effort IMAP snippet preview & OTP enrichment for newly arrived messages
-            if (outcome.hasImapUids() && insertedPreviewCandidates.isNotEmpty()) {
-                val targetUids = insertedPreviewCandidates.take(10).map { it.second }
-                val previews = try {
-                    mailBackend.fetchPreviews(domainAccount, credentials, proxy, targetFolder.remoteName, targetUids)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyMap()
-                }
-                if (previews.isNotEmpty()) {
-                    val rowIdByUid = insertedPreviewCandidates.toMap().entries.associate { (k, v) -> v to k }
-                    database.withTransaction {
-                        previews.forEach { (uid, preview) ->
-                            val rowId = rowIdByUid[uid] ?: return@forEach
-                            val existing = msgDao.getById(rowId) ?: return@forEach
-                            // A reader may have loaded and indexed the full body during this fetch.
-                            if (existing.bodyState == BodyState.READY.name) return@forEach
-                            val enrichedOtp = existing.extractedOtp ?: OtpExtractor.extract(existing.subject, preview)
-                            msgDao.update(existing.copy(previewText = preview, extractedOtp = enrichedOtp))
-                            val tokens = CjkFtsTokenizer.tokenizeForIndex(existing.subject, existing.fromName, existing.fromAddr, preview)
-                            database.upsertMessageFts(rowId, tokens)
-                        }
-                    }
-                    // Refresh OTP on notification payloads
-                    for (i in newlyArrivedUnread.indices) {
-                        val m = newlyArrivedUnread[i]
-                        val pv = previews[m.uid]
-                        if (!pv.isNullOrBlank()) {
-                            newlyArrivedUnread[i] = m.copy(
-                                previewText = pv,
-                                extractedOtp = m.extractedOtp ?: OtpExtractor.extract(m.subject, pv)
-                            )
-                        }
-                    }
-                }
-            }
+            val (insertedCount, newlyArrivedUnread) = headerStore.apply(account, targetFolder, outcome, now)
 
             // Trigger user-defined pure-rule notifications/forwarding (never fails mail sync)
             if (newlyArrivedUnread.isNotEmpty()) {
@@ -817,20 +644,13 @@ class TieredSyncCoordinator @Inject constructor(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val msgLower = e.message?.lowercase().orEmpty()
-            val isAuthError = e is OAuthInvalidGrantException ||
-                e is ImapAuthException ||
-                listOf(
-                    "登录失败", "认证失败", "授权失效", "授权已失效", "授权已过期",
-                    "invalid_grant", "aadsts", "interaction_required", "consent_required",
-                    "unauthorized", "bad credentials", "invalid credentials", "authentication failed",
-                    "535", "534"
-                ).any { it in msgLower }
+            if (e is StaleAuthorizationException) return AccountSyncReport(account.id, account.email, false, error = e.message)
+            val isAuthError = e is OAuthInvalidGrantException || e is ImapAuthException
             val newStatus = if (isAuthError) AccountStatus.AUTH_EXPIRED.name else AccountStatus.ERROR.name
-            val diagnosed = LoginErrorDiagnostics.diagnose(e.message, ProviderPreset.fromId(account.providerPreset))
-            database.accountDao().updateSyncResult(
+            val diagnosed = if (e is OAuthInvalidGrantException) e.message ?: "请重新登录"
+                else LoginErrorDiagnostics.diagnose(e.message, ProviderPreset.fromId(account.providerPreset))
+            database.accountDao().updateSyncStatusOnly(
                 accountId = account.id,
-                unread = account.unreadCount,
                 syncAt = now,
                 error = diagnosed.take(200),
                 status = newStatus
@@ -839,59 +659,9 @@ class TieredSyncCoordinator @Inject constructor(
         }
     }
 
-    private suspend fun resolveProxyFor(
-        email: String,
-        accountOverride: String?,
-        groupId: Long,
-        cachedGroups: Map<Long, GroupEntity>? = null,
-        cachedGlobalProxy: String? = null
-    ): ProxyConfig {
-        val groups = cachedGroups ?: database.groupDao().getAll().associateBy { it.id }
-        val chain = buildList {
-            var current: GroupEntity? = groups[groupId]
-            var depth = 0
-            while (current != null && depth < 4) {
-                add(current.proxyUrl)
-                current = current.parentId?.let { groups[it] }
-                depth++
-            }
-        }
-        val globalProxy = cachedGlobalProxy ?: appPreferences.snapshot().globalProxyUrl
-        return ProxyTemplateResolver.resolveProxyUrl(
-            email = email,
-            accountProxyOverride = accountOverride,
-            groupChainUrls = chain,
-            globalDefaultProxy = globalProxy
-        )
-    }
-
     private suspend fun applyConcurrencySettings() {
         val snapshot = appPreferences.snapshot()
         rateLimiter.maxGlobalConcurrency = snapshot.maxGlobalConcurrency
         rateLimiter.maxPerBucketConcurrency = snapshot.maxPerBucketConcurrency
     }
-
-    private fun AccountEntity.toDomain(): MailAccount = MailAccount(
-        id = id,
-        groupId = groupId,
-        email = email,
-        displayName = displayName,
-        providerPreset = providerPreset,
-        protocol = runCatching { MailProtocol.valueOf(protocol) }.getOrDefault(MailProtocol.IMAP_SMTP),
-        syncTier = runCatching { SyncTier.valueOf(syncTier) }.getOrDefault(SyncTier.P1_ACTIVE),
-        status = runCatching { AccountStatus.valueOf(status) }.getOrDefault(AccountStatus.ACTIVE),
-        proxyUrlOverride = proxyUrlOverride,
-        imapHost = imapHost,
-        imapPort = imapPort,
-        imapUseTls = imapUseTls,
-        smtpHost = smtpHost,
-        smtpPort = smtpPort,
-        smtpUseTls = smtpUseTls,
-        clientId = clientId,
-        preferredChannel = runCatching { PreferredChannel.valueOf(preferredChannel) }.getOrDefault(PreferredChannel.AUTO),
-        remarks = remarks,
-        unreadCount = unreadCount,
-        lastSyncError = lastSyncError,
-        rtExpiresAt = rtExpiresAt
-    )
 }

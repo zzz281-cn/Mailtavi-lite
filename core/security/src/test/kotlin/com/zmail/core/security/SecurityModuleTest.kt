@@ -8,6 +8,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SecurityModuleTest {
+    @Test fun largeInlineImagesEvictOldestResourcesWithoutLosingCurrentPage() {
+        val store = BodyTokenStore(maxEntries = 4, maxResourceBytes = 10)
+        fun page(id: String, size: Int) = BodyResourceBinding(id, 1L, ByteArray(1), emptyList(),
+            mapOf("image" to ("image/png" to ByteArray(size))), emptyList())
+        store.put(page("a", 4))
+        store.put(page("b", 4))
+        assertNotNull(store.get("a"))
+        store.put(page("c", 4))
+        assertNull(store.get("b"))
+        assertNotNull(store.get("a"))
+        store.put(page("current", 20))
+        assertNull(store.get("a"))
+        assertNull(store.get("c"))
+        assertNotNull(store.get("current"))
+    }
+
     @Test
     fun `strips xss scripts, event handlers, and blocks remote images`() {
         val raw = """

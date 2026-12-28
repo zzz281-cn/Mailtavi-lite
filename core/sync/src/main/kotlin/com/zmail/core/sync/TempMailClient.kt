@@ -1,9 +1,11 @@
 package com.zmail.core.sync
 
+import androidx.room.withTransaction
 import com.zmail.core.graph.RoutedOkHttpFactory
 import com.zmail.core.imap.MimeParser
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.network.ProxyTemplateResolver
+import com.zmail.core.network.readBoundedUtf8
 import com.zmail.core.otp.OtpExtractor
 import com.zmail.core.security.CredentialVault
 import com.zmail.core.security.HtmlSanitizer
@@ -118,12 +120,18 @@ class TempMailClient @Inject constructor(
             Result.success(secured.copy(id = rowId))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
-    suspend fun syncMailbox(mailboxId: Long): Result<Int> = withContext(Dispatchers.IO) {
+    private val syncs = SharedRefresh<Long, Result<Int>>()
+
+    suspend fun syncMailbox(mailboxId: Long): Result<Int> = syncs.run(mailboxId) {
+        syncMailboxOnce(mailboxId)
+    }
+
+    private suspend fun syncMailboxOnce(mailboxId: Long): Result<Int> = withContext(Dispatchers.IO) {
         try {
             val rawBox = database.tempMailDao().getMailboxById(mailboxId) ?: error("临时邮箱不存在")
             val plainToken = decryptAuthToken(rawBox)
@@ -140,16 +148,17 @@ class TempMailClient @Inject constructor(
                 TempMailProvider.DUCKMAIL -> fetchDuckMailMessages(box, proxy)
                 TempMailProvider.CLOUDFLARE -> fetchCloudflareMessages(box, proxy)
             }
-            var added = 0
             val dao = database.tempMailDao()
-            for (msg in fetched) {
-                if (dao.insertMessageIgnore(msg) > 0L) added++
+            val added = database.withTransaction {
+                check(dao.getMailboxById(box.id) != null) { "临时邮箱已删除" }
+                val count = fetched.count { dao.insertMessageIgnore(it) > 0L }
+                dao.updateMailboxSyncAt(box.id, System.currentTimeMillis())
+                count
             }
-            dao.updateMailboxSyncAt(box.id, System.currentTimeMillis())
             Result.success(added)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             Result.failure(e)
         }
     }
@@ -206,7 +215,7 @@ class TempMailClient @Inject constructor(
             val reqBuilder = Request.Builder().url("$baseUrl/api/generate-email").get()
             if (apiKey.isNotBlank()) reqBuilder.header("X-API-Key", apiKey)
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("GPTMail 创建失败 (HTTP ${resp.code}): ${raw.take(120)}")
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val email = obj["data"]?.jsonObject?.get("email")?.jsonPrimitive?.contentOrNull
@@ -227,7 +236,7 @@ class TempMailClient @Inject constructor(
             val reqBuilder = Request.Builder().url("${box.baseUrl}/api/emails?email=$encoded").get()
             if (box.authToken.isNotBlank()) reqBuilder.header("X-API-Key", box.authToken)
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("GPTMail 拉信失败 (HTTP ${resp.code})")
                 val root = json.parseToJsonElement(raw).jsonObject
                 val arr = root["data"]?.jsonObject?.get("emails")?.jsonArray
@@ -264,7 +273,7 @@ class TempMailClient @Inject constructor(
             val client = RoutedOkHttpFactory.getOrCreate(proxy)
             val domainsReq = Request.Builder().url("$baseUrl/domains").get().build()
             val domain = client.newCall(domainsReq).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("DuckMail 获取域名失败 (HTTP ${resp.code})")
                 val list = runCatching { json.decodeFromString<DuckDomainList>(raw).member }.getOrDefault(emptyList())
                 list.firstOrNull { it.isActive && it.domain.isNotBlank() }?.domain
@@ -282,7 +291,7 @@ class TempMailClient @Inject constructor(
                 if (!resp.isSuccessful) throw IOException("DuckMail 注册邮箱失败 (HTTP ${resp.code})")
             }
             val token = client.newCall(Request.Builder().url("$baseUrl/token").post(credsBody.toRequestBody(jsonMedia)).build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("DuckMail 登录失败 (HTTP ${resp.code})")
                 json.decodeFromString<DuckTokenResp>(raw).token
             }
@@ -302,7 +311,7 @@ class TempMailClient @Inject constructor(
                 .get()
                 .build()
             val ids = client.newCall(listReq).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("DuckMail 列表失败 (HTTP ${resp.code})")
                 val obj = json.parseToJsonElement(raw).jsonObject
                 obj["hydra:member"]?.jsonArray?.mapNotNull {
@@ -319,7 +328,7 @@ class TempMailClient @Inject constructor(
                         .build()
                     client.newCall(detailReq).execute().use { resp ->
                         if (!resp.isSuccessful) return@use null
-                        val o = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+                        val o = json.parseToJsonElement(resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()).jsonObject
                         val fromEl = o["from"]
                         val from = when (fromEl) {
                             is JsonObject -> fromEl["address"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -363,7 +372,7 @@ class TempMailClient @Inject constructor(
             val reqBuilder = Request.Builder().url(endpoint).post(bodyJson.toRequestBody(jsonMedia))
             if (adminPassword.isNotBlank()) reqBuilder.header("x-admin-auth", adminPassword)
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("Cloudflare 创建失败 (HTTP ${resp.code}): ${raw.take(120)}")
                 val obj = json.parseToJsonElement(raw).jsonObject
                 val address = obj["address"]?.jsonPrimitive?.contentOrNull
@@ -386,7 +395,7 @@ class TempMailClient @Inject constructor(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
+                val raw = resp.body?.source()?.readBoundedUtf8(8L * 1024 * 1024).orEmpty()
                 if (!resp.isSuccessful) throw IOException("Cloudflare 拉信失败 (HTTP ${resp.code})")
                 val root = json.parseToJsonElement(raw).jsonObject
                 val arr = root["results"]?.jsonArray ?: return emptyList()

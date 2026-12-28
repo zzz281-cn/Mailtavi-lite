@@ -99,6 +99,7 @@ fun ZmailBrandPanel(
     description: String,
     modifier: Modifier = Modifier,
     action: String? = null,
+    compact: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
     ZmailBanner(
@@ -107,7 +108,7 @@ fun ZmailBrandPanel(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stacked = maxWidth < (240 * LocalMailLayout.current.fontScale).dp
+            val stacked = !compact && maxWidth < (240 * LocalMailLayout.current.fontScale).dp
             val actionChip: @Composable () -> Unit = {
                 if (action != null && onClick != null) {
                     Row(Modifier.background(Color.White.copy(alpha = .18f), RoundedCornerShape(50))

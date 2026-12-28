@@ -34,6 +34,21 @@ object DraftAttachmentRefs {
     }
 }
 
+data class DrawerMailbox(
+    val id: Long,
+    val email: String,
+    @ColumnInfo(name = "unread_count") val unreadCount: Int,
+    @ColumnInfo(name = "sync_tier") val syncTier: String
+)
+
+data class InboxOverview(
+    val totalAccounts: Int,
+    val primaryAccounts: Int,
+    val activeAccounts: Int,
+    val primaryUnread: Int,
+    val activeUnread: Int
+)
+
 data class MessageAccountPair(
     @ColumnInfo(name = "id") val id: Long,
     @ColumnInfo(name = "account_id") val accountId: Long
@@ -136,6 +151,9 @@ private const val SENDABLE_STATUS_FILTER = """
 interface AccountDao {
     @Query("UPDATE accounts SET auto_renew = :enabled WHERE id = :id AND protocol = 'OUTLOOK_GRAPH'")
     suspend fun setAutoRenew(id: Long, enabled: Boolean)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status != 'DISABLED')")
+    fun observeAutoRenewEnabled(): Flow<Boolean>
 
     @Query("SELECT id FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status IN ('ACTIVE','ERROR') AND (last_refresh_at IS NULL OR last_refresh_at < :before)")
     suspend fun autoRenewCandidates(before: Long): List<Long>
@@ -240,17 +258,16 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND " + SENDABLE_STATUS_FILTER + " ORDER BY CASE status WHEN 'ACTIVE' THEN 0 ELSE 1 END, id ASC")
     suspend fun getSendableByTier(tier: String): List<AccountEntity>
 
-    @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status IN (:statuses) ORDER BY id ASC")
-    suspend fun getForTierSync(tier: String, statuses: List<String> = SYNC_STATUSES): List<AccountEntity>
+    @Query("SELECT id FROM accounts WHERE sync_tier IN (:tiers) AND status IN (:statuses) ORDER BY id ASC")
+    suspend fun getIdsForSync(tiers: List<String>, statuses: List<String> = SYNC_STATUSES): List<Long>
 
-    @Query("SELECT * FROM accounts WHERE group_id IN (:groupIds) AND status IN (:statuses) ORDER BY id ASC")
-    suspend fun getForGroupSync(groupIds: List<Long>, statuses: List<String> = SYNC_STATUSES): List<AccountEntity>
+    @Query("SELECT id FROM accounts WHERE group_id IN (:groupIds) AND status IN (:statuses) ORDER BY id ASC")
+    suspend fun getGroupSyncIds(groupIds: List<Long>, statuses: List<String> = SYNC_STATUSES): List<Long>
 
-    @Query("SELECT * FROM accounts WHERE sync_tier = 'P0_PINNED' ORDER BY email ASC")
-    fun observePinnedAccounts(): Flow<List<AccountEntity>>
-
-    @Query("SELECT * FROM accounts WHERE sync_tier = 'P1_ACTIVE' ORDER BY email ASC")
-    fun observeActiveTierAccounts(): Flow<List<AccountEntity>>
+    // A last-sync timestamp or token rotation must not invalidate every row in the drawer.
+    @Query("SELECT id, email, unread_count, sync_tier FROM accounts " +
+        "WHERE sync_tier IN ('P0_PINNED', 'P1_ACTIVE') ORDER BY email")
+    fun observeDrawerMailboxes(): Flow<List<DrawerMailbox>>
 
     @Query("SELECT * FROM accounts WHERE status = 'ACTIVE' ORDER BY CASE sync_tier WHEN 'P0_PINNED' THEN 0 WHEN 'P1_ACTIVE' THEN 1 ELSE 2 END, email ASC")
     fun observeAllActiveAccounts(): Flow<List<AccountEntity>>
@@ -272,7 +289,7 @@ interface AccountDao {
     )
     suspend fun getOutlookRefreshCandidates(expiringBeforeUtc: Long): List<AccountEntity>
 
-    @Query("UPDATE accounts SET rt_expires_at = :rtExpiresAt, last_refresh_at = :lastRefreshAt, last_rotated_at = :lastRotatedAt, status = :status, last_sync_error = :error, updated_at = :lastRefreshAt WHERE id = :accountId")
+    @Query("UPDATE accounts SET rt_expires_at = :rtExpiresAt, last_refresh_at = :lastRefreshAt, last_rotated_at = :lastRotatedAt, status = :status, last_sync_error = :error, updated_at = :lastRefreshAt WHERE id = :accountId AND status != 'DISABLED'")
     suspend fun updateTokenRefreshResult(
         accountId: Long,
         rtExpiresAt: Long?,
@@ -282,16 +299,13 @@ interface AccountDao {
         error: String?
     )
 
-    @Query("UPDATE accounts SET preferred_channel = :channel, updated_at = :now WHERE id = :accountId")
-    suspend fun updatePreferredChannel(accountId: Long, channel: String, now: Long = System.currentTimeMillis())
-
     @Query("UPDATE accounts SET access_token_expires_at = :expiresAt, token_scope_pref = :tokenScope, updated_at = :now WHERE id = :accountId")
     suspend fun updateAccessTokenCache(accountId: Long, expiresAt: Long, tokenScope: String, now: Long = System.currentTimeMillis())
 
     @Query("UPDATE accounts SET unread_count = :unread, updated_at = :now WHERE id = :accountId")
     suspend fun updateUnreadCount(accountId: Long, unread: Int, now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE accounts SET last_sync_at = :syncAt, last_sync_error = :error, status = :status, updated_at = :syncAt WHERE id = :accountId")
+    @Query("UPDATE accounts SET last_sync_at = :syncAt, last_sync_error = :error, status = :status, updated_at = :syncAt WHERE id = :accountId AND status != 'DISABLED'")
     suspend fun updateSyncStatusOnly(accountId: Long, syncAt: Long, error: String?, status: String)
 
     @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
@@ -302,9 +316,6 @@ interface AccountDao {
 
     @Query("SELECT * FROM accounts WHERE email = :email LIMIT 1")
     suspend fun getByEmail(email: String): AccountEntity?
-
-    @Query("SELECT COUNT(*) FROM accounts")
-    fun observeTotalCount(): Flow<Int>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(account: AccountEntity): Long
@@ -324,7 +335,7 @@ interface AccountDao {
     @Query("UPDATE accounts SET status = :status, updated_at = :now WHERE id IN (:ids)")
     suspend fun batchUpdateStatus(ids: List<Long>, status: String, now: Long = System.currentTimeMillis())
 
-    @Query("UPDATE accounts SET unread_count = :unread, last_sync_at = :syncAt, last_sync_error = :error, status = :status, updated_at = :syncAt WHERE id = :accountId")
+    @Query("UPDATE accounts SET unread_count = :unread, last_sync_at = :syncAt, last_sync_error = :error, status = :status, updated_at = :syncAt WHERE id = :accountId AND status != 'DISABLED'")
     suspend fun updateSyncResult(accountId: Long, unread: Int, syncAt: Long, error: String?, status: String)
 
     @Query("DELETE FROM accounts WHERE id IN (:ids)")
@@ -333,6 +344,12 @@ interface AccountDao {
 
 @Dao
 interface AccountSecretDao {
+    @Query("SELECT * FROM account_secrets WHERE account_id = :accountId")
+    suspend fun getForAccount(accountId: Long): List<AccountSecretEntity>
+
+    @Query("SELECT * FROM account_secrets WHERE secret_type IN ('PASSWORD', 'REFRESH_TOKEN')")
+    suspend fun getForBackup(): List<AccountSecretEntity>
+
     @Query("SELECT * FROM account_secrets")
     suspend fun getAll(): List<AccountSecretEntity>
 
@@ -357,11 +374,17 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE account_id = :accountId AND role = :role LIMIT 1")
     suspend fun getByRole(accountId: Long, role: String): FolderEntity?
 
+    @Query("UPDATE folders SET role = 'JUNK' WHERE account_id = :accountId AND remote_name = :remoteName AND role = 'CUSTOM'")
+    suspend fun recognizeJunk(accountId: Long, remoteName: String)
+
     @Query("SELECT * FROM folders WHERE id = :folderId LIMIT 1")
     suspend fun getById(folderId: Long): FolderEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(folder: FolderEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAllIgnore(folders: List<FolderEntity>)
 
     @Query("SELECT * FROM folders WHERE account_id = :accountId AND remote_name = :remoteName LIMIT 1")
     suspend fun getByRemoteName(accountId: Long, remoteName: String): FolderEntity?
@@ -373,242 +396,145 @@ interface FolderDao {
     suspend fun update(folder: FolderEntity)
 }
 
+private const val MESSAGE_ROWS = """
+        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
+               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
+               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
+               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
+        FROM messages m
+        INNER JOIN accounts a ON a.id = m.account_id
+"""
+private const val MAIL_IDS = "SELECT m.id FROM messages m INNER JOIN accounts a ON a.id = m.account_id "
+private const val VISIBLE_INBOX = """
+        INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.is_local_deleted = 0 AND m.is_local_archived = 0 AND f.role = 'INBOX'
+"""
+private const val TIER_INBOX = MAIL_IDS + VISIBLE_INBOX + " AND a.sync_tier IN (:tiers) "
+private const val RECENT_FIRST = " ORDER BY m.date_utc DESC, m.id DESC"
+
 @Dao
 interface MessageDao {
     @Query("SELECT m.* FROM messages m JOIN folders f ON m.folder_id=f.id WHERE m.account_id=:id AND m.is_local_deleted=0 AND f.role='INBOX' ORDER BY m.date_utc DESC LIMIT 5")
     suspend fun recentInbox(id: Long): List<MessageEntity>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier = 'P0_PINNED'
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingUnifiedP0Inbox(): PagingSource<Int, MessageListItem>
+    @Query(MESSAGE_ROWS + " WHERE m.id IN (:ids) AND m.is_local_deleted = 0")
+    suspend fun loadMessageRows(ids: List<Long>): List<MessageListItem>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND m.is_seen = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier = 'P0_PINNED'
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingUnreadP0Inbox(): PagingSource<Int, MessageListItem>
+    @Query(TIER_INBOX + RECENT_FIRST)
+    fun pageUnifiedInboxByTiersIds(tiers: List<String>): PagingSource<Int, MessageRowId>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier = 'P0_PINNED'
-          AND m.extracted_otp IS NOT NULL
-          AND m.extracted_otp != ''
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingOtpP0Inbox(): PagingSource<Int, MessageListItem>
+    fun pagingUnifiedInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageUnifiedInboxByTiersIds(tiers), ::loadMessageRows)
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_starred = 1
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingStarredMessages(): PagingSource<Int, MessageListItem>
+    @Query(TIER_INBOX + " AND m.is_seen = 0" + RECENT_FIRST)
+    fun pageUnreadInboxByTiersIds(tiers: List<String>): PagingSource<Int, MessageRowId>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier IN (:tiers)
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingUnifiedInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+    fun pagingUnreadInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageUnreadInboxByTiersIds(tiers), ::loadMessageRows)
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND m.is_seen = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier IN (:tiers)
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingUnreadInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+    @Query(TIER_INBOX + " AND m.extracted_otp IS NOT NULL AND m.extracted_otp != ''" + RECENT_FIRST)
+    fun pageOtpInboxByTiersIds(tiers: List<String>): PagingSource<Int, MessageRowId>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier IN (:tiers)
-          AND m.extracted_otp IS NOT NULL
-          AND m.extracted_otp != ''
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingOtpInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem>
+    fun pagingOtpInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageOtpInboxByTiersIds(tiers), ::loadMessageRows)
 
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND m.is_seen = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier IN (:tiers)
-        """
-    )
-    fun observeUnreadCountByTiers(tiers: List<String>): Flow<Int>
+    @Query(TIER_INBOX + " AND m.is_starred = 1" + RECENT_FIRST)
+    fun pageStarredInboxByTiersIds(tiers: List<String>): PagingSource<Int, MessageRowId>
 
-    @Query(
-        """
-        SELECT COUNT(*)
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_local_archived = 0
-          AND m.is_seen = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier = 'P0_PINNED'
-        """
-    )
-    fun observeP0UnreadCount(): Flow<Int>
+    fun pagingStarredInboxByTiers(tiers: List<String>): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageStarredInboxByTiersIds(tiers), ::loadMessageRows)
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND f.role = 'INBOX'
-          AND a.group_id IN (:groupIds)
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingGroupInbox(groupIds: List<Long>): PagingSource<Int, MessageListItem>
+    // One snapshot for the banner and badges. Switching tiers is a local lookup and
+    // never leaves the previous tier's unread count on screen while a query runs.
+    @Query("""
+        SELECT * FROM (
+            SELECT COUNT(*) AS totalAccounts,
+                   COUNT(CASE WHEN sync_tier = 'P0_PINNED' THEN 1 END) AS primaryAccounts,
+                   COUNT(CASE WHEN sync_tier = 'P1_ACTIVE' THEN 1 END) AS activeAccounts
+            FROM accounts
+        ) CROSS JOIN (
+            SELECT COUNT(CASE WHEN a.sync_tier = 'P0_PINNED' THEN 1 END) AS primaryUnread,
+                   COUNT(CASE WHEN a.sync_tier = 'P1_ACTIVE' THEN 1 END) AS activeUnread
+            FROM messages m INNER JOIN accounts a ON a.id = m.account_id
+            """ + VISIBLE_INBOX + """
+              AND m.is_seen = 0 AND a.sync_tier IN ('P0_PINNED', 'P1_ACTIVE')
+        )
+    """)
+    fun observeInboxOverview(): Flow<InboxOverview>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        WHERE m.is_local_deleted = 0
-          AND m.account_id = :accountId
-          AND m.folder_id = :folderId
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingAccountFolder(accountId: Long, folderId: Long): PagingSource<Int, MessageListItem>
+    @Query(MAIL_IDS + VISIBLE_INBOX + " AND a.group_id IN (:groupIds)" + RECENT_FIRST)
+    fun pageGroupInboxIds(groupIds: List<Long>): PagingSource<Int, MessageRowId>
 
-    @Query(
-        """
-        SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-               m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-               m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
+    fun pagingGroupInbox(groupIds: List<Long>): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageGroupInboxIds(groupIds), ::loadMessageRows)
+
+    @Query(MAIL_IDS + " WHERE m.is_local_deleted = 0 AND m.account_id = :accountId AND m.folder_id = :folderId" + RECENT_FIRST)
+    fun pageAccountFolderIds(accountId: Long, folderId: Long): PagingSource<Int, MessageRowId>
+
+    @Query(MAIL_IDS + """ INNER JOIN folders f ON f.id = m.folder_id
+        WHERE m.account_id = :accountId AND f.account_id = :accountId
+        AND m.is_local_deleted = 0 AND m.is_local_archived = 0 AND (
+           (:filter = 'JUNK' AND f.role = 'JUNK') OR
+           (m.folder_id = :folderId AND ((:filter = 'UNREAD' AND m.is_seen = 0) OR (:filter = 'STARRED' AND m.is_starred = 1)))
+        )""" + RECENT_FIRST)
+    fun filteredFolderIds(accountId: Long, folderId: Long, filter: String): PagingSource<Int, MessageRowId>
+
+    fun pagingFilteredFolder(accountId: Long, folderId: Long, filter: String): PagingSource<Int, MessageListItem> =
+        MessagePageSource(filteredFolderIds(accountId, folderId, filter), ::loadMessageRows)
+
+    fun pagingAccountFolder(accountId: Long, folderId: Long): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageAccountFolderIds(accountId, folderId), ::loadMessageRows)
+
+    @Query(MAIL_IDS + """
         WHERE m.is_local_deleted = 0
-          AND (m.subject LIKE '%' || :query || '%' OR m.from_addr LIKE '%' || :query || '%' OR m.from_name LIKE '%' || :query || '%' OR m.preview_text LIKE '%' || :query || '%')
-        ORDER BY m.date_utc DESC
-        """
-    )
-    fun pagingSearchFallback(query: String): PagingSource<Int, MessageListItem>
+          AND (instr(lower(m.subject), lower(:query)) > 0 OR instr(lower(m.from_addr), lower(:query)) > 0
+               OR instr(lower(m.from_name), lower(:query)) > 0 OR instr(lower(m.preview_text), lower(:query)) > 0)
+        """ + RECENT_FIRST)
+    fun pageSearchFallbackIds(query: String): PagingSource<Int, MessageRowId>
+
+    fun pagingSearchFallback(query: String): PagingSource<Int, MessageListItem> =
+        MessagePageSource(pageSearchFallbackIds(query), ::loadMessageRows)
 
     @RawQuery(observedEntities = [MessageEntity::class, AccountEntity::class])
-    fun pagingSearchFtsRaw(query: SupportSQLiteQuery): PagingSource<Int, MessageListItem>
+    fun pageSearchIds(query: SupportSQLiteQuery): PagingSource<Int, MessageRowId>
 
-    fun pagingSearchFts(ftsQuery: String): PagingSource<Int, MessageListItem> {
-        val sql = """
-            SELECT m.id, m.account_id, a.email AS account_email, m.folder_id,
-                   m.from_addr, m.from_name, m.subject, m.preview_text, m.date_utc,
-                   m.has_attachments, m.is_seen, m.is_starred, m.extracted_otp,
-               (SELECT COUNT(*) FROM messages t WHERE t.account_id = m.account_id AND t.conversation_id IS NOT NULL AND t.conversation_id = m.conversation_id AND t.is_local_deleted = 0) AS thread_count
-            FROM messages m
-            INNER JOIN accounts a ON a.id = m.account_id
-            INNER JOIN messages_fts fts ON fts.docid = m.id
-            WHERE m.is_local_deleted = 0
-              AND messages_fts MATCH ?
-            ORDER BY m.date_utc DESC
-        """.trimIndent()
-        return pagingSearchFtsRaw(SimpleSQLiteQuery(sql, arrayOf(ftsQuery)))
+    fun pagingSearch(query: String): PagingSource<Int, MessageListItem> {
+        val terms = CjkFtsTokenizer.searchTerms(query)
+        // Punctuation-only searches use literal matching. Avoid oversized SQLite expressions
+        // if a pasted query contains hundreds of individually separated characters.
+        if ((terms.match == null && terms.singleCharacters.isEmpty()) || terms.singleCharacters.size > 64) {
+            return pagingSearchFallback(query.trim())
+        }
+        val args = mutableListOf<String>()
+        val sql = buildString {
+            // SQLite can choose a nested scan of the FTS table per message when the
+            // projection is narrowed to IDs. Keep the text match on the outer loop.
+            append("SELECT m.id FROM messages_fts fts CROSS JOIN messages m ON m.id = fts.docid")
+            append(" WHERE m.is_local_deleted = 0")
+            terms.match?.let {
+                append(" AND messages_fts MATCH ?")
+                args += it
+            }
+            // The current index already contains every character, including the tail of
+            // each run. Narrow mixed searches with MATCH before checking these characters.
+            for (character in terms.singleCharacters) {
+                append(" AND instr(fts.search_tokens, ?) > 0")
+                args += character
+            }
+            append(RECENT_FIRST)
+        }
+        return MessagePageSource(pageSearchIds(SimpleSQLiteQuery(sql, args.toTypedArray())), ::loadMessageRows)
     }
 
     @Query("SELECT * FROM messages WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): MessageEntity?
 
-    @Query("SELECT * FROM messages WHERE account_id = :accountId AND conversation_id = :conversationId AND is_local_deleted = 0 ORDER BY date_utc ASC, id ASC")
-    fun observeConversationMessages(accountId: Long, conversationId: String): Flow<List<MessageEntity>>
+    @Query("""
+        SELECT id, from_addr, from_name, is_starred FROM messages
+        WHERE account_id = :accountId AND conversation_id = :conversationId AND is_local_deleted = 0
+        ORDER BY date_utc ASC, id ASC
+    """)
+    fun observeConversationMessages(accountId: Long, conversationId: String): Flow<List<ConversationItem>>
 
     @Query("SELECT * FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND uid = :uid LIMIT 1")
     suspend fun getByUid(accountId: Long, folderId: Long, uid: Long): MessageEntity?
@@ -622,20 +548,20 @@ interface MessageDao {
     @Update
     suspend fun update(message: MessageEntity)
 
-    @Query("UPDATE messages SET is_seen = :seen WHERE id = :id")
-    suspend fun setSeen(id: Long, seen: Boolean)
+    @Query("SELECT id, account_id FROM messages WHERE id IN (:ids) AND is_local_deleted = 0")
+    suspend fun getVisibleOwners(ids: List<Long>): List<MessageAccountPair>
 
-    @Query("UPDATE messages SET is_starred = :starred WHERE id = :id")
-    suspend fun setStarred(id: Long, starred: Boolean)
+    @Query("UPDATE messages SET is_seen = :seen WHERE id IN (:ids)")
+    suspend fun setSeen(ids: List<Long>, seen: Boolean)
+
+    @Query("UPDATE messages SET is_starred = :starred WHERE id IN (:ids)")
+    suspend fun setStarred(ids: List<Long>, starred: Boolean)
 
     @Query("UPDATE messages SET is_local_archived = 1 WHERE id = :id")
     suspend fun archiveLocal(id: Long)
 
-    @Query("UPDATE messages SET is_local_deleted = 1 WHERE id = :id")
-    suspend fun softDeleteLocal(id: Long)
-
-    @Query("UPDATE messages SET is_local_deleted = 0 WHERE id = :id")
-    suspend fun undoDeleteLocal(id: Long)
+    @Query("UPDATE messages SET is_local_deleted = :deleted WHERE id IN (:ids)")
+    suspend fun setLocalDeleted(ids: List<Long>, deleted: Boolean)
 
     @Query("SELECT body_html_blob FROM messages WHERE body_html_blob IS NOT NULL AND account_id IN (SELECT id FROM accounts WHERE sync_tier = 'P0_PINNED')")
     suspend fun getP0HtmlBlobKeys(): List<String>
@@ -643,11 +569,32 @@ interface MessageDao {
     @Query("SELECT body_plain_blob FROM messages WHERE body_plain_blob IS NOT NULL AND account_id IN (SELECT id FROM accounts WHERE sync_tier = 'P0_PINNED')")
     suspend fun getP0PlainBlobKeys(): List<String>
 
-    @Query("UPDATE messages SET body_state = 'NONE', body_html_blob = NULL, body_plain_blob = NULL WHERE account_id IN (SELECT id FROM accounts WHERE sync_tier != 'P0_PINNED')")
-    suspend fun clearNonP0BodyReferences()
+    @Query("SELECT id, body_plain_blob, body_html_blob FROM messages WHERE body_plain_blob IS NOT NULL OR body_html_blob IS NOT NULL")
+    suspend fun cachedBodies(): List<CachedBodyKeys>
 
-    @Query("UPDATE messages SET body_state = 'NONE', body_html_blob = NULL, body_plain_blob = NULL WHERE body_html_blob IN (:keys) OR body_plain_blob IN (:keys)")
-    suspend fun clearBodyReferencesForKeys(keys: List<String>)
+    @Query("SELECT id, subject, from_name, from_addr, preview_text, NULL AS indexed_tokens FROM messages WHERE id IN (:ids)")
+    suspend fun searchHeaders(ids: List<Long>): List<MessageSearchHeader>
+
+    @RawQuery
+    suspend fun readSearchHeaders(query: SupportSQLiteQuery): List<MessageSearchHeader>
+
+    // Only compare small header indexes. A missing index or an existing body always needs
+    // a rebuild. Do not materialize a full body index in a CursorWindow during cleanup.
+    suspend fun nonPrimarySearchHeadersAfter(after: Long): List<MessageSearchHeader> = readSearchHeaders(
+        SimpleSQLiteQuery("""
+            SELECT m.id, m.subject, m.from_name, m.from_addr, m.preview_text,
+                CASE WHEN m.body_state = 'NONE' AND m.body_plain_blob IS NULL AND m.body_html_blob IS NULL
+                    AND length(CAST(fts.search_tokens AS BLOB)) <= 8192 THEN fts.search_tokens END AS indexed_tokens
+            FROM messages m JOIN accounts a ON a.id = m.account_id
+            LEFT JOIN messages_fts fts ON fts.docid = m.id
+            WHERE a.sync_tier != 'P0_PINNED' AND m.id > ?
+                AND (m.body_state != 'HEADER_ONLY' OR m.body_html_blob IS NOT NULL OR m.body_plain_blob IS NOT NULL)
+            ORDER BY m.id LIMIT 250
+        """, arrayOf(after))
+    )
+
+    @Query("UPDATE messages SET body_state = 'HEADER_ONLY', body_html_blob = NULL, body_plain_blob = NULL WHERE id IN (:ids)")
+    suspend fun clearCachedBodies(ids: List<Long>)
 
     @Query("DELETE FROM messages WHERE account_id = :accountId AND folder_id = :folderId")
     suspend fun deleteForFolder(accountId: Long, folderId: Long)
@@ -658,11 +605,29 @@ interface MessageDao {
     @Query("DELETE FROM messages WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>)
 
-    @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND is_local_deleted = 0")
-    suspend fun getSyncRefsForFolder(accountId: Long, folderId: Long): List<MessageSyncRef>
+    @Query("SELECT MAX(date_utc) FROM messages WHERE account_id = :accountId AND folder_id = :folderId")
+    suspend fun latestReceivedAt(accountId: Long, folderId: Long): Long?
 
-    @Query("UPDATE messages SET preview_text = :preview WHERE id = :id")
-    suspend fun updatePreview(id: Long, preview: String)
+    @Query("SELECT MAX(uid) FROM messages WHERE account_id = :accountId AND folder_id = :folderId")
+    suspend fun latestUid(accountId: Long, folderId: Long): Long?
+
+    @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND is_local_deleted = 0")
+    suspend fun getFolderRefs(accountId: Long, folderId: Long): List<MessageSyncRef>
+
+    @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND uid >= :fromUid AND is_local_deleted = 0")
+    suspend fun getImapWindow(accountId: Long, folderId: Long, fromUid: Long): List<MessageSyncRef>
+
+    @Query("SELECT id, uid, date_utc FROM messages WHERE account_id = :accountId AND folder_id = :folderId AND date_utc > :after AND is_local_deleted = 0")
+    suspend fun getGraphWindow(accountId: Long, folderId: Long, after: Long): List<MessageSyncRef>
+
+    @Query("SELECT id FROM messages WHERE account_id = :accountId AND folder_id = :folderId")
+    suspend fun getIdsForFolder(accountId: Long, folderId: Long): List<Long>
+
+    @Query("SELECT body_html_blob FROM messages WHERE id IN (:ids) AND body_html_blob IS NOT NULL UNION ALL SELECT body_plain_blob FROM messages WHERE id IN (:ids) AND body_plain_blob IS NOT NULL UNION ALL SELECT blob_key FROM attachments WHERE message_id IN (:ids) AND blob_key IS NOT NULL")
+    suspend fun getBlobKeysForMessages(ids: List<Long>): List<String>
+
+    @Query("UPDATE messages SET preview_text = :preview WHERE id = :id AND body_plain_blob = :plainKey AND is_local_deleted = 0")
+    suspend fun updatePreview(id: Long, plainKey: String, preview: String): Int
 
     @Query("SELECT body_html_blob FROM messages WHERE body_html_blob IS NOT NULL AND account_id IN (:accountIds)")
     suspend fun getHtmlBlobKeysForAccounts(accountIds: List<Long>): List<String>
@@ -673,8 +638,11 @@ interface MessageDao {
     @Query("SELECT COUNT(*) FROM messages m INNER JOIN folders f ON f.id = m.folder_id WHERE m.account_id = :accountId AND f.role = 'INBOX' AND m.is_local_deleted = 0 AND m.is_local_archived = 0 AND m.is_seen = 0")
     suspend fun countLocalInboxUnread(accountId: Long): Int
 
-    @Query("UPDATE messages SET body_state = 'NONE' WHERE id IN (:messageIds)")
-    suspend fun resetBodyStateForIds(messageIds: List<Long>)
+    @Query("""
+        UPDATE messages SET body_state = 'PARTIAL' WHERE id IN (:messageIds)
+        AND (body_plain_blob IS NOT NULL OR body_html_blob IS NOT NULL)
+    """)
+    suspend fun markAttachmentsIncomplete(messageIds: List<Long>)
 
     @Query(
         """
@@ -698,22 +666,8 @@ interface MessageDao {
         INNER JOIN accounts a ON a.id = m.account_id
         INNER JOIN folders f ON f.id = m.folder_id
         WHERE m.is_local_deleted = 0
+          AND m.is_seen = 0
           AND m.is_local_archived = 0
-          AND m.is_seen = 0
-          AND f.role = 'INBOX'
-          AND a.sync_tier = 'P0_PINNED'
-        """
-    )
-    suspend fun getUnreadP0MessagePairs(): List<MessageAccountPair>
-
-    @Query(
-        """
-        SELECT m.id, m.account_id
-        FROM messages m
-        INNER JOIN accounts a ON a.id = m.account_id
-        INNER JOIN folders f ON f.id = m.folder_id
-        WHERE m.is_local_deleted = 0
-          AND m.is_seen = 0
           AND f.role = 'INBOX'
           AND a.group_id IN (:groupIds)
         """
@@ -762,6 +716,9 @@ interface AttachmentDao {
 
     @Query("SELECT message_id FROM attachments WHERE blob_key IN (:keys)")
     suspend fun getMessageIdsForBlobKeys(keys: List<String>): List<Long>
+
+    @Query("UPDATE attachments SET blob_key = NULL WHERE blob_key IS NOT NULL AND message_id IN (SELECT m.id FROM messages m JOIN accounts a ON m.account_id=a.id WHERE a.sync_tier != 'P0_PINNED')")
+    suspend fun clearNonP0References()
 
     @Query("UPDATE attachments SET blob_key = NULL WHERE blob_key IN (:keys)")
     suspend fun clearBlobKeys(keys: List<String>)
@@ -813,7 +770,7 @@ interface OutboxDao {
     )
     fun observeAll(): Flow<List<OutboxItemView>>
 
-    @Query("SELECT * FROM outbox_queue WHERE state = 'QUEUED' AND next_retry_at <= :nowUtc ORDER BY next_retry_at ASC, created_at ASC")
+    @Query("SELECT * FROM outbox_queue WHERE state = 'QUEUED' AND next_retry_at <= :nowUtc ORDER BY next_retry_at, created_at, id LIMIT 50")
     suspend fun getDueQueued(nowUtc: Long = System.currentTimeMillis()): List<OutboxQueueEntity>
 
     @Query("SELECT MIN(next_retry_at) FROM outbox_queue WHERE state = 'QUEUED'")
@@ -884,7 +841,13 @@ interface OutboxDao {
 
 @Dao
 interface WritebackDao {
-    @Query("SELECT * FROM writeback_queue WHERE failed = 0 AND execute_after_utc <= :nowUtc ORDER BY execute_after_utc ASC LIMIT 50")
+    @Query("SELECT MIN(execute_after_utc) FROM writeback_queue WHERE failed = 0")
+    fun observeNextDue(): Flow<Long?>
+
+    @Query("SELECT MIN(execute_after_utc) FROM writeback_queue WHERE failed = 0")
+    suspend fun nextDue(): Long?
+
+    @Query("SELECT * FROM writeback_queue WHERE failed = 0 AND execute_after_utc <= :nowUtc ORDER BY execute_after_utc, id LIMIT 50")
     suspend fun getDue(nowUtc: Long): List<WritebackQueueEntity>
 
     @Query("SELECT COUNT(*) FROM writeback_queue WHERE failed = 0")
@@ -911,11 +874,29 @@ interface WritebackDao {
     @Query("DELETE FROM writeback_queue WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM writeback_queue WHERE message_id = :messageId AND action = :action")
-    suspend fun cancelForMessage(messageId: Long, action: String)
+    @Query("SELECT EXISTS(SELECT 1 FROM writeback_queue WHERE id = :id AND failed = 0)")
+    suspend fun isPending(id: Long): Boolean
+
+    @Insert
+    suspend fun insertAll(items: List<WritebackQueueEntity>): List<Long>
+
+    @Query("DELETE FROM writeback_queue WHERE message_id IN (:ids) AND action = :action")
+    suspend fun cancelForMessages(ids: List<Long>, action: String)
+
+    @Query("SELECT * FROM writeback_queue WHERE account_id = :accountId AND message_id IN (SELECT id FROM messages WHERE folder_id = :folderId)")
+    suspend fun getForFolder(accountId: Long, folderId: Long): List<WritebackQueueEntity>
+
+    @Query("SELECT message_id AS id, account_id FROM writeback_queue WHERE id IN (:queueIds) AND action = 'DELETE' AND retry_count = 0 AND failed = 0 AND execute_after_utc > :now")
+    suspend fun undoableDeletes(queueIds: List<Long>, now: Long): List<MessageAccountPair>
+
+    @Query("SELECT message_id AS id, account_id FROM writeback_queue WHERE action = 'DELETE' AND failed = 1")
+    suspend fun failedDeletes(): List<MessageAccountPair>
 
     @Query("UPDATE writeback_queue SET retry_count = retry_count + 1, execute_after_utc = :nextRunUtc WHERE id = :id")
     suspend fun incrementRetry(id: Long, nextRunUtc: Long)
+
+    @Query("DELETE FROM writeback_queue WHERE message_id IN (:ids)")
+    suspend fun deleteForMessages(ids: List<Long>)
 
     @Query("DELETE FROM writeback_queue WHERE account_id IN (:accountIds)")
     suspend fun deleteForAccounts(accountIds: List<Long>)

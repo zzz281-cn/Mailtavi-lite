@@ -3,24 +3,23 @@ package com.zmail.feature.inbox
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.paging.Pager
-import androidx.paging.PagingConfig
-import androidx.paging.PagingData
-import androidx.paging.cachedIn
 import androidx.room.withTransaction
 import com.zmail.core.model.FolderRole
-import com.zmail.core.storage.AccountEntity
-import com.zmail.core.storage.CjkFtsTokenizer
+import com.zmail.core.storage.DrawerMailbox
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.GroupEntity
 import com.zmail.core.storage.GroupWithCount
-import com.zmail.core.storage.MessageListItem
+import com.zmail.core.storage.InboxOverview
+import com.zmail.core.storage.PendingDelete
 import com.zmail.core.storage.ZmailDatabase
+import com.zmail.core.storage.cachedPagesByQuery
 import com.zmail.core.sync.TieredSyncCoordinator
 import com.zmail.core.sync.WritebackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +30,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -55,11 +55,15 @@ enum class P0QuickFilter(val displayName: String) {
     STARRED("星标")
 }
 
+enum class MailboxFilter(val label: String) {
+    ALL("全部"), UNREAD("未读邮件"), STARRED("星标邮件"), JUNK("垃圾邮件")
+}
+
 sealed interface InboxScope {
     data object UnifiedP0 : InboxScope
     data class Group(val groupId: Long, val groupName: String) : InboxScope
     data class Account(val accountId: Long, val email: String, val folderId: Long, val folderName: String,
-        val fromLibrary: Boolean = false
+        val fromLibrary: Boolean = false, val filter: MailboxFilter = MailboxFilter.ALL
     ) : InboxScope
 }
 
@@ -93,27 +97,50 @@ class InboxViewModel @Inject constructor(
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
-    val isSyncing: StateFlow<Boolean> = syncCoordinator.isSyncing
+    private val refreshSession = InboxRefresh()
+    internal val refreshProgress = refreshSession.progress
 
-    val pinnedAccounts: StateFlow<List<AccountEntity>> = database.accountDao()
-        .observePinnedAccounts()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private fun launchRefresh(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                refreshSession.runOnce(action)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _syncMessage.value = "刷新失败，请稍后重试"
+            }
+        }
+    }
 
-    val activeTierAccounts: StateFlow<List<AccountEntity>> = database.accountDao()
-        .observeActiveTierAccounts()
+    private val completedRefresh = kotlinx.coroutines.flow.MutableSharedFlow<InboxPages>()
+    internal val refreshResults: kotlinx.coroutines.flow.Flow<InboxPages> = completedRefresh
+
+    private suspend fun refreshAccounts(ids: List<Long>, label: String): Boolean {
+        var succeeded = false
+        // Consume counters as results arrive instead of holding the unread payloads for every mailbox.
+        syncCoordinator.syncAccountsBatch(ids).collect { batch ->
+            refreshSession.update(batch.total, batch.completed)
+            if (batch.completed == batch.total) {
+                _syncMessage.value = batch.summary(label)
+                succeeded = batch.succeeded > 0
+            }
+        }
+        return succeeded
+    }
+
+    internal val drawerMailboxes: StateFlow<List<DrawerMailbox>> = database.accountDao()
+        .observeDrawerMailboxes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val groups: StateFlow<List<GroupWithCount>> = database.groupDao()
         .observeGroupsWithCounts()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val totalAccounts: StateFlow<Int> = database.accountDao()
-        .observeTotalCount()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    internal val overview: StateFlow<InboxOverview?> = database.messageDao()
+        .observeInboxOverview()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val p0UnreadCount: StateFlow<Int> = _homeTier
-        .flatMapLatest { tier -> database.messageDao().observeUnreadCountByTiers(tier.tierNames) }
+    val unreadBadge = combine(overview, homeTier) { counts, tier -> counts?.unread(tier) ?: 0 }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -124,48 +151,16 @@ class InboxViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
-    val messages: Flow<PagingData<MessageListItem>> = combine(
+    @OptIn(FlowPreview::class)
+    internal val pages = combine(
         _scope,
         _homeTier,
         _p0Filter,
-        _searchQuery.debounce { if (it.isBlank()) 0L else 300L }.distinctUntilChanged(),
-        groups
-    ) { currentScope, tierFilter, quickFilter, query, allGroups ->
-        val expandedGroupIds = if (currentScope is InboxScope.Group) {
-            SidebarGroupTreeHelper.expandDescendantIds(currentScope.groupId, allGroups)
-        } else emptyList()
-        Triple(Triple(currentScope, quickFilter, query), expandedGroupIds, tierFilter)
-    }
-        .distinctUntilChanged()
-        .flatMapLatest { (triple, expandedGroupIds, tierFilter) ->
-            val (currentScope, quickFilter, query) = triple
-            Pager(PagingConfig(pageSize = 30, enablePlaceholders = false)) {
-                val trimmed = query.trim()
-                if (trimmed.isNotEmpty()) {
-                    val fts = CjkFtsTokenizer.buildFtsQuery(trimmed)
-                    if (fts != null) database.messageDao().pagingSearchFts(fts)
-                    else database.messageDao().pagingSearchFallback(trimmed)
-                } else {
-                    when (currentScope) {
-                        InboxScope.UnifiedP0 -> when (quickFilter) {
-                            P0QuickFilter.INBOX -> database.messageDao().pagingUnifiedInboxByTiers(tierFilter.tierNames)
-                            P0QuickFilter.UNREAD -> database.messageDao().pagingUnreadInboxByTiers(tierFilter.tierNames)
-                            P0QuickFilter.OTP -> database.messageDao().pagingOtpInboxByTiers(tierFilter.tierNames)
-                            P0QuickFilter.STARRED -> database.messageDao().pagingStarredMessages()
-                        }
-                        is InboxScope.Group -> database.messageDao().pagingGroupInbox(
-                            expandedGroupIds.ifEmpty { listOf(currentScope.groupId) }
-                        )
-                        is InboxScope.Account -> database.messageDao().pagingAccountFolder(
-                            currentScope.accountId,
-                            currentScope.folderId
-                        )
-                    }
-                }
-            }.flow
-        }
-        .cachedIn(viewModelScope)
+        _searchQuery.map { it.trim() }.distinctUntilChanged().debounce { if (it.isEmpty()) 0L else 300L },
+        groups,
+        ::inboxQuery
+    ).cachedPagesByQuery { query -> Pager(inboxPaging) { query.source(database.messageDao()) }.flow }
+        .stateIn(viewModelScope, SharingStarted.Lazily, InboxPages())
 
     fun selectHomeTier(tier: HomeTierFilter) {
         _homeTier.value = tier
@@ -175,9 +170,19 @@ class InboxViewModel @Inject constructor(
         _p0Filter.value = filter
     }
 
+    fun selectMailboxFilter(filter: MailboxFilter) {
+        val current = _scope.value as? InboxScope.Account ?: return
+        val inbox = activeAccountFolders.value.firstOrNull { it.accountId == current.accountId && it.role == "INBOX" }
+        _scope.value = current.copy(folderId = inbox?.id ?: current.folderId, folderName = "收件箱", filter = filter)
+        if (filter == MailboxFilter.JUNK && current.filter != filter && activeAccountFolders.value.none {
+                it.accountId == current.accountId && it.role == FolderRole.JUNK.name && it.lastSyncAt > 0
+            }) refresh()
+    }
+
     fun selectFolder(folder: FolderEntity) {
         val current = _scope.value as? InboxScope.Account ?: return
-        _scope.value = current.copy(folderId = folder.id, folderName = folder.displayName)
+        if (folder.accountId != current.accountId) return
+        _scope.value = current.copy(folderId = folder.id, folderName = folder.displayName, filter = MailboxFilter.ALL)
     }
 
     private var openingAccount: kotlinx.coroutines.Job? = null
@@ -227,63 +232,45 @@ class InboxViewModel @Inject constructor(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            when (val current = _scope.value) {
+        val origin = pages.value
+        launchRefresh {
+            val success = when (val current = _scope.value) {
                 InboxScope.UnifiedP0 -> {
                     val tier = _homeTier.value
-                    val targetIds = when (tier) {
-                        HomeTierFilter.PRIMARY -> pinnedAccounts.value.map { it.id }
-                        HomeTierFilter.ACTIVE -> activeTierAccounts.value.map { it.id }
-                        HomeTierFilter.ALL -> (pinnedAccounts.value + activeTierAccounts.value).map { it.id }
-                    }
+                    val targetIds = database.accountDao().getIdsForSync(tier.tierNames)
                     val tierName = when (tier) {
                         HomeTierFilter.PRIMARY -> "主要"
                         HomeTierFilter.ACTIVE -> "活跃"
                         HomeTierFilter.ALL -> "主要/活跃"
                     }
-                    val reports = if (targetIds.isEmpty()) emptyList() else syncCoordinator.syncAccounts(targetIds)
-                    val ok = reports.count { it.success }
-                    val newCount = reports.sumOf { it.newMessages }
-                    _syncMessage.value = when {
-                        reports.isEmpty() -> "当前没有可同步的${tierName}邮箱"
-                        ok == 0 -> "同步失败：0/${reports.size} 个${tierName}邮箱成功"
-                        ok < reports.size -> "已同步 $ok/${reports.size} 个${tierName}邮箱（${reports.size - ok} 个失败），新增 $newCount 封邮件"
-                        else -> "已同步 $ok/${reports.size} 个${tierName}邮箱，新增 $newCount 封邮件"
-                    }
+                    refreshAccounts(targetIds, "${tierName}邮箱")
                 }
                 is InboxScope.Account -> {
-                    val report = syncCoordinator.syncAccount(current.accountId, current.folderId)
+                    val report = if (current.filter == MailboxFilter.JUNK) syncCoordinator.syncJunk(current.accountId)
+                        else syncCoordinator.syncAccount(current.accountId, current.folderId)
                     _syncMessage.value = if (report.success) {
                         "已同步 ${report.email}，新增 ${report.newMessages} 封邮件"
                     } else {
                         "同步失败: ${report.error ?: "未知错误"}"
                     }
+                    report.success
                 }
-                is InboxScope.Group -> {
-                    syncGroupInternal(current.groupId, current.groupName)
-                }
+                is InboxScope.Group -> syncGroupInternal(current.groupId)
             }
+            if (success && pages.value === origin) completedRefresh.emit(origin)
         }
     }
 
-    fun syncGroup(groupId: Long, groupName: String) {
-        viewModelScope.launch {
-            syncGroupInternal(groupId, groupName)
+    fun syncGroup(groupId: Long) {
+        launchRefresh {
+            syncGroupInternal(groupId)
         }
     }
 
-    private suspend fun syncGroupInternal(groupId: Long, groupName: String) {
+    private suspend fun syncGroupInternal(groupId: Long): Boolean {
         val expandedIds = SidebarGroupTreeHelper.expandDescendantIds(groupId, groups.value)
-        val activeAccounts = database.accountDao()
-            .getForGroupSync(expandedIds.ifEmpty { listOf(groupId) })
-        if (activeAccounts.isEmpty()) {
-            _syncMessage.value = "分组「$groupName」暂无活跃账号"
-        } else {
-            val reports = syncCoordinator.syncAccounts(activeAccounts.map { it.id })
-            val ok = reports.count { it.success }
-            val newCount = reports.sumOf { it.newMessages }
-            _syncMessage.value = "已同步 $ok/${reports.size} 个分组账号，新增 $newCount 封邮件"
-        }
+        val ids = database.accountDao().getGroupSyncIds(expandedIds.ifEmpty { listOf(groupId) })
+        return refreshAccounts(ids, "分组邮箱")
     }
 
     fun createGroup(name: String, parentId: Long? = null) {
@@ -363,50 +350,47 @@ class InboxViewModel @Inject constructor(
         }
     }
 
-    fun toggleSeen(accountId: Long, messageId: Long, currentlySeen: Boolean) {
+    private fun launchMessageEdit(edit: suspend () -> Unit) {
         viewModelScope.launch {
-            writebackCoordinator.enqueueSetSeen(accountId, messageId, !currentlySeen)
+            try {
+                edit()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _syncMessage.value = "未能保存邮件操作，请重试"
+            }
         }
     }
 
-    fun toggleStar(accountId: Long, messageId: Long, currentlyStarred: Boolean) {
-        viewModelScope.launch {
-            writebackCoordinator.enqueueSetStarred(accountId, messageId, !currentlyStarred)
+    private fun reportEdit(count: Int, success: (Int) -> String?) {
+        val hint = if (count == 0) "邮件列表已变化，请刷新后重试" else success(count)
+        if (hint != null) _syncMessage.value = hint
+    }
+
+    fun toggleSeen(accountId: Long, messageId: Long, currentlySeen: Boolean) = launchMessageEdit {
+        reportEdit(writebackCoordinator.enqueueSetSeen(accountId, messageId, !currentlySeen)) {
+            if (currentlySeen) "已标为未读" else "已标为已读"
         }
     }
 
-    fun batchSetSeen(items: List<Pair<Long, Long>>, seen: Boolean) {
-        if (items.isEmpty()) return
-        viewModelScope.launch {
-            writebackCoordinator.enqueueBatchSetSeen(items, seen)
-            _syncMessage.value = if (seen) "已将 ${items.size} 封邮件标为已读" else "已将 ${items.size} 封邮件标为未读"
+    fun toggleStar(accountId: Long, messageId: Long, currentlyStarred: Boolean) = launchMessageEdit {
+        reportEdit(writebackCoordinator.enqueueSetStarred(accountId, messageId, !currentlyStarred)) { null }
+    }
+
+    fun batchSetSeen(items: List<Pair<Long, Long>>, seen: Boolean) = launchMessageEdit {
+        reportEdit(writebackCoordinator.enqueueBatchSetSeen(items, seen)) { count ->
+            if (seen) "已将 $count 封邮件标为已读" else "已将 $count 封邮件标为未读"
         }
     }
 
-    fun batchSetStarred(items: List<Pair<Long, Long>>, starred: Boolean) {
-        if (items.isEmpty()) return
-        viewModelScope.launch {
-            writebackCoordinator.enqueueBatchSetStarred(items, starred)
-            _syncMessage.value = if (starred) "已星标 ${items.size} 封邮件" else "已取消 ${items.size} 封邮件的星标"
-        }
-    }
-
-    fun batchDelete(items: List<Pair<Long, Long>>) {
-        if (items.isEmpty()) return
-        viewModelScope.launch {
-            writebackCoordinator.enqueueBatchDelete(items)
-        }
-    }
-
-    fun undoBatchDelete(messageIds: List<Long>) {
-        if (messageIds.isEmpty()) return
-        viewModelScope.launch {
-            writebackCoordinator.cancelUndoableDeletes(messageIds)
+    fun batchSetStarred(items: List<Pair<Long, Long>>, starred: Boolean) = launchMessageEdit {
+        reportEdit(writebackCoordinator.enqueueBatchSetStarred(items, starred)) { count ->
+            if (starred) "已星标 $count 封邮件" else "已取消 $count 封邮件的星标"
         }
     }
 
     fun markCurrentScopeAllRead() {
-        viewModelScope.launch {
+        launchMessageEdit {
             val pairs = when (val current = _scope.value) {
                 InboxScope.UnifiedP0 -> database.messageDao().getUnreadMessagePairsByTiers(_homeTier.value.tierNames)
                 is InboxScope.Group -> {
@@ -421,38 +405,37 @@ class InboxViewModel @Inject constructor(
             if (pairs.isEmpty()) {
                 _syncMessage.value = "当前视图没有未读邮件"
             } else {
-                writebackCoordinator.enqueueBatchSetSeen(pairs.map { it.accountId to it.id }, true)
-                _syncMessage.value = "已将 ${pairs.size} 封邮件标为已读"
+                reportEdit(writebackCoordinator.enqueueBatchSetSeen(pairs.map { it.accountId to it.id }, true)) {
+                    "已将 $it 封邮件标为已读"
+                }
             }
         }
     }
 
-    // Distinct attempts on the same message must have independent timers.
-    class PendingDelete(val messageId: Long)
     private val _pendingDelete = MutableStateFlow<PendingDelete?>(null)
     val pendingDelete = _pendingDelete.asStateFlow()
 
-    fun deleteMessage(accountId: Long, messageId: Long) {
-        viewModelScope.launch {
-            val attempt = PendingDelete(messageId)
-            try {
-                writebackCoordinator.enqueueDelete(accountId, messageId)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                _syncMessage.value = "删除邮件失败，请刷新后重试"
-                return@launch
-            }
-            _pendingDelete.value = attempt
-            kotlinx.coroutines.delay(WritebackCoordinator.UNDO_WINDOW_MS)
-            _pendingDelete.compareAndSet(attempt, null)
+    fun deleteMessage(accountId: Long, messageId: Long) = batchDelete(listOf(accountId to messageId))
+
+    fun batchDelete(items: List<Pair<Long, Long>>) = launchMessageEdit {
+        val attempt = writebackCoordinator.enqueueBatchDelete(items)
+        if (attempt == null) {
+            _syncMessage.value = "邮件列表已变化，请刷新后重试"
+            return@launchMessageEdit
         }
+        _pendingDelete.value = attempt
+        delay((attempt.expiresAt - System.currentTimeMillis()).coerceIn(0L, WritebackCoordinator.UNDO_WINDOW_MS))
+        _pendingDelete.compareAndSet(attempt, null)
     }
 
     fun finishDelete(attempt: PendingDelete, undo: Boolean) {
         if (!_pendingDelete.compareAndSet(attempt, null) || !undo) return
-        viewModelScope.launch {
-            writebackCoordinator.cancelUndoableDelete(attempt.messageId)
+        launchMessageEdit {
+            val restored = writebackCoordinator.cancelUndoableDeletes(attempt)
+            if (restored < attempt.messageIds.size) {
+                _syncMessage.value = if (restored == 0) "已无法撤销，请检查已删除邮件"
+                    else "已恢复 $restored 封，其余邮件已无法撤销"
+            }
         }
     }
 

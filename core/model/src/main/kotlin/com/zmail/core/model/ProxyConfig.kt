@@ -9,8 +9,7 @@ data class ProxyConfig(
     val host: String,
     val port: Int,
     val username: String? = null,
-    val password: String? = null,
-    val rawUrl: String = ""
+    val password: String? = null
 ) {
     val bucketIdentity: String
         get() = if (type == ProxyType.DIRECT) {
@@ -19,8 +18,10 @@ data class ProxyConfig(
             "${type.name.lowercase()}://$host:$port"
         }
 
+    override fun toString(): String = "ProxyConfig($bucketIdentity)"
+
     companion object {
-        val DIRECT = ProxyConfig(type = ProxyType.DIRECT, host = "", port = 0, rawUrl = "")
+        val DIRECT = ProxyConfig(type = ProxyType.DIRECT, host = "", port = 0)
 
         fun parse(raw: String?): ProxyConfig {
             val trimmed = raw?.trim().orEmpty()
@@ -29,29 +30,27 @@ data class ProxyConfig(
             val normalized = if ("://" in trimmed) trimmed else "http://$trimmed"
             val uri = try {
                 URI(normalized)
-            } catch (e: Exception) {
-                throw IllegalArgumentException("无效代理地址: $trimmed", e)
+            } catch (_: java.net.URISyntaxException) {
+                // URI parser errors can echo the entire credential-bearing input.
+                throw IllegalArgumentException("无效代理地址，请检查主机和认证信息的编码")
             }
 
             val scheme = uri.scheme?.lowercase()
-                ?: throw IllegalArgumentException("代理缺少协议头: $trimmed")
+                ?: throw IllegalArgumentException("代理缺少协议头")
             val type = when (scheme) {
                 "socks5h" -> ProxyType.SOCKS5H
                 "socks5", "socks" -> ProxyType.SOCKS5
-                "http", "https" -> ProxyType.HTTP
+                "http" -> ProxyType.HTTP
+                "https" -> ProxyType.HTTPS
                 else -> throw IllegalArgumentException("不支持的代理协议: $scheme")
             }
 
             val host = uri.host?.takeIf { it.isNotBlank() }
-                ?: throw IllegalArgumentException("代理缺少主机地址: $trimmed")
+                ?: throw IllegalArgumentException("代理缺少主机地址")
             if (uri.port != -1 && uri.port !in 1..65535) {
                 throw IllegalArgumentException("代理端口无效 (1-65535): ${uri.port}")
             }
-            val port = if (uri.port in 1..65535) uri.port else when (type) {
-                ProxyType.SOCKS5, ProxyType.SOCKS5H -> 1080
-                ProxyType.HTTP -> 8080
-                ProxyType.DIRECT -> 0
-            }
+            val port = if (uri.port == -1) type.defaultPort else uri.port
 
             val userInfo = uri.rawUserInfo
             var username: String? = null
@@ -71,12 +70,11 @@ data class ProxyConfig(
                 host = host,
                 port = port,
                 username = username?.ifEmpty { null },
-                password = password,
-                rawUrl = trimmed
+                password = password
             )
         }
 
         private fun decode(value: String): String =
-            URLDecoder.decode(value, StandardCharsets.UTF_8.name())
+            URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
     }
 }

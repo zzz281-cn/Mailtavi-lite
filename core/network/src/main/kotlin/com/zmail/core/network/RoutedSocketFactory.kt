@@ -16,7 +16,6 @@ import java.security.MessageDigest
 import java.util.Base64
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
@@ -27,6 +26,11 @@ data class RoutedStream(
     val source: BufferedSource,
     val sink: BufferedSink
 ) {
+    /** Only direct, verified loopback sockets may serve a local test mailbox without TLS. */
+    fun isDirectLoopback(host: String, proxy: ProxyConfig): Boolean =
+        proxy.type == ProxyType.DIRECT && socket.inetAddress?.isLoopbackAddress == true &&
+            host.lowercase() in setOf("localhost", "127.0.0.1", "::1", "[::1]")
+
     fun upgradeToTls(
         host: String,
         port: Int,
@@ -47,15 +51,18 @@ data class RoutedStream(
     }
 }
 
+/** Enable JSSE certificate-chain and peer-name verification before any credentials are sent. */
+private fun SSLSocket.startVerifiedHandshake() {
+    sslParameters = sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+    startHandshake()
+}
+
 internal fun configureTlsSocket(
     sslSocket: SSLSocket,
     host: String,
     pinnedSha256: String?
 ) {
-    val params: SSLParameters = sslSocket.sslParameters
-    params.endpointIdentificationAlgorithm = "HTTPS"
-    sslSocket.sslParameters = params
-    sslSocket.startHandshake()
+    sslSocket.startVerifiedHandshake()
 
     val hostnameVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
     if (!hostnameVerifier.verify(host, sslSocket.session)) {
@@ -79,13 +86,17 @@ internal fun configureTlsSocket(
  * Fail-closed routed socket factory.
  * - DIRECT connects straight to target host.
  * - SOCKS5H / SOCKS5 connects via RFC 1928 handshake (SOCKS5H passes domain ATYP=0x03 so DNS never leaks locally).
- * - HTTP connects via HTTP CONNECT tunnel.
+ * - HTTP and HTTPS use CONNECT. HTTPS authenticates the proxy itself before CONNECT.
  * When a proxy is configured and fails, it throws ProxyConnectionException and NEVER falls back to direct.
  */
-class RoutedSocketFactory(
-    private val connectTimeoutMs: Int = 15_000,
-    private val readTimeoutMs: Int = 30_000
+class RoutedSocketFactory internal constructor(
+    private val connectTimeoutMs: Int,
+    private val readTimeoutMs: Int,
+    private val proxyTls: () -> SSLSocketFactory
 ) {
+    constructor(connectTimeoutMs: Int = 15_000, readTimeoutMs: Int = 30_000) :
+        this(connectTimeoutMs, readTimeoutMs, { SSLSocketFactory.getDefault() as SSLSocketFactory })
+
     fun openTcp(
         targetHost: String,
         targetPort: Int,
@@ -94,12 +105,21 @@ class RoutedSocketFactory(
         pinnedSha256: String? = null,
         connectTimeoutOverrideMs: Int? = null
     ): RoutedStream {
+        require(targetHost.isNotBlank() && targetHost.none { it.isWhitespace() || it.isISOControl() }) {
+            "邮件服务器地址无效"
+        }
+        require(targetPort in 1..65535) { "服务器端口无效" }
         val effectiveConnectTimeout = connectTimeoutOverrideMs?.takeIf { it > 0 } ?: connectTimeoutMs
         val tcpSocket = when (proxy.type) {
             ProxyType.DIRECT -> {
-                Socket().apply {
-                    soTimeout = readTimeoutMs
-                    connect(InetSocketAddress(targetHost, targetPort), effectiveConnectTimeout)
+                val socket = Socket()
+                try {
+                    socket.soTimeout = readTimeoutMs
+                    socket.connect(InetSocketAddress(targetHost, targetPort), effectiveConnectTimeout)
+                    socket
+                } catch (failure: Exception) {
+                    runCatching { socket.close() }
+                    throw failure
                 }
             }
 
@@ -107,20 +127,19 @@ class RoutedSocketFactory(
                 connectViaSocks5(targetHost, targetPort, proxy, effectiveConnectTimeout)
             }
 
-            ProxyType.HTTP -> {
+            ProxyType.HTTP, ProxyType.HTTPS -> {
                 connectViaHttpTunnel(targetHost, targetPort, proxy, effectiveConnectTimeout)
             }
         }
 
-        if (!useImplicitTls) {
-            return RoutedStream(
-                socket = tcpSocket,
-                source = tcpSocket.inputStream.source().buffer(),
-                sink = tcpSocket.outputStream.sink().buffer()
-            )
-        }
-
         return try {
+            if (!useImplicitTls) {
+                return RoutedStream(
+                    socket = tcpSocket,
+                    source = tcpSocket.inputStream.source().buffer(),
+                    sink = tcpSocket.outputStream.sink().buffer()
+                )
+            }
             val sslFactory = SSLSocketFactory.getDefault() as SSLSocketFactory
             val sslSocket = sslFactory.createSocket(tcpSocket, targetHost, targetPort, true) as SSLSocket
             sslSocket.soTimeout = readTimeoutMs
@@ -245,15 +264,22 @@ class RoutedSocketFactory(
         proxy: ProxyConfig,
         effectiveConnectTimeoutMs: Int
     ): Socket {
-        val socket = Socket()
+        var socket = Socket()
         try {
             socket.soTimeout = readTimeoutMs
             socket.connect(InetSocketAddress(proxy.host, proxy.port), effectiveConnectTimeoutMs)
+            if (proxy.type == ProxyType.HTTPS) {
+                val tls = proxyTls().createSocket(socket, proxy.host, proxy.port, true) as SSLSocket
+                socket = tls
+                tls.soTimeout = readTimeoutMs
+                tls.startVerifiedHandshake()
+            }
             val out = socket.outputStream
             val input = socket.inputStream
+            val host = if (':' in targetHost && !targetHost.startsWith('[')) "[$targetHost]" else targetHost
             val reqBuilder = StringBuilder()
-                .append("CONNECT ").append(targetHost).append(':').append(targetPort).append(" HTTP/1.1\r\n")
-                .append("Host: ").append(targetHost).append(':').append(targetPort).append("\r\n")
+                .append("CONNECT $host:$targetPort HTTP/1.1\r\n")
+                .append("Host: $host:$targetPort\r\n")
             if (!proxy.username.isNullOrEmpty()) {
                 val creds = "${proxy.username}:${proxy.password.orEmpty()}"
                 val token = Base64.getEncoder().encodeToString(creds.toByteArray(StandardCharsets.UTF_8))
@@ -290,7 +316,7 @@ class RoutedSocketFactory(
                 .orEmpty()
             val code = statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
             if (code !in 200..299) {
-                throw ProxyConnectionException("HTTP 代理隧道建立失败: $statusLine")
+                throw ProxyConnectionException("代理隧道建立失败（HTTP $code）")
             }
             return socket
         } catch (e: ProxyConnectionException) {
@@ -298,7 +324,7 @@ class RoutedSocketFactory(
             throw e
         } catch (e: Exception) {
             runCatching { socket.close() }
-            throw ProxyConnectionException("HTTP 代理连接失败 (${proxy.bucketIdentity}): ${e.message}", e)
+            throw ProxyConnectionException("代理连接失败 (${proxy.bucketIdentity}): ${e.message}", e)
         }
     }
 

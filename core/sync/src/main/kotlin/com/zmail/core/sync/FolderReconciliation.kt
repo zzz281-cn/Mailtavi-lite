@@ -5,6 +5,12 @@ import com.zmail.core.model.SyncWindow
 import com.zmail.core.storage.FolderEntity
 import com.zmail.core.storage.MessageSyncRef
 
+/** Keep the discovery deadline independent of frequent header polls. */
+internal fun shouldDiscoverFolders(lastPull: Long, now: Long): Boolean {
+    val day = 24L * 60 * 60 * 1000
+    return lastPull <= 0 || lastPull > now || lastPull / day != now / day
+}
+
 // Only IMAP sync results contain UIDs suitable for BODY.PEEK, including Outlook XOAUTH2.
 internal fun FolderSyncOutcome.hasImapUids() =
     window == SyncWindow.IMAP_FULL || window == SyncWindow.IMAP_INCREMENTAL
@@ -26,8 +32,13 @@ internal fun FolderEntity.afterSync(result: FolderSyncOutcome, now: Long) = copy
 )
 
 internal fun FolderSyncOutcome.vanishedIds(local: List<MessageSyncRef>): List<Long> {
-    if (!coversWindow() || headers.isEmpty()) return emptyList()
+    if (!coversWindow()) return emptyList()
     val fetched = headers.mapTo(hashSetOf()) { it.uid }
+    if (coversEntireFolder) {
+        check(fetched.size == totalCount && headers.size == totalCount) { "邮件列表不完整，请重新同步" }
+        return local.filterNot { it.uid in fetched }.map { it.id }
+    }
+    if (headers.isEmpty()) return emptyList()
     val minUid = headers.minOf { it.uid }
     val minDate = headers.minOf { it.dateUtc }
     return local.filter { row ->

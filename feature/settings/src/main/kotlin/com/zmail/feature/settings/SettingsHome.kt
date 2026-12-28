@@ -1,5 +1,6 @@
 package com.zmail.feature.settings
 
+import com.zmail.core.model.formatMailSize
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -8,6 +9,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ScheduleSend
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,7 +17,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.em
 import com.zmail.core.designsystem.*
 import com.zmail.core.storage.ZmailSettingsSnapshot
 
@@ -71,7 +73,7 @@ internal fun SettingsHome(
                     val (icon, tint, value) = when (page) {
                         PrefPage.APPEARANCE -> Triple(Icons.Rounded.Palette, c.indigo, settings.themeMode.displayName)
                         PrefPage.COMPOSING -> Triple(
-                            Icons.Rounded.ScheduleSend,
+                            Icons.AutoMirrored.Rounded.ScheduleSend,
                             c.primary,
                             if (settings.undoSendWindowSeconds <= 0) "关闭" else "${settings.undoSendWindowSeconds} 秒"
                         )
@@ -80,7 +82,7 @@ internal fun SettingsHome(
                         PrefPage.LOCK -> Triple(Icons.Rounded.Lock, c.emerald, if (settings.appLockEnabled) "已开启" else "未开启")
                         PrefPage.IMAGES -> Triple(Icons.Rounded.Image, c.amber, settings.remoteImagePolicy.displayName)
                         PrefPage.NETWORK -> Triple(Icons.Rounded.Public, c.primary, if (settings.globalProxyUrl.isBlank()) "默认直连" else "已配置代理")
-                        PrefPage.STORAGE -> Triple(Icons.Rounded.Storage, c.indigo, android.text.format.Formatter.formatFileSize(LocalContext.current, cacheBytes))
+                        PrefPage.STORAGE -> Triple(Icons.Rounded.Storage, c.indigo, formatMailSize(cacheBytes))
                         PrefPage.BACKUP -> Triple(Icons.Rounded.CloudUpload, c.emerald, "本地 / WebDAV")
                         PrefPage.RULES -> Triple(Icons.AutoMirrored.Rounded.AltRoute, c.primary, "")
                         PrefPage.TEMP -> Triple(Icons.Rounded.Timer, c.rose, "")
@@ -106,7 +108,7 @@ internal fun ReaderSize(zoom: Int, change: (Int) -> Unit) {
             Text("预览  ·  $zoom%", color = c.primary, style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.height(8.dp))
             Text("周末的读书会改在下午三点，记得带上你最喜欢的那本书。", color = c.inkPrimary,
-                fontSize = (16 * zoom / 100f).sp, lineHeight = (25 * zoom / 100f).sp)
+                fontSize = mailBodyTextSize(zoom), lineHeight = 1.65.em)
         }
     }
 }

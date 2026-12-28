@@ -24,7 +24,7 @@ import javax.net.SocketFactory
  * Builds OkHttpClient instances strictly enforcing Fail-Closed proxy routing:
  * - DIRECT: direct connection
  * - HTTP: locked HTTP proxy with Basic auth (never falls back to direct)
- * - SOCKS5 / SOCKS5H: custom SocketFactory routing directly through RoutedSocketFactory
+ * - HTTPS / SOCKS5 / SOCKS5H: the socket factory owns the tunnel and any outer TLS layer
  *   (SOCKS5H uses a placeholder DNS entry so DNS resolves remotely via ATYP=0x03).
  */
 object RoutedOkHttpFactory {
@@ -97,28 +97,30 @@ object RoutedOkHttpFactory {
                 }
             }
 
-            ProxyType.SOCKS5, ProxyType.SOCKS5H -> {
+            ProxyType.SOCKS5, ProxyType.SOCKS5H, ProxyType.HTTPS -> {
+                // Route through exactly one configured tunnel, even on Wi-Fi with a system proxy.
+                builder.proxy(Proxy.NO_PROXY)
                 builder.dns(object : Dns {
                     override fun lookup(hostname: String): List<InetAddress> =
-                        if (proxy.type == ProxyType.SOCKS5H) {
-                            // Defer DNS resolution to the SOCKS5H proxy (ATYP=0x03)
+                        if (proxy.type != ProxyType.SOCKS5) {
+                            // The tunnel endpoint resolves the destination name.
                             listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
                         } else {
                             Dns.SYSTEM.lookup(hostname)
                         }
                 })
-                builder.socketFactory(SocksRoutedSocketFactory(proxy, socketFactory))
+                builder.socketFactory(TunnelSocketFactory(proxy, socketFactory))
             }
         }
 
         return builder.build()
     }
 
-    private class SocksRoutedSocketFactory(
+    private class TunnelSocketFactory(
         private val proxy: ProxyConfig,
         private val routedFactory: RoutedSocketFactory
     ) : SocketFactory() {
-        override fun createSocket(): Socket = DelegatingSocksSocket(proxy, routedFactory)
+        override fun createSocket(): Socket = DelegatingTunnelSocket(proxy, routedFactory)
 
         override fun createSocket(host: String, port: Int): Socket =
             routedFactory.openTcp(host, port, proxy, useImplicitTls = false).socket
@@ -133,7 +135,7 @@ object RoutedOkHttpFactory {
             createSocket(address, port)
     }
 
-    private class DelegatingSocksSocket(
+    private class DelegatingTunnelSocket(
         private val proxy: ProxyConfig,
         private val routedFactory: RoutedSocketFactory
     ) : Socket() {

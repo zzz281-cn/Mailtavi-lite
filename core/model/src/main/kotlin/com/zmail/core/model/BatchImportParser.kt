@@ -41,7 +41,8 @@ object BatchImportParser {
     fun parseSingleOutlookLine(raw: String, delimiter: String = "----"): ImportedAccountDraft? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || delimiter !in trimmed) return null
-        val draft = parse(trimmed, delimiter).parsed.firstOrNull() ?: return null
+        if ('\n' in trimmed || '\r' in trimmed) return null
+        val draft = parse(trimmed, delimiter).parsed.singleOrNull() ?: return null
         return draft.takeIf { it.protocol == MailProtocol.OUTLOOK_GRAPH && !it.refreshToken.isNullOrBlank() }
     }
 

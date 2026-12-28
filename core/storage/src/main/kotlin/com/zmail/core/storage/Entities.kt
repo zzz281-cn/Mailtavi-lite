@@ -203,6 +203,9 @@ data class FolderEntity(
         Index(value = ["account_id", "folder_id", "date_utc"]),
         Index(value = ["folder_id"]),
         Index(value = ["is_local_deleted", "is_local_archived", "date_utc"]),
+        // Keep the date index for the feed. This covers both tier totals and per-account counts.
+        Index(name = "index_messages_unread_mailbox",
+            value = ["is_seen", "is_local_deleted", "is_local_archived", "account_id", "folder_id"]),
         Index(value = ["account_id", "conversation_id"]),
         Index(value = ["account_id", "is_starred", "date_utc"]),
         Index(value = ["body_state"])
@@ -379,11 +382,46 @@ data class GroupWithCount(
     @ColumnInfo(name = "unread_count") val unreadCount: Int = 0
 )
 
+data class CachedBodyKeys(
+    val id: Long,
+    @ColumnInfo(name = "body_plain_blob") val plain: String?,
+    @ColumnInfo(name = "body_html_blob") val html: String?
+)
+
+data class ConversationItem(
+    val id: Long,
+    @ColumnInfo(name = "from_addr") val fromAddr: String,
+    @ColumnInfo(name = "from_name") val fromName: String,
+    @ColumnInfo(name = "is_starred") val isStarred: Boolean
+)
+
+data class MessageSearchHeader(
+    val id: Long,
+    val subject: String,
+    @ColumnInfo(name = "from_name") val fromName: String,
+    @ColumnInfo(name = "from_addr") val fromAddr: String,
+    @ColumnInfo(name = "preview_text") val preview: String,
+    @ColumnInfo(name = "indexed_tokens") val indexedTokens: String?
+)
+
 data class MessageSyncRef(
     val id: Long,
     val uid: Long,
     @ColumnInfo(name = "date_utc") val dateUtc: Long
 )
+
+/** Folder and account filters include the group itself, even if the tree is still loading. */
+fun List<GroupWithCount>.descendantGroupIds(rootId: Long): List<Long> {
+    val children = groupBy { it.parentId }
+    val visited = linkedSetOf<Long>()
+    val pending = ArrayDeque<Long>()
+    pending.add(rootId)
+    while (pending.isNotEmpty()) {
+        val id = pending.removeFirst()
+        if (visited.add(id)) children[id]?.forEach { pending.add(it.id) }
+    }
+    return visited.toList()
+}
 
 data class AccountCategoryCounts(
     val total: Int = 0,

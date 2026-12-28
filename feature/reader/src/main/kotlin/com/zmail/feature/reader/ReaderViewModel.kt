@@ -3,11 +3,11 @@ package com.zmail.feature.reader
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.zmail.core.model.BodyState
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.storage.AppPreferences
-import com.zmail.core.storage.AttachmentEntity
 import com.zmail.core.storage.BlobStore
-import com.zmail.core.storage.MessageEntity
+import com.zmail.core.storage.ConversationItem
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.LoadedReaderPayload
 import com.zmail.core.sync.TieredSyncCoordinator
@@ -20,19 +20,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 sealed interface ReaderUiState {
     data object Loading : ReaderUiState
-    data class Loaded(val payload: LoadedReaderPayload) : ReaderUiState
+    data class Loaded(val payload: LoadedReaderPayload, val retryingAttachments: Boolean = false) : ReaderUiState
     data class Error(val message: String) : ReaderUiState
 }
 
@@ -57,8 +57,15 @@ class ReaderViewModel @Inject constructor(
     private val _state = MutableStateFlow<ReaderUiState>(ReaderUiState.Loading)
     val state: StateFlow<ReaderUiState> = _state.asStateFlow()
 
-    private val _threadMessages = MutableStateFlow<List<MessageEntity>>(emptyList())
-    val threadMessages: StateFlow<List<MessageEntity>> = _threadMessages.asStateFlow()
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice = _notice.asStateFlow()
+
+    fun consumeNotice() {
+        _notice.value = null
+    }
+
+    private val _threadMessages = MutableStateFlow<List<ConversationItem>>(emptyList())
+    val threadMessages: StateFlow<List<ConversationItem>> = _threadMessages.asStateFlow()
 
     val readerTextZoom: StateFlow<Int> = appPreferences.settingsFlow
         .map { it.readerTextZoom }
@@ -78,6 +85,8 @@ class ReaderViewModel @Inject constructor(
 
     fun switchToMessage(id: Long) {
         if (id <= 0L || id == activeMessageId.value) return
+        threadJob?.cancel()
+        _threadMessages.value = emptyList()
         activeMessageId.value = id
         load(forceAllowRemoteImages = false)
     }
@@ -96,29 +105,38 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun load(forceAllowRemoteImages: Boolean) {
+    fun load(
+        forceAllowRemoteImages: Boolean,
+        retryAttachments: Boolean = false
+    ) {
         val targetId = activeMessageId.value
         if (targetId <= 0L) {
             _state.value = ReaderUiState.Error("无效邮件 ID")
             return
         }
+        val previous = (_state.value as? ReaderUiState.Loaded)?.takeIf {
+            retryAttachments && it.payload.message.id == targetId
+        }
+        if (previous?.retryingAttachments == true) return
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            _state.value = ReaderUiState.Loading
+            _state.value = previous?.copy(retryingAttachments = true) ?: ReaderUiState.Loading
             try {
-                val payload = syncCoordinator.loadMessageForReader(targetId, forceAllowRemoteImages)
+                val payload = syncCoordinator.loadMessageForReader(targetId, forceAllowRemoteImages, retryAttachments)
                 activeToken?.let { if (it != payload.bodyToken) bodyTokenStore.remove(it) }
                 activeToken = payload.bodyToken
-                if (!payload.message.isSeen) {
-                    writebackCoordinator.enqueueSetSeen(payload.message.accountId, targetId, true)
-                }
                 _state.value = ReaderUiState.Loaded(payload)
+                if (retryAttachments) {
+                    _notice.value = if (payload.message.bodyState == BodyState.PARTIAL.name)
+                        "部分附件仍未下载，已保留可用内容" else "附件已重新加载"
+                }
                 val convId = payload.message.conversationId
                 if (!convId.isNullOrBlank()) {
                     threadJob?.cancel()
                     threadJob = viewModelScope.launch {
                         database.messageDao()
                             .observeConversationMessages(payload.message.accountId, convId)
+                            .distinctUntilChanged()
                             .collect { list ->
                                 _threadMessages.value = list
                                 // A split-pane list can change flags while this reader stays open.
@@ -136,39 +154,51 @@ class ReaderViewModel @Inject constructor(
                     threadJob?.cancel()
                     _threadMessages.value = emptyList()
                 }
+                // A failed local flag update must not hide a successfully loaded body.
+                if (!payload.message.isSeen && !retryAttachments) {
+                    saveFlag(targetId) {
+                        writebackCoordinator.enqueueSetSeen(payload.message.accountId, targetId, true)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.value = ReaderUiState.Error(formatReaderLoadError(e.message))
+                if (previous != null) {
+                    val current = _state.value as? ReaderUiState.Loaded
+                    _state.value = current?.copy(retryingAttachments = false) ?: previous
+                    _notice.value = "附件重试失败，已保留原有正文和附件"
+                } else {
+                    _state.value = ReaderUiState.Error(formatReaderLoadError(e.message))
+                }
             }
         }
     }
 
-    suspend fun exportAttachmentToCache(cacheDir: File, attachment: AttachmentEntity): File? =
-        withContext(Dispatchers.IO) {
-            val bytes = blobStore.read(attachment.blobKey) ?: return@withContext null
-            val outDir = File(cacheDir, "shared_attachments/${attachment.id}").apply { mkdirs() }
-            val file = File(outDir, attachmentName(attachment.filename, attachment.id))
-            val outCanonical = outDir.canonicalPath + File.separator
-            if (!file.canonicalPath.startsWith(outCanonical)) return@withContext null
-            file.writeBytes(bytes)
-            file
-        }
-
     suspend fun saveAttachment(key: String, destination: () -> java.io.OutputStream?) =
-        withContext(Dispatchers.IO) {
-            val source = blobStore.fileFor(key)?.takeIf { it.isFile } ?: return@withContext false
-            source.inputStream().use { input ->
-                destination()?.use { input.copyTo(it) } ?: return@withContext false
-            }
-            true
+        withContext(Dispatchers.IO) { blobStore.copyTo(key, destination) }
+
+    private suspend fun saveFlag(messageId: Long, change: suspend () -> Int): Boolean {
+        val result = try {
+            change()
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
         }
+        if (activeMessageId.value != messageId) return false
+        if (result == 1) return true
+        _notice.value = if (result == 0) "邮件已移动或删除，请刷新列表" else "邮件标记未保存，请重试"
+        return false
+    }
 
     fun toggleStar() {
         val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
         viewModelScope.launch {
             val newStar = !current.isStarred
-            writebackCoordinator.enqueueSetStarred(current.accountId, current.id, newStar)
+            val saved = saveFlag(current.id) {
+                writebackCoordinator.enqueueSetStarred(current.accountId, current.id, newStar)
+            }
+            if (!saved) return@launch
             val loaded = _state.value as? ReaderUiState.Loaded ?: return@launch
             if (loaded.payload.message.id != current.id) return@launch
             val updated = loaded.payload.message.copy(isStarred = newStar)
@@ -179,8 +209,10 @@ class ReaderViewModel @Inject constructor(
     fun markUnread(onDone: () -> Unit) {
         val current = (_state.value as? ReaderUiState.Loaded)?.payload?.message ?: return
         viewModelScope.launch {
-            writebackCoordinator.enqueueSetSeen(current.accountId, current.id, false)
-            onDone()
+            val saved = saveFlag(current.id) {
+                writebackCoordinator.enqueueSetSeen(current.accountId, current.id, false)
+            }
+            if (saved) onDone()
         }
     }
 

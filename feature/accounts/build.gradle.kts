@@ -49,5 +49,6 @@ dependencies {
     implementation(libs.hilt.android)
     implementation(libs.androidx.activity.compose)
     testImplementation(libs.junit)
+    testImplementation(libs.kotlinx.coroutines.test)
     ksp(libs.hilt.compiler)
 }

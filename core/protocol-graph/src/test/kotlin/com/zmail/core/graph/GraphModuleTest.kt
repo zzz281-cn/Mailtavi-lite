@@ -218,11 +218,11 @@ class GraphModuleTest {
     }
 
     @Test
-    fun `graph sendMail returns Unknown on abrupt disconnect and non-retryable Failed on 400`() = runTest {
+    fun `graph sendMail distinguishes rejection cooldown and ambiguous delivery`() = runTest {
         val server = ServerSocket(0)
         var call = 0
         val t = thread {
-            repeat(2) {
+            repeat(4) {
                 server.accept().use { sock ->
                     val r = BufferedReader(InputStreamReader(sock.getInputStream()))
                     var len = 0
@@ -240,7 +240,12 @@ class GraphModuleTest {
                     }
                     val body = """{"error":{"code":"ErrorInvalidRecipients","message":"bad"}}"""
                     val w = OutputStreamWriter(sock.getOutputStream())
-                    w.write("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
+                    val status = when (call) {
+                        2 -> "400 Bad Request"
+                        3 -> "504 Gateway Timeout"
+                        else -> "429 Too Many Requests"
+                    }
+                    w.write("HTTP/1.1 $status\r\nRetry-After: 120\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body")
                     w.flush()
                 }
             }
@@ -254,11 +259,15 @@ class GraphModuleTest {
         )
         val unknownOutcome = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
         val failedOutcome = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
+        val timeout = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
+        val limited = graph.sendMail("tok", ProxyConfig.DIRECT, msg)
         t.join(2000)
         server.close()
 
         assertTrue("Expected Unknown on drop, got $unknownOutcome", unknownOutcome is SendOutcome.Unknown)
         assertTrue("Expected Failed on 400, got $failedOutcome", failedOutcome is SendOutcome.Failed)
         assertFalse((failedOutcome as SendOutcome.Failed).retryable)
+        assertTrue(timeout is SendOutcome.Unknown)
+        assertTrue(limited is SendOutcome.Failed && limited.retryable && limited.retryAfterMs == 120_000L)
     }
 }

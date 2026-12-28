@@ -106,11 +106,13 @@ fun AppLockOverlay(
                 activity.mainExecutor,
                 object : BiometricPrompt.AuthenticationCallback() {
                     override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+                        if (activeBioSignal !== signal || signal.isCanceled) return
                         activeBioSignal = null
                         onUnlocked()
                     }
                     override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                        if (activeBioSignal === signal) activeBioSignal = null
+                        if (activeBioSignal !== signal) return
+                        activeBioSignal = null
                         if (errorCode != BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED &&
                             errorCode != BiometricPrompt.BIOMETRIC_ERROR_CANCELED
                         ) {

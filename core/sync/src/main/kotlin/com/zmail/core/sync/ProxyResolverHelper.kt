@@ -3,6 +3,7 @@ package com.zmail.core.sync
 import com.zmail.core.model.AccountStatus
 import com.zmail.core.model.MailAccount
 import com.zmail.core.model.MailProtocol
+import com.zmail.core.model.PreferredChannel
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.SyncTier
 import com.zmail.core.network.ProxyTemplateResolver
@@ -35,7 +36,7 @@ class ProxyResolverHelper @Inject constructor(
                 depth++
             }
         }
-        val globalProxy = cachedGlobalProxy ?: appPreferences.snapshot().globalProxyUrl
+        val globalProxy = if (cachedGroups != null) cachedGlobalProxy else appPreferences.snapshot().globalProxyUrl
         return ProxyTemplateResolver.resolveProxyUrl(
             email = email,
             accountProxyOverride = accountOverride,
@@ -62,8 +63,10 @@ internal fun AccountEntity.toDomainAccount(): MailAccount = MailAccount(
     smtpPort = smtpPort,
     smtpUseTls = smtpUseTls,
     clientId = clientId,
+    preferredChannel = runCatching { PreferredChannel.valueOf(preferredChannel) }.getOrDefault(PreferredChannel.AUTO),
     remarks = remarks,
     unreadCount = unreadCount,
     lastSyncError = lastSyncError,
-    rtExpiresAt = rtExpiresAt
+    rtExpiresAt = rtExpiresAt,
+    scopeMode = scopeMode
 )

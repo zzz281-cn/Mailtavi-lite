@@ -46,6 +46,7 @@ object ProxyFormCodec {
             ProxyType.SOCKS5H -> "socks5h"
             ProxyType.SOCKS5 -> "socks5"
             ProxyType.HTTP -> "http"
+            ProxyType.HTTPS -> "https"
             ProxyType.DIRECT -> error("unreachable")
         }
 

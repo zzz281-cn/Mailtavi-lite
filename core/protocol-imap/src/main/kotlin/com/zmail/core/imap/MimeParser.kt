@@ -1,5 +1,6 @@
 package com.zmail.core.imap
 
+import com.zmail.core.model.mailPreview
 import com.zmail.core.model.AttachmentPart
 import com.zmail.core.model.FetchedMessageBody
 import com.zmail.core.model.MailAddress
@@ -130,8 +131,7 @@ object MimeParser {
                 .replace("&nbsp;", " ", ignoreCase = true)
                 .replace("&amp;", "&", ignoreCase = true)
         }
-        val cleaned = text.replace(Regex("\\s+"), " ").trim()
-        return if (cleaned.length > maxChars) cleaned.take(maxChars) + "…" else cleaned
+        return mailPreview(text, maxChars, ellipsis = true)
     }
 
     private fun collectParts(

@@ -7,7 +7,7 @@
 面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
-  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.2"><img alt="Release 0.5.2" src="https://img.shields.io/badge/release-0.5.2-237A57?style=flat-square"></a>
+  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.3"><img alt="Release 0.5.3" src="https://img.shields.io/badge/release-0.5.3-237A57?style=flat-square"></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-2563EB?style=flat-square">
   <img alt="Kotlin 2.1.21" src="https://img.shields.io/badge/Kotlin-2.1.21-7541CB?style=flat-square">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-1D4ED8?style=flat-square">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#快速上手">快速上手</a> ·
-  <a href="#052-新变化">0.5.2 新变化</a> ·
+  <a href="#053-新变化">0.5.3 新变化</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能清单">功能清单</a> ·
   <a href="#隐私与备份">隐私与备份</a> ·
@@ -40,7 +40,7 @@
 
 | | 特性 | 说明 |
 | :---: | --- | --- |
-| **📥** | **主要邮箱聚合，分层管理** | 只有 **P0 主要** 邮箱会汇入统一收件箱。P1/P2 以及项目、订阅、备用账号按分组和标签归档，重要邮件不会被大量通知淹没。 |
+| **📥** | **主要邮箱聚合，分层管理** | 收件箱可在「全部」「主要邮箱」「活跃邮箱」间切换。全部包含 P0 和 P1，后台周期同步仅拉取 P0。P2 冷备邮箱可从邮箱库单独打开。 |
 | **📱** | **手机与平板自适应** | 依据当前窗口宽高与系统字体动态调整栏数，手机单栏轻量高效，平板横屏三栏并行浏览列表与正文。 |
 | **🛡️** | **可靠发送，安全隔离** | 可配置发送前撤销窗口（关闭 / 5 / 10 / 30 秒，默认 5 秒）、退避重试与 `UNKNOWN` 重复投递保护；HTML 邮件禁脚本隔离渲染。 |
 | **🔐** | **纯端侧直连，零 AI** | 无中转服务器，不上传邮件正文做云端分析；Tink + Keystore 保护本地凭据，三级代理遵循 Fail-Closed 策略。 |
@@ -48,10 +48,10 @@
 
 ## 快速上手
 
-**[下载 Mailtavi lite 0.5.2 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.2/Mailtavi-lite-0.5.2.apk)** · [v0.5.2 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.2) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.2/Mailtavi-lite-0.5.2.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.3 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.3/Mailtavi-lite-0.5.3.apk)** · [v0.5.3 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.3) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.3/Mailtavi-lite-0.5.3.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
 
 > [!IMPORTANT]
-> **`0.5.2`（`versionCode = 7`）与 `0.5.0`、`0.5.1` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** 旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装。从旧预览版升级前，请先导出 `.zmailbak`，按需勾选密码和 Refresh Token。**备份不包含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**，请提前另存重要附件、草稿和待发邮件，再卸载旧版、安装 `0.5.2` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
+> **`0.5.3`（`versionCode = 8`）与 `0.5.0`–`0.5.2` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** 本地数据库将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.3` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
 
 1. **添加邮箱**：打开「邮箱库」，点击右下角 `+` →「添加单个账号」，选择服务商并填入授权信息，测试连接通过后保存。
 2. **设置主要账号**：把常用邮箱设为 **P0 主要**，回到「收件箱」下拉刷新即可统一收信。其他账号随时可以从邮箱库打开。
@@ -59,13 +59,14 @@
 4. **按需配置隐私与同步**：在「设置」中调整外观主题、后台同步、通知权限、应用锁和外部图片加载策略。
 5. **以后的升级**：在「设置 → 关于与升级 → 检查更新」中直接获取 GitHub 上的最新正式版，不需要再手动下载 APK。
 
-## 0.5.2 新变化
+## 0.5.3 新变化
 
-- **应用内一键升级**：更新源留空时默认检查 GitHub Releases。优先使用 Release 自带的 SHA-256 摘要，没有摘要时读取 `.sha256` 文件。下载时最多跟随 5 次 HTTPS 重定向，每次都会检查，禁止降级到 HTTP。
-- **分组与标签重新设计**：最多支持三级父子分组，每一级都能设置代理模板并继承上级设置。新增彩色标签，可以新建、改名、换色和删除。别名、标签和备注合并到同一个面板中编辑。
-- **弹窗体验**：写信、邮件规则等底部抽屉改为居中弹窗，平板和横屏下不会再铺满整屏，弹出键盘时会自动让开。
+- **同步、写回与发件内核重构**：新增 `RefreshScheduler`、`FolderHeaderStore`、`WritebackStore`、`OutboxDelivery` 与 `OutlookSessionStore`；支持 IMAP `STATUS` 快速跳过、`UIDVALIDITY` 校验、单封与批量删除 5 秒按队列行撤销、SMTP 流式发件、Graph `429` 冷却退避与 `502/504` 防重发保护；编辑其他字段不再覆盖后台已轮换凭据。详情见[同步与发件设计](docs/mail-sync.md)。
+- **大邮件量分页、中文搜索与 Room v10**：新增 `index_messages_unread_mailbox` 复合索引与单次概览统计 `observeInboxOverview`；`MessagePageSource` 支持 2 万封级列表分页与删除重载；修复中文单字在双字词末尾的检索漏召回，邮箱库搜索增加 250ms 防抖。
+- **手机阅读、大字号与切页体验**：重构 `ReaderLayout`、`MailBodyView` 与 `MailTypography`，兼容 Android 14+ 非线性大字号缩放、WebView 慢载提示与失效重载；`HomeTabs` 仅测量渲染当前页并保留 5 秒最近访问状态，切页更流畅。
+- **HTTPS 代理安全、应用锁与缓存治理**：新增独立 `HTTPS` 代理协议（先校验证书和主机名再建连，绝不降级）；应用锁支持后台单调时钟超时与解锁后延后处理通知/OAuth 回调；`BlobEviction` 调低配额立即回收并保护主要邮箱/草稿/发件队列，`MailAttachmentProvider` 仅授予单附件临时只读权限。
 
-完整说明见 [v0.5.2 发布页](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.2)。
+完整说明见 [v0.5.3 发布页](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.3)。
 
 ### 支持的邮箱接入
 
@@ -111,7 +112,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
 
 | 模块 | 核心能力 |
 | --- | --- |
-| **收件箱** | 聚合 P0 邮件，按账号/分组切换；搜索主题、发件人与正文关键词；快速筛选未读、验证码与星标邮件 |
+| **收件箱** | 聚合 P0 和 P1 邮件，可切换层级、单个邮箱或分组。支持搜索主题、发件人与正文关键词（含中文单字召回），快速筛选未读、验证码与星标，支持 5 秒撤销删除 |
 | **阅读** | 同会话切换、发件详情与附件预览；自动识别验证码一键复制；安全隔离 HTML 正文，支持可信图片发件人/域名白名单 |
 | **写信** | 切换发件账号，收件人建议，抄送与附件管理，本地自动保存草稿；可配置发送前撤销窗口（关闭 / 5 / 10 / 30 秒，默认 5 秒） |
 | **邮箱库** | P0 主要 / P1 活跃 / P2 冷备分层管理；三级父子分组和代理继承，彩色标签，别名、标签和备注在同一面板编辑；批量同步、改分层、移分组、打标签和配置代理 |
@@ -119,7 +120,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
 | **规则引擎** | 纯本地规则（零 AI），按账号、发件人、主题或验证码触发 Telegram、Webhook 或防循环自动转发 |
 | **临时邮箱** | 内置接入 GPTMail、DuckMail 或自建 Cloudflare Temp Email Worker，一键生成地址并自动提取验证码 |
 | **外观与偏好** | 浅色（Porcelain）、深色（Obsidian）与跟随系统主题；多档正文字号与远程图片策略 |
-| **网络与备份** | 账号 / 分组 / 全局三级 Fail-Closed 代理，缓存配额管理；本地 `.zmailbak` 与 WebDAV 加密备份恢复 |
+| **网络与备份** | 账号 / 分组 / 全局三级 Fail-Closed 代理（含独立 `HTTPS` 代理证书校验），缓存配额管理；本地 `.zmailbak` 与 WebDAV 加密备份恢复 |
 | **应用锁与更新** | 生物识别 + PBKDF2-SHA256 PIN 码锁定与防截屏保护；默认从 GitHub Releases 应用内升级（校验 SHA-256、包名、签名和版本），也支持自定义 HTTPS 清单和本地 APK 安装 |
 
 ### 常见问题
@@ -127,7 +128,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
 <details>
 <summary><b>为什么添加了邮箱，收件箱还是空的？</b></summary>
 
-请先确认该账号的分层是不是 **P0 主要**，再在邮箱库中单独刷新，排查连接错误。**P1 活跃** 和 **P2 冷备** 账号可以在邮箱库中直接打开，不会自动混入主要收件箱。也可以在主页把视图切换到「全部」或「活跃邮箱」。
+先切换到「全部」并检查未读、星标等筛选条件。P2 冷备邮箱请从邮箱库单独打开。若刷新仍为空，请检查邮箱是否已停用，或到维护页查看授权和连接错误。
 
 </details>
 
@@ -154,7 +155,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
 
 ## 隐私与备份
 
-- **本地数据加密**：使用 Room（`0.5.x` 为 `v8`）存储结构化数据，使用 Android Keystore + Tink 保护账号凭据、邮件规则密钥及（`0.3.0` 起）临时邮箱令牌；支持生物识别/PIN 应用锁。
+- **本地数据保护**：使用 Room v10（`0.5.3` 起）存储结构化数据，使用 Android Keystore + Tink 保护账号凭据、邮件规则密钥和临时邮箱令牌。正文和附件缓存在应用私有目录，支持生物识别和 PIN 应用锁。
 - **远程内容防护**：默认拦截外部追踪图片，仅对用户允许或加入白名单的发件人/域名经代理加载。
 - **外发边界提示**：启用 Telegram / Webhook 规则推送、自动转发或第三方临时邮箱时，相关内容会按配置发往目标服务，请先用非敏感邮件测试。
 - **备份范围边界**：`.zmailbak`（`0.3.0` 起使用 `ZMBK v2`，向下兼容读取 `v1`）包含分组、标签、账号配置与别名（可选含密码及 Refresh Token）、可信图片发件人、规则（可选含密钥）与**纯文本草稿**；**不含邮件正文、附件（含草稿附件）、发件/回写队列及临时邮箱**。
@@ -176,11 +177,22 @@ cd Mailtavi-lite
 
 ### 验证与测试
 
+0.5.3 的刷新调度、收件箱分页、中文搜索、手机阅读、缓存回收和队列恢复见[同步与发件设计](docs/mail-sync.md)。配置 HTTPS 代理时请使用与证书匹配的主机名，应用会在发送代理认证信息前校验证书。
+
 ```bash
 ./gradlew testDebugUnitTest :app:lintDebug
 ./gradlew :core:backup:test :core:model:test :core:network:test :core:otp:test :core:protocol-graph:test :core:protocol-imap:test :core:protocol-smtp:test
 ```
 
+设备测试使用独立测试包和虚构数据。连接带系统 WebView 的 Android 模拟器后，可以验证数据库升级、侧栏返回、2 万封邮件的分页与删除、附件只读授权、弱网重试、SMTP 与 IMAP 回环收发，以及阅读页面失效后的重新加载。
+
+本地数据库从 v9 升级到 v10 时会为未读统计增加索引，首次打开耗时取决于本地邮件量。旧版无法直接打开升级后的数据库，测试前请先备份。
+
+```bash
+./gradlew :core:storage:connectedDebugAndroidTest :core:sync:connectedDebugAndroidTest :feature:inbox:connectedDebugAndroidTest :feature:reader:connectedDebugAndroidTest
+```
+
+- **`0.5.3`（`versionCode = 8`）**：**261 项单元测试**（62 套件）全部通过（0 失败 / 0 错误 / 0 跳过）；`:app:lintDebug` **`No issues found.`（0 错误 / 0 警告）**；Debug 与开启 R8 的正式签名 Release APK 构建及 `apksigner` / `zipalign` / `aapt2` 校验均通过。
 - **`0.5.2`（`versionCode = 7`）**：**176 项单元测试**（37 套件，含 GitHub Releases 解析、重定向校验与 `.sha256` 回退测试）全部通过；`:app:lintDebug` **0 错误 / 0 警告**；Debug 与 R8 Release 构建及正式签名校验通过。
 - **`0.5.0`（`versionCode = 5`）**：**153 项单元测试**（32 套件，含 `UndoSendGuardTest` 确定性竞态测试）、**13 项 API 34 只读模拟器仪器测试**（覆盖 Room `v7→8` / `1→8` 迁移与 FTS4、`OutboxDaoBackoffTest`、`OutboxStartupRecoveryTest`、`BackupCoordinator` 往返与 `v1` 兼容、真实 `TinkCredentialVault` + Keystore）全部通过；`:app:lintDebug` **0 错误 / 0 警告**；Debug 与 R8 Release 构建通过。详见[0.5.0 回归报告](docs/0.5.0-regression.md)。
 - **历史验证记录**：[0.4.0 回归报告](docs/0.4.0-regression.md)（152 单测 / 11 仪器测试）· [0.3.0 回归报告](docs/0.3.0-regression.md)（145 单测 / 8 仪器测试）· `0.1.0`（111 单测）。实体平板、真实邮箱服务商账号与深度休眠后台唤醒仍待更多实机反馈。

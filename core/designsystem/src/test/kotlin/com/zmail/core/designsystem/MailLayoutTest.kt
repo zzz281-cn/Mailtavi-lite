@@ -20,6 +20,16 @@ class MailLayoutTest {
         assertFalse(MailLayout(1024, 460).dualEditor)
     }
 
+    @Test fun composeDoesNotOverlayTheListOnSmallPhonesOrDuplicateTheRail() {
+        val phone = MailLayout(390, 866)
+        assertFalse(phone.toolbarCompose || phone.compactInboxBar)
+        assertTrue(MailLayout(320, 720, 1.3f).toolbarCompose)
+        assertTrue(MailLayout(340, 710, 1.7f).shortSearchTitle)
+        assertTrue(MailLayout(390, 866, 1.5f).toolbarCompose)
+        assertTrue(MailLayout(520, 330).toolbarCompose)
+        assertFalse(MailLayout(800, 410, 1.7f).toolbarCompose)
+    }
+
     @Test fun portraitTabletUsesListDetailAndModalFolders() {
         val window = MailLayout(800, 1280)
         assertTrue(window.split && window.dualSettings && window.compactFilters)

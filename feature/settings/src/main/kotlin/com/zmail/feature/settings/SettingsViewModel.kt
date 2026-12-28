@@ -1,5 +1,6 @@
 package com.zmail.feature.settings
 
+import com.zmail.core.model.formatMailSize
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
@@ -7,6 +8,8 @@ import androidx.lifecycle.viewModelScope
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
+import com.zmail.core.backup.MAX_BACKUP_FILE_BYTES
+import com.zmail.core.network.readBoundedBytes
 import com.zmail.core.network.RoutedSocketFactory
 import com.zmail.core.storage.AppLockPinHasher
 import com.zmail.core.storage.AppPreferences
@@ -51,6 +54,8 @@ class SettingsViewModel @Inject constructor(
         .observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val _cacheBusy = MutableStateFlow(false)
+    val cacheBusy = _cacheBusy.asStateFlow()
     private val _cacheBytes = MutableStateFlow(0L)
     val cacheBytes: StateFlow<Long> = _cacheBytes.asStateFlow()
 
@@ -148,10 +153,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun saveQuotaMb(quotaMb: Int) {
-        viewModelScope.launch {
-            preferences.setBlobCacheQuotaMb(quotaMb)
-        }
+    fun saveQuotaMb(quotaMb: Int) = updateCache {
+        preferences.setBlobCacheQuotaMb(quotaMb)
+        val freed = syncCoordinator.enforceBlobQuota()
+        if (freed > 0) "已按新上限释放 ${formatMailSize(freed)}" else null
     }
 
     fun setRemoteImagePolicy(policy: RemoteImagePolicy) {
@@ -233,11 +238,26 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun clearNonP0Cache() {
+    fun clearNonP0Cache() = updateCache {
+        val freed = syncCoordinator.clearNonP0BodyCache()
+        if (freed > 0) "已清理 ${formatMailSize(freed)} 非主要邮箱缓存" else "没有可清理的缓存"
+    }
+
+    private fun updateCache(action: suspend () -> String?) {
+        if (!_cacheBusy.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val freed = syncCoordinator.clearNonP0BodyCache()
-            refreshCacheSize()
-            _message.value = "已清理 %.1f MB 非主要正文缓存".format(freed / (1024.0 * 1024.0))
+            try {
+                val detail = action()
+                _cacheBytes.value = withContext(Dispatchers.IO) { blobStore.totalBytes() }
+                if (detail != null) _message.value = detail
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _message.value = "缓存整理未完成，请稍后重试"
+                refreshCacheSize()
+            } finally {
+                _cacheBusy.value = false
+            }
         }
     }
 
@@ -262,7 +282,7 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    context.contentResolver.openInputStream(uri)?.use { it.readBoundedBytes(MAX_BACKUP_FILE_BYTES) }
                         ?: error("无法读取备份文件")
                 }
                 backupCoordinator.restoreEncryptedBackup(bytes, passphrase)

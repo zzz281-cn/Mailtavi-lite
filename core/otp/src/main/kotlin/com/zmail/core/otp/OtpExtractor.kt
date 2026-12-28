@@ -7,6 +7,9 @@ object OtpExtractor {
     private val CN_KEYWORDS = listOf(
         "验证码", "校验码", "动态码", "安全码", "登录码", "确认码", "一次性密码", "临时密码", "激活码"
     )
+    private val TRADITIONAL = listOf(
+        "驗證碼", "校驗碼", "動態碼", "安全碼", "登入碼", "確認碼", "一次性密碼", "臨時密碼", "啟用碼"
+    )
     private val EN_KEYWORDS = listOf(
         "verification code", "security code", "passcode", "one-time password",
         "one time password", "confirm code", "confirmation code", "login code",
@@ -26,12 +29,21 @@ object OtpExtractor {
     private val YEAR_REGEX = Regex("^(19\\d{2}|20\\d{2})$")
     private val NEGATIVE_CONTEXT_BEFORE = Regex("(?i)(?:order|invoice|ticket|phone|tel|fax|zip|postal|port|price|amount|usd|rmb|cny|订单|单号|金额|电话|手机|邮编|端口|￥|\\$)\\s*[:：#]?\\s*$")
 
+    fun forList(stored: String?, subject: String?, preview: String?): String? =
+        stored?.takeIf { it.isNotBlank() } ?: extract(subject, preview)
+
     fun extract(subject: String?, bodyText: String?): String? {
-        val combined = buildString {
+        var combined = buildString {
             if (!subject.isNullOrBlank()) append(subject).append('\n')
             if (!bodyText.isNullOrBlank()) append(bodyText.take(6000))
         }.trim()
         if (combined.isEmpty()) return null
+        if ('碼' in combined) {
+            TRADITIONAL.forEachIndexed { index, keyword ->
+                combined = combined.replace(keyword, CN_KEYWORDS[index])
+            }
+            combined = combined.replace("登錄碼", "登录码").replace("為", "为")
+        }
 
         for (pattern in DIRECT_PATTERNS) {
             val match = pattern.find(combined) ?: continue

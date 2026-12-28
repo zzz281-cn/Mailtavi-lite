@@ -29,6 +29,13 @@ class ImapModuleTest {
         assertEquals(original, ModifiedUtf7.decode(encoded))
     }
 
+    @Test fun junkFolderNames() {
+        for (name in listOf("Junk Email", "[Gmail]/Spam", "垃圾郵件", "Spam")) {
+            val line = """* LIST (\HasNoChildren) "/" "${ModifiedUtf7.encode(name)}""""
+            assertEquals(FolderRole.JUNK, ImapResponseParser.parseListLine(line)?.role)
+        }
+    }
+
     @Test
     fun `parses list line with modified utf7 and role`() {
         val line = """* LIST (\HasNoChildren \Sent) "/" "Sent Messages""""

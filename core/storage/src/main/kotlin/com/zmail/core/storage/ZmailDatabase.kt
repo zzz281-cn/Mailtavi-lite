@@ -7,6 +7,8 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
+internal const val SCHEMA_VERSION = 10
+
 @Database(
     entities = [
         GroupEntity::class,
@@ -26,7 +28,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TempMessageEntity::class,
         MailRuleEntity::class
     ],
-    version = 9,
+    version = SCHEMA_VERSION,
     exportSchema = true
 )
 abstract class ZmailDatabase : RoomDatabase() {
@@ -47,11 +49,27 @@ abstract class ZmailDatabase : RoomDatabase() {
 
     fun upsertMessageFts(messageId: Long, searchTokens: String) {
         val db = openHelper.writableDatabase
-        db.execSQL("DELETE FROM messages_fts WHERE docid = ?", arrayOf<Any>(messageId))
         db.execSQL(
-            "INSERT INTO messages_fts (docid, search_tokens) VALUES (?, ?)",
+            "INSERT OR REPLACE INTO messages_fts (docid, search_tokens) VALUES (?, ?)",
             arrayOf<Any>(messageId, searchTokens)
         )
+    }
+
+    /** Older versions may have indexed an entire body even after discarding the cache keys. */
+    fun reindexHeaders(headers: List<MessageSearchHeader>) {
+        openHelper.writableDatabase.compileStatement(
+            "INSERT OR REPLACE INTO messages_fts (docid, search_tokens) VALUES (?, ?)"
+        ).use { statement ->
+            for (header in headers) {
+                val tokens = CjkFtsTokenizer.tokenizeForIndex(
+                    header.subject, header.fromName, header.fromAddr, header.preview
+                )
+                if (tokens == header.indexedTokens) continue
+                statement.bindLong(1, header.id)
+                statement.bindString(2, tokens)
+                statement.executeInsert()
+            }
+        }
     }
 
     companion object {
@@ -264,18 +282,24 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_messages_unread_mailbox " +
+                        "ON messages (is_seen, is_local_deleted, is_local_archived, account_id, folder_id)"
+                )
+            }
+        }
+
+        internal fun migrations(): Array<Migration> = arrayOf(
+            MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10
+        )
+
         fun create(context: Context): ZmailDatabase {
             return Room.databaseBuilder(context.applicationContext, ZmailDatabase::class.java, DB_NAME)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .addMigrations(
-                    MIGRATION_1_2,
-                    MIGRATION_2_3,
-                    MIGRATION_3_4,
-                    MIGRATION_4_5,
-                    MIGRATION_5_6,
-                    MIGRATION_6_7,
-                    MIGRATION_7_8, MIGRATION_8_9
-                )
+                .addMigrations(*migrations())
                 .addCallback(object : Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)

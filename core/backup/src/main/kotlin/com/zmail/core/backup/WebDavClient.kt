@@ -3,6 +3,8 @@ package com.zmail.core.backup
 import com.zmail.core.graph.RoutedOkHttpFactory
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.network.RoutedSocketFactory
+import com.zmail.core.network.readBoundedBytes
+import com.zmail.core.network.readBoundedUtf8
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
@@ -14,6 +16,8 @@ import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.UUID
+
+const val MAX_BACKUP_FILE_BYTES = 65L * 1024 * 1024
 
 /**
  * Lightweight WebDAV client routed strictly through RoutedOkHttpFactory (Fail-Closed proxy).
@@ -107,7 +111,7 @@ class WebDavClient(
             if (resp.code !in listOf(200, 207)) {
                 throw IOException("WebDAV 列出备份失败 (HTTP ${resp.code})")
             }
-            val body = resp.body?.string().orEmpty()
+            val body = resp.body?.source()?.readBoundedUtf8(4L * 1024 * 1024).orEmpty()
             hrefRegex.findAll(body)
                 .map { match ->
                     val decoded = runCatching {
@@ -142,7 +146,7 @@ class WebDavClient(
             if (!resp.isSuccessful) {
                 throw IOException("WebDAV 下载失败 (HTTP ${resp.code})")
             }
-            resp.body?.bytes() ?: throw IOException("WebDAV 返回空内容")
+            resp.body?.byteStream()?.readBoundedBytes(MAX_BACKUP_FILE_BYTES) ?: throw IOException("WebDAV 返回空内容")
         }
     }
 

@@ -1,6 +1,7 @@
 package com.zmail.core.sync
 
 import com.zmail.core.model.ProxyConfig
+import com.zmail.core.model.mailPreview
 import com.zmail.core.storage.MailRuleEntity
 import com.zmail.core.storage.MessageEntity
 import org.junit.Assert.assertEquals
@@ -18,8 +19,8 @@ import kotlin.concurrent.thread
 class HighValueFeaturesTest {
     @Test
     fun cachedBodyPreviewCollapsesLineBreaksAndBoundsLongText() {
-        assertEquals("Reply934 原始邮件", bodyPreview("  Reply934\r\n\n 原始邮件  "))
-        assertEquals("a".repeat(160), bodyPreview("a".repeat(200)))
+        assertEquals("Reply934 原始邮件", mailPreview("  Reply934\r\n\n 原始邮件  "))
+        assertEquals("a".repeat(160), mailPreview("a".repeat(200)))
     }
 
     @Test

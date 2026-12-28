@@ -19,6 +19,9 @@ data class MailLayout(val width: Int, val height: Int, val fontScale: Float = 1f
     fun accountColumns(count: Int) = (content / (384 + extra)).coerceIn(1, count.coerceIn(1, 3))
     val scrollAccountFilters = height < 550 + extra
     val compactFilters = split && list < 380
+    val toolbarCompose = rail == 0 && (list < 360 || height < 680 || fontScale > 1.25f)
+    val compactInboxBar = compactFilters || toolbarCompose
+    val shortSearchTitle = list < (if (toolbarCompose) 220 else 175) + 144 * fontScale
 }
 
 val LocalMailLayout = staticCompositionLocalOf { MailLayout(0, 0) }

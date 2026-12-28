@@ -302,7 +302,8 @@ fun ZmailPillBadge(
     contentColor: Color,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    maxLines: Int = 1
+    maxLines: Int = 1,
+    overflow: TextOverflow = TextOverflow.Ellipsis
 ) {
     Surface(
         modifier = modifier,
@@ -323,7 +324,7 @@ fun ZmailPillBadge(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = maxLines,
-                overflow = TextOverflow.Ellipsis
+                overflow = overflow
             )
         }
     }
@@ -441,7 +442,7 @@ fun ZmailOtpCapsule(
                     modifier = Modifier.size(12.dp)
                 )
                 Text(
-                    text = "验证码 $code",
+                    text = "复制验证码  $code",
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     color = colors.primary

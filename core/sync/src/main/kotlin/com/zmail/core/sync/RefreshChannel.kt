@@ -2,6 +2,10 @@ package com.zmail.core.sync
 
 import com.zmail.core.graph.OAuthInvalidGrantException
 import com.zmail.core.model.PreferredChannel
+import com.zmail.core.storage.AccountEntity
+
+internal fun AccountEntity.effectivePreference(): String =
+    if (scopeMode == "READ") PreferredChannel.GRAPH.name else preferredChannel
 
 internal suspend fun <T> refreshChannel(
     preference: String,

@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.SavedStateHandle
+import androidx.room.withTransaction
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.zmail.core.model.ComposeMode
@@ -15,6 +16,8 @@ import com.zmail.core.sync.AttachmentPolicy
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.BlobStore
+import com.zmail.core.storage.BlobWrite
+import com.zmail.core.storage.DraftAttachmentRefs
 import com.zmail.core.storage.DraftEntity
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.OutboxCoordinator
@@ -41,7 +44,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
-import java.nio.charset.StandardCharsets
+import com.zmail.core.model.readTextPrefix
 import javax.inject.Inject
 
 data class UndoSendState(
@@ -92,6 +95,7 @@ class ComposerViewModel @Inject constructor(
     )
     val composeMode: ComposeMode get() = thread.mode
     private var draftId: Long? = null
+    private var draftRevision: Int? = null
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -203,7 +207,7 @@ class ComposerViewModel @Inject constructor(
         thread = thread.withSource(msg)
 
         val quotedPlain = withContext(Dispatchers.IO) {
-            blobStore.read(msg.bodyPlainBlob)?.toString(StandardCharsets.UTF_8).orEmpty().take(4000)
+            blobStore.withTextReader(msg.bodyPlainBlob) { it.readTextPrefix(4000) }.orEmpty()
         }
         val headerPrefix = "\n\n--- 原始邮件 ---\n发件人: ${msg.fromName.ifBlank { msg.fromAddr }}\n主题: ${msg.subject}\n\n$quotedPlain"
 
@@ -319,6 +323,7 @@ class ComposerViewModel @Inject constructor(
             restoredThread to items
         }) { (restoredThread, restored) ->
             draftId = draft.id
+            draftRevision = draft.revision
             thread = restoredThread
             _selectedAccountId.value = draft.accountId
             _toInput.value = draft.toJson
@@ -333,8 +338,11 @@ class ComposerViewModel @Inject constructor(
 
     fun deleteDraft(id: Long) {
         tasks.start {
-            val draft = database.draftDao().getById(id)
-            database.draftDao().deleteById(id)
+            val draft = database.withTransaction {
+                val stored = database.draftDao().getById(id)
+                database.draftDao().deleteById(id)
+                stored
+            }
             if (draft != null) {
                 withContext(Dispatchers.IO) {
                     parseDraftAttachmentRefs(draft.attachmentsJson).forEach { (_, _, key) ->
@@ -344,6 +352,7 @@ class ComposerViewModel @Inject constructor(
             }
             if (draftId == id) {
                 draftId = null
+                draftRevision = null
                 _baseline.value = ComposerSnapshot()
                 _statusMessage.value = "草稿已删除，编辑中的内容尚未保存"
                 _attachments.value = _attachments.value.map { it.copy(blobKey = null) }
@@ -352,29 +361,24 @@ class ComposerViewModel @Inject constructor(
     }
 
     private suspend fun persistDraftSnapshot(accId: Long, edit: ComposerSnapshot): Pair<Long, List<ComposerAttachmentItem>> {
-        val updatedAttachments = withContext(Dispatchers.IO) {
-            edit.attachments.map { att ->
-                if (!att.blobKey.isNullOrBlank()) att
-                else att.copy(blobKey = blobStore.write(att.bytes, "draft_att"))
+        val currentId = draftId
+        val expectedRevision = draftRevision
+        val writes = edit.attachments.filter { it.blobKey.isNullOrBlank() }.map { BlobWrite(it.bytes, "draft_att") }
+        val obsolete = mutableListOf<String>()
+        val (savedId, updatedAttachments) = blobStore.saveBatch(writes) { keys ->
+            val staged = keys.iterator()
+            val attachments = edit.attachments.map { att ->
+                if (att.blobKey.isNullOrBlank()) att.copy(blobKey = staged.next()) else att
             }
-        }
-        val attachmentsJson = buildJsonArray {
-            updatedAttachments.forEach { att ->
-                val key = att.blobKey ?: return@forEach
-                add(buildJsonObject {
+            val refs = buildJsonArray {
+                for (att in attachments) add(buildJsonObject {
                     put("filename", att.filename)
                     put("mimeType", att.mimeType)
-                    put("blobKey", key)
+                    put("blobKey", requireNotNull(att.blobKey))
                 })
-            }
-        }.toString()
-
-        val existing = draftId?.let { database.draftDao().getById(it) }
-        val newKeys = updatedAttachments.mapNotNull { it.blobKey }.toSet()
-        val nextRev = (existing?.revision ?: 0) + 1
-        val savedId = database.draftDao().upsert(
-            DraftEntity(
-                id = draftId ?: 0L,
+            }.toString()
+            val next = DraftEntity(
+                id = currentId ?: 0L,
                 accountId = accId,
                 replyToMessageId = thread.sourceId,
                 mode = thread.mode.name,
@@ -382,20 +386,23 @@ class ComposerViewModel @Inject constructor(
                 ccJson = edit.cc,
                 subject = edit.subject,
                 bodyText = edit.body,
-                attachmentsJson = attachmentsJson,
-                revision = nextRev
+                attachmentsJson = refs,
+                revision = (expectedRevision ?: 0) + 1
             )
-        )
-        // Previous attachments must survive a failed database write.
-        if (existing != null) {
-            val oldKeys = com.zmail.core.storage.DraftAttachmentRefs.extractBlobKeys(existing.attachmentsJson)
-            val obsoleteKeys = oldKeys.filter { it !in newKeys }
-            if (obsoleteKeys.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    obsoleteKeys.forEach { blobStore.delete(it) }
+            val id = database.withTransaction {
+                check(database.accountDao().getById(accId) != null) { "发件邮箱已删除" }
+                if (currentId != null) {
+                    val previous = database.draftDao().getById(currentId)
+                    check(previous != null && previous.revision == expectedRevision) { "草稿已更新或删除，请重新打开" }
+                    val kept = attachments.mapNotNull { it.blobKey }.toSet()
+                    obsolete += DraftAttachmentRefs.extractBlobKeys(previous.attachmentsJson).filter { it !in kept }
                 }
+                database.draftDao().upsert(next)
             }
+            id to attachments
         }
+        if (obsolete.isNotEmpty()) withContext(Dispatchers.IO) { obsolete.forEach(blobStore::delete) }
+        draftRevision = (expectedRevision ?: 0) + 1
         draftId = savedId
         return savedId to updatedAttachments
     }
@@ -492,7 +499,7 @@ class ComposerViewModel @Inject constructor(
             is PrepareOutcome.SendImmediately -> {
                 sentOrDiscarded = true
                 try {
-                    outboxCoordinator.enqueueSend(accountId, outgoing, draftId = draftId)
+                    outboxCoordinator.enqueueSend(accountId, outgoing, draftId = draftId, draftRevision = draftRevision)
                     onQueued()
                 } catch (e: Exception) {
                     sentOrDiscarded = false
@@ -602,7 +609,7 @@ class ComposerViewModel @Inject constructor(
         sentOrDiscarded = true
         viewModelScope.launch {
             try {
-                outboxCoordinator.enqueueSend(accId, outgoing, draftId = targetDraftId)
+                outboxCoordinator.enqueueSend(accId, outgoing, draftId = targetDraftId, draftRevision = draftRevision)
                 _undoSendState.value = null
                 undoSendGuard.finishCommit()
                 callback?.invoke()

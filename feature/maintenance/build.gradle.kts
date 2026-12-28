@@ -34,6 +34,7 @@ dependencies {
     implementation(project(":core:protocol-graph"))
     implementation(project(":core:storage"))
     implementation(project(":core:sync"))
+    implementation(project(":core:otp"))
     implementation(libs.androidx.browser)
 
     implementation(platform(libs.androidx.compose.bom))

@@ -5,6 +5,7 @@ import com.zmail.core.model.RemoteFolderInfo
 import okio.BufferedSource
 import java.io.IOException
 import java.nio.charset.StandardCharsets
+import java.util.StringTokenizer
 
 data class ImapLine(
     val text: String,
@@ -71,8 +72,8 @@ object ImapResponseParser {
             sb.append(line)
 
             val litMatch = LITERAL_REGEX.find(line) ?: break
-            val litSize = litMatch.groupValues[1].toLongOrNull() ?: break
-            if (litSize < 0 || readCounter[0] + litSize > maxTotalBytes) {
+            val litSize = litMatch.groupValues[1].toLongOrNull() ?: throw IOException("IMAP Literal 长度无效")
+            if (litSize < 0 || litSize > maxTotalBytes - readCounter[0]) {
                 throw IOException("IMAP Literal 超过大小预算 (${litSize} bytes)")
             }
             val bytes = source.readByteArray(litSize)
@@ -108,23 +109,25 @@ object ImapResponseParser {
     fun parseStatus(untagged: List<ImapLine>): ImapStatusInfo? {
         val statusLine = untagged.firstOrNull { it.text.startsWith("* STATUS ", ignoreCase = true) }?.text
             ?: return null
-        var messages = 0
-        var unseen = 0
+        var messages = -1
+        var unseen = -1
         var uidValidity = 0L
         var uidNext = 0L
         STATUS_NUM_REGEX.findAll(statusLine).forEach { m ->
             when (m.groupValues[1].uppercase()) {
-                "MESSAGES" -> messages = m.groupValues[2].toIntOrNull() ?: 0
-                "UNSEEN" -> unseen = m.groupValues[2].toIntOrNull() ?: 0
+                "MESSAGES" -> messages = m.groupValues[2].toIntOrNull() ?: -1
+                "UNSEEN" -> unseen = m.groupValues[2].toIntOrNull() ?: -1
                 "UIDVALIDITY" -> uidValidity = m.groupValues[2].toLongOrNull() ?: 0L
                 "UIDNEXT" -> uidNext = m.groupValues[2].toLongOrNull() ?: 0L
             }
         }
+        // Missing fields cannot be treated as zero: STATUS is only an optional fast path.
+        if (messages < 0 || unseen !in 0..messages || uidValidity <= 0L || uidNext <= 0L) return null
         return ImapStatusInfo(messages, unseen, uidValidity, uidNext)
     }
 
     fun parseExamine(untagged: List<ImapLine>): Triple<Int, Long, Long> {
-        var exists = 0
+        var exists = -1
         var uidValidity = 0L
         var uidNext = 0L
         for (item in untagged) {
@@ -138,6 +141,7 @@ object ImapResponseParser {
                 uidNext = it.groupValues[1].toLongOrNull() ?: uidNext
             }
         }
+        if (exists < 0 || uidValidity <= 0L) throw IOException("IMAP 文件夹状态不完整，请重新同步")
         return Triple(exists, uidValidity, uidNext)
     }
 
@@ -145,9 +149,10 @@ object ImapResponseParser {
         val result = mutableListOf<Long>()
         for (item in untagged) {
             val m = SEARCH_REGEX.find(item.text) ?: continue
-            m.groupValues[1].trim().split(Regex("\\s+")).forEach { tok ->
-                tok.toLongOrNull()?.let { result += it }
-            }
+            // Large folders can have hundreds of thousands of UIDs. Avoid holding
+            // a second list of strings alongside the parsed IDs.
+            val tokens = StringTokenizer(m.groupValues[1])
+            while (tokens.hasMoreTokens()) tokens.nextToken().toLongOrNull()?.let { result += it }
         }
         return result
     }
@@ -193,6 +198,7 @@ object ImapResponseParser {
     }
 
     fun quoteImapString(value: String): String {
+        require(value.none { it == '\r' || it == '\n' || it == '\u0000' }) { "IMAP 参数包含无效字符" }
         val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
         return "\"$escaped\""
     }
@@ -221,7 +227,7 @@ object ImapResponseParser {
             "\\archive" in flagsLower -> FolderRole.ARCHIVE
             lower in setOf("sent", "sent messages", "sent items") || dispLower == "已发送" -> FolderRole.SENT
             lower in setOf("drafts", "draft") || dispLower in setOf("草稿", "草稿箱") -> FolderRole.DRAFTS
-            lower in setOf("junk", "spam", "junk e-mail") || dispLower == "垃圾邮件" -> FolderRole.JUNK
+            dispLower in setOf("junk", "spam", "junk e-mail", "junk email", "junkemail", "[gmail]/spam", "垃圾邮件", "垃圾郵件", "垃圾信件") -> FolderRole.JUNK
             lower in setOf("trash", "deleted messages", "deleted items") || dispLower in setOf("已删除", "废纸篓") -> FolderRole.TRASH
             lower == "archive" || dispLower in setOf("归档", "已归档") -> FolderRole.ARCHIVE
             else -> FolderRole.CUSTOM

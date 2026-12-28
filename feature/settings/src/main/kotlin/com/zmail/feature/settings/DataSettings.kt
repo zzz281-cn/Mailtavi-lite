@@ -1,5 +1,7 @@
 package com.zmail.feature.settings
 
+import com.zmail.core.model.formatMailSize
+import kotlin.math.roundToInt
 import android.content.ClipboardManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -247,15 +249,16 @@ internal fun Network(settings: ZmailSettingsSnapshot, viewModel: SettingsViewMod
                     val protocols = listOf(
                         ProxyType.SOCKS5H to "SOCKS5H (推荐)",
                         ProxyType.SOCKS5 to "SOCKS5",
-                        ProxyType.HTTP to "HTTP"
+                        ProxyType.HTTP to "HTTP",
+                        ProxyType.HTTPS to "HTTPS"
                     )
                     protocols.forEach { (type, label) ->
                         ZmailFilterPill(
                             label = label,
                             selected = form.protocol == type,
                             onClick = {
-                                val oldDefault = if (form.protocol == ProxyType.HTTP) "8080" else "1080"
-                                val newDefault = if (type == ProxyType.HTTP) "8080" else "1080"
+                                val oldDefault = form.protocol.defaultPort.toString()
+                                val newDefault = type.defaultPort.toString()
                                 val nextPort = if (form.port.isBlank() || form.port == oldDefault) newDefault else form.port
                                 form = form.copy(protocol = type, port = nextPort)
                                 formError = null
@@ -269,6 +272,7 @@ internal fun Network(settings: ZmailSettingsSnapshot, viewModel: SettingsViewMod
                         ProxyType.SOCKS5H -> "由代理端远程解析域名，避免本地 DNS 泄漏。"
                         ProxyType.SOCKS5 -> "标准 SOCKS5 代理，本地解析目标域名后建连。"
                         ProxyType.HTTP -> "通过 HTTP CONNECT 隧道转发 IMAP / SMTP / Graph 流量。"
+                        ProxyType.HTTPS -> "先校验代理证书，再通过加密连接建立 CONNECT 隧道。"
                         ProxyType.DIRECT -> ""
                     },
                     style = MaterialTheme.typography.labelSmall,
@@ -302,7 +306,7 @@ internal fun Network(settings: ZmailSettingsSnapshot, viewModel: SettingsViewMod
                         }
                     },
                     label = "端口",
-                    placeholder = if (form.protocol == ProxyType.HTTP) "8080" else "1080",
+                    placeholder = form.protocol.defaultPort.toString(),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -743,6 +747,7 @@ private fun ConcurrencyControlRow(
 internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsViewModel) {
     val colors = ZmailTheme.colors
     val cacheBytes by viewModel.cacheBytes.collectAsStateWithLifecycle()
+    val cacheBusy by viewModel.cacheBusy.collectAsStateWithLifecycle()
     var quotaMbDraft by remember(settings.blobCacheQuotaMb) { mutableFloatStateOf(settings.blobCacheQuotaMb.toFloat()) }
     val cacheMb = cacheBytes / (1024.0 * 1024.0)
     val quotaMb = settings.blobCacheQuotaMb.coerceAtLeast(1)
@@ -755,13 +760,13 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "正文 / 附件缓存占用",
+                text = "已用缓存",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inkPrimary,
                 modifier = Modifier.weight(1f)
             )
             ZmailPillBadge(
-                text = "%.2f / %d MB".format(cacheMb, settings.blobCacheQuotaMb),
+                text = "${formatMailSize(cacheBytes)} / $quotaMb MB",
                 containerColor = if (cacheRatio > 0.85f) colors.amberSoft else colors.emeraldSoft,
                 contentColor = if (cacheRatio > 0.85f) colors.amber else colors.emerald
             )
@@ -787,7 +792,7 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    text = "${((quotaMbDraft.toInt() / 50) * 50).coerceAtLeast(100)} MB",
+                    text = "${quotaMbDraft.roundToInt()} MB",
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = colors.inkPrimary,
                     fontWeight = FontWeight.SemiBold
@@ -795,12 +800,16 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
             }
             Slider(
                 value = quotaMbDraft,
+                enabled = !cacheBusy,
                 onValueChange = { quotaMbDraft = it },
                 onValueChangeFinished = {
-                    viewModel.saveQuotaMb(((quotaMbDraft.toInt() / 50) * 50).coerceAtLeast(100))
+                    viewModel.saveQuotaMb(quotaMbDraft.roundToInt())
                 },
                 valueRange = 100f..2000f,
+                steps = 37, // 50 MB per step
                 colors = SliderDefaults.colors(
+                    activeTickColor = androidx.compose.ui.graphics.Color.Transparent,
+                    inactiveTickColor = androidx.compose.ui.graphics.Color.Transparent,
                     thumbColor = colors.primary,
                     activeTrackColor = colors.primary,
                     inactiveTrackColor = colors.surfaceSoft
@@ -810,6 +819,7 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = colors.surfaceSoft,
+            enabled = !cacheBusy,
             onClick = { confirm = true }
         ) {
             Row(
@@ -824,17 +834,24 @@ internal fun CacheSettings(settings: ZmailSettingsSnapshot, viewModel: SettingsV
                     modifier = Modifier.size(16.dp)
                 )
                 Text(
-                    text = "清理非主要 (P1/P2) 正文缓存",
+                    text = if (cacheBusy) "正在整理缓存…" else "清理非主要邮箱缓存",
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.inkPrimary
                 )
             }
         }
+        Text(
+            text = if (cacheMb > quotaMb && !cacheBusy)
+                "当前占用超过上限。主要邮箱、草稿和发件队列中的文件会保留。"
+                else "上限适用于正文和附件，调整后立即生效。优先清理旧附件，保留主要邮箱、草稿和发件队列中的文件。",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (cacheMb > quotaMb) colors.amber else colors.inkSecondary
+        )
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text("清理非主要账号缓存？") },
-        text = { Text("清理后，查看这些邮件的正文和附件时需要重新联网下载。") },
+        title = { Text("清理非主要邮箱缓存？") },
+        text = { Text("P1 和 P2 邮箱的正文与附件需要重新下载。主题、发件人和摘要仍可搜索。") },
         confirmButton = { TextButton(onClick = { confirm = false; viewModel.clearNonP0Cache() }) {
             Text("清理", color = colors.rose)
         } },

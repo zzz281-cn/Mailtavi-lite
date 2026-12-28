@@ -1,5 +1,6 @@
 package com.zmail.feature.composer
 
+import com.zmail.core.model.formatMailSize
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -102,7 +103,6 @@ import com.zmail.core.designsystem.ZmailTheme
 import com.zmail.core.designsystem.ZmailTopBar
 import com.zmail.core.model.ComposeMode
 import com.zmail.core.sync.AttachmentPolicy
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -547,7 +547,7 @@ fun ComposerScreen(
                     val ratio = totalBytes.toFloat() / policy.maxBytes.toFloat().coerceAtLeast(1f)
                     val channelLabel = if (policy == AttachmentPolicy.GRAPH) "Graph" else "SMTP"
                     Text(
-                        text = "附件 ${attachments.size} 个 · 已用 ${formatBytes(totalBytes)} / ${policy.maxBytes / (1024 * 1024)} MB ($channelLabel)",
+                        text = "附件 ${attachments.size} 个 · 已用 ${formatMailSize(totalBytes)} / ${policy.maxBytes / (1024 * 1024)} MB ($channelLabel)",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = if (ratio > 0.8f) colors.amber else colors.inkSecondary,
                         modifier = Modifier.padding(horizontal = 6.dp)
@@ -569,7 +569,7 @@ fun ComposerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.primary)
-                                    Text("${att.filename} · ${formatBytes(att.bytes.size.toLong())}", style = MaterialTheme.typography.labelSmall, color = colors.inkPrimary)
+                                    Text("${att.filename} · ${formatMailSize(att.bytes.size.toLong())}", style = MaterialTheme.typography.labelSmall, color = colors.inkPrimary)
                                     Icon(
                                         Icons.Default.Close,
                                         contentDescription = "移除",
@@ -952,12 +952,6 @@ private fun EnvelopeFieldRow(
         }
         trailing?.invoke()
     }
-}
-
-private fun formatBytes(bytes: Long): String = when {
-    bytes >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0)
-    else -> "$bytes B"
 }
 
 private data class DraftAction(val draft: com.zmail.core.storage.DraftEntity, val delete: Boolean)

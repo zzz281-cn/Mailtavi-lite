@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.viewModels
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -41,7 +42,7 @@ import androidx.compose.material.icons.rounded.ManageAccounts
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.lazy.rememberLazyListState
+import com.zmail.feature.inbox.rememberInboxListState
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -49,7 +50,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -116,6 +117,7 @@ private const val HOME_ROUTE = "home"
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     @Inject lateinit var appPreferences: AppPreferences
+    private val lockSession: AppLockSession by viewModels()
     private var pendingOAuthCallback by mutableStateOf<String?>(null)
     private var pendingOpenMessageId by mutableStateOf<Long?>(null)
 
@@ -140,42 +142,19 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.LIGHT -> false
                 ThemeMode.DARK -> true
             }
-            var lockInitialized by rememberSaveable { mutableStateOf(false) }
-            var isLocked by rememberSaveable { mutableStateOf(false) }
-            var lastBackgroundedAtMs by rememberSaveable { mutableLongStateOf(0L) }
             val lifecycleOwner = LocalLifecycleOwner.current
-
-            LaunchedEffect(loadedSettings) {
-                val real = loadedSettings ?: return@LaunchedEffect
-                if (!lockInitialized) {
-                    lockInitialized = true
-                    val hasAuth = real.appLockPinHash.isNotBlank() || isBiometricAvailable(this@MainActivity)
-                    if (real.appLockEnabled && hasAuth) {
-                        isLocked = true
-                    }
-                } else if (!real.appLockEnabled) {
-                    isLocked = false
-                }
-            }
-
-            DisposableEffect(lifecycleOwner, settings.appLockEnabled, settings.appLockTimeoutSec, settings.appLockPinHash) {
+            val ready = loadedSettings != null
+            val enabled = settings.appLockEnabled
+            val timeout = settings.appLockTimeoutSec
+            DisposableEffect(lifecycleOwner, ready, enabled, timeout) {
+                if (ready && !enabled) lockSession.unlock()
                 val observer = LifecycleEventObserver { _, event ->
+                    if (!enabled) return@LifecycleEventObserver
                     when (event) {
-                        Lifecycle.Event.ON_STOP -> {
-                            if (!isChangingConfigurations) {
-                                lastBackgroundedAtMs = SystemClock.elapsedRealtime()
-                            }
+                        Lifecycle.Event.ON_STOP -> if (!isChangingConfigurations) {
+                            lockSession.background(SystemClock.elapsedRealtime(), timeout)
                         }
-                        Lifecycle.Event.ON_START -> {
-                            val hasAuth = settings.appLockPinHash.isNotBlank() || isBiometricAvailable(this@MainActivity)
-                            if (settings.appLockEnabled && hasAuth && lastBackgroundedAtMs > 0L) {
-                                val elapsed = SystemClock.elapsedRealtime() - lastBackgroundedAtMs
-                                if (elapsed >= settings.appLockTimeoutSec * 1000L) {
-                                    isLocked = true
-                                }
-                            }
-                            lastBackgroundedAtMs = 0L
-                        }
+                        Lifecycle.Event.ON_START -> lockSession.foreground(SystemClock.elapsedRealtime(), timeout)
                         else -> Unit
                     }
                 }
@@ -183,12 +162,9 @@ class MainActivity : ComponentActivity() {
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
             }
 
-            DisposableEffect(settings.appLockEnabled, isLocked) {
-                if (settings.appLockEnabled || isLocked) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
-                }
+            DisposableEffect(ready, enabled) {
+                if (!ready || enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 onDispose {}
             }
 
@@ -215,17 +191,32 @@ class MainActivity : ComponentActivity() {
                 val navController = rememberNavController()
                 val backStack by navController.currentBackStackEntryAsState()
                 var homeTab by rememberSaveable { mutableStateOf(TopTab.INBOX) }
-                val destination = backStack?.destination?.route
+                // NavHost publishes its initial entry after composition. Reserve the tab
+                // bar on the first home frame so the compose button does not jump.
+                val destination = backStack?.destination?.route ?: HOME_ROUTE
                 val currentRoute = if (destination == HOME_ROUTE) homeTab.route else destination
                 var pendingOAuthEmailHint by remember { mutableStateOf<String?>(null) }
-                val inboxModel: InboxViewModel = hiltViewModel()
-                val p0UnreadCount by inboxModel.p0UnreadCount.collectAsStateWithLifecycle()
-                val listState = rememberLazyListState()
                 var focusReading by rememberSaveable { mutableStateOf(false) }
+                val protectedState = rememberSaveableStateHolder()
+                // Keep navigation and draft ViewModels alive, but do not compose a mailbox,
+                // open a notification or process a sign-in response until the user unlocks.
+                if (enabled && lockSession.locked) {
+                    AppLockOverlay(
+                        pinHash = settings.appLockPinHash,
+                        pinSalt = settings.appLockPinSalt,
+                        pinLength = settings.appLockPinLength,
+                        onUnlocked = lockSession::unlock
+                    )
+                    return@ZmailDesignTheme
+                }
+                val inboxModel: InboxViewModel = hiltViewModel()
+                val unreadBadge by inboxModel.unreadBadge.collectAsStateWithLifecycle()
                 LaunchedEffect(currentRoute) {
                     if (currentRoute != READER_ROUTE) focusReading = false
                 }
+                val focusManager = LocalFocusManager.current
                 fun selectTab(tab: TopTab) {
+                    if (homeTab != tab) focusManager.clearFocus(force = true)
                     homeTab = tab
                     if (navController.currentDestination?.route != HOME_ROUTE) {
                         navController.popBackStack(HOME_ROUTE, inclusive = false)
@@ -241,23 +232,6 @@ class MainActivity : ComponentActivity() {
                         if (currentRoute == READER_ROUTE) popUpTo(READER_ROUTE) { inclusive = true }
                     }
                 }
-                val inbox: @Composable (Int) -> Unit = { folderWidth ->
-                    InboxScreen(
-                        onOpenMessage = ::openMessage,
-                        onNavigateToAccounts = { selectTab(TopTab.ACCOUNTS) },
-                        onCompose = ::composeMail,
-                        onOpenTempMail = { navController.navigate("tempmail") },
-                        onOpenRules = { navController.navigate("rules") },
-                        folderWidth = folderWidth,
-                        readingId = backStack?.arguments?.getLong("messageId")?.takeIf { it > 0 },
-                        onDismissReader = {
-                            if (navController.currentDestination?.route == READER_ROUTE) navController.popBackStack()
-                        },
-                        listState = listState,
-                        viewModel = inboxModel
-                    )
-                }
-
                 LaunchedEffect(pendingOAuthCallback) {
                     if (pendingOAuthCallback != null && currentRoute != TopTab.MAINTENANCE.route) {
                         selectTab(TopTab.MAINTENANCE)
@@ -273,21 +247,36 @@ class MainActivity : ComponentActivity() {
                     pendingOpenMessageId = null
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    TabletFrame(currentRoute, p0UnreadCount, { selectTab(it) }, { composeMail() }, inbox, focusReading) {
+                protectedState.SaveableStateProvider("mail") {
+                    val inboxState = rememberInboxListState(inboxModel)
+                    val inbox: @Composable (Int) -> Unit = { folderWidth ->
+                        InboxScreen(
+                            onOpenMessage = ::openMessage,
+                            onNavigateToAccounts = { selectTab(TopTab.ACCOUNTS) },
+                            onCompose = ::composeMail,
+                            onOpenTempMail = { navController.navigate("tempmail") },
+                            onOpenRules = { navController.navigate("rules") },
+                            folderWidth = folderWidth,
+                            readingId = backStack?.arguments?.getLong("messageId")?.takeIf { it > 0 },
+                            onDismissReader = {
+                                if (navController.currentDestination?.route == READER_ROUTE) navController.popBackStack()
+                            },
+                            inboxState = inboxState,
+                            viewModel = inboxModel
+                        )
+                    }
+
+                    TabletFrame(currentRoute, unreadBadge, { selectTab(it) }, { composeMail() }, inbox, focusReading) {
                         NavHost(
                             navController = navController,
                             startDestination = HOME_ROUTE
                         ) {
                             composable(HOME_ROUTE) {
-                                // Tabs share the home ViewModelStore. Keep each tab's scroll
-                                // position and saveable controls without four navigation stacks.
-                                val pages = rememberSaveableStateHolder()
                                 BackHandler(enabled = homeTab != TopTab.INBOX) {
-                                    homeTab = TopTab.INBOX
+                                    selectTab(TopTab.INBOX)
                                 }
-                                pages.SaveableStateProvider(homeTab.route) {
-                                    when (homeTab) {
+                                HomeTabs(homeTab) { tab ->
+                                    when (tab) {
                                         TopTab.INBOX -> {
                                             if (LocalMailLayout.current.split) ReadingPlaceholder(::composeMail)
                                             else inbox(0)
@@ -306,9 +295,9 @@ class MainActivity : ComponentActivity() {
                                         }
                                         TopTab.MAINTENANCE -> {
                                             MaintenanceScreen(
-                                                pendingOAuthCallbackUrl = pendingOAuthCallback,
+                                                pendingOAuthCallbackUrl = pendingOAuthCallback.takeIf { homeTab == TopTab.MAINTENANCE },
                                                 onConsumeOAuthCallback = { pendingOAuthCallback = null },
-                                                pendingOAuthEmailHint = pendingOAuthEmailHint,
+                                                pendingOAuthEmailHint = pendingOAuthEmailHint.takeIf { homeTab == TopTab.MAINTENANCE },
                                                 onConsumeOAuthEmailHint = { pendingOAuthEmailHint = null },
                                                 onOpenTempMail = { navController.navigate("tempmail") },
                                                 onOpenRules = { navController.navigate("rules") }
@@ -361,17 +350,6 @@ class MainActivity : ComponentActivity() {
                                 MailRulesScreen(onBack = { navController.popBackStack() })
                             }
                         }
-                    }
-                    if (isLocked) {
-                        AppLockOverlay(
-                            pinHash = settings.appLockPinHash,
-                            pinSalt = settings.appLockPinSalt,
-                            pinLength = settings.appLockPinLength,
-                            onUnlocked = {
-                                isLocked = false
-                                lastBackgroundedAtMs = 0L
-                            }
-                        )
                     }
                 }
             }

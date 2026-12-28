@@ -19,14 +19,15 @@ data class BodyResourceBinding(
  */
 class BodyTokenStore(
     private val maxEntries: Int = 64,
-    private val ttlMs: Long = 30 * 60 * 1000L
+    private val ttlMs: Long = 30 * 60 * 1000L,
+    private val maxResourceBytes: Long = 24L * 1024 * 1024
 ) {
     private val random = SecureRandom()
     private val lock = Any()
-    private val entries = object : LinkedHashMap<String, BodyResourceBinding>(maxEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, BodyResourceBinding>): Boolean =
-            size > maxEntries
-    }
+    private val entries = LinkedHashMap<String, BodyResourceBinding>(maxEntries, 0.75f, true)
+
+    private val BodyResourceBinding.resourceBytes: Long
+        get() = htmlBytes.size.toLong() + cidResources.values.sumOf { it.second.size.toLong() }
 
     fun generateToken(): String {
         val bytes = ByteArray(16)
@@ -38,6 +39,13 @@ class BodyTokenStore(
         synchronized(lock) {
             pruneExpiredLocked()
             entries[binding.token] = binding
+            // Keep the current page usable even when it alone exceeds the cache budget.
+            var bytes = entries.values.sumOf { it.resourceBytes }
+            val oldest = entries.entries.iterator()
+            while (entries.size > 1 && (entries.size > maxEntries || bytes > maxResourceBytes)) {
+                bytes -= oldest.next().value.resourceBytes
+                oldest.remove()
+            }
         }
     }
 

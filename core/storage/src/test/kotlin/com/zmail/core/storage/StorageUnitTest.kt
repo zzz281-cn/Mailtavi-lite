@@ -39,6 +39,7 @@ class StorageUnitTest {
         val fts = CjkFtsTokenizer.buildFtsQuery("验证码 GitHub")
         assertEquals("\"验证*\" \"证码*\" \"github*\"", fts)
         assertNull(CjkFtsTokenizer.buildFtsQuery("码"))
+        assertEquals("github 验证 证码 482910", CjkFtsTokenizer.tokenizeForIndex("GitHub验证码482910"))
     }
 
     @Test
@@ -47,15 +48,18 @@ class StorageUnitTest {
         try {
             val store = BlobStore(dir)
             val kProtected = store.write(ByteArray(1000) { 1 }, "p0")
-            Thread.sleep(15)
             val kOld = store.write(ByteArray(1000) { 2 }, "p2")
-            Thread.sleep(15)
             val kNew = store.write(ByteArray(1000) { 3 }, "p1")
+            val older = System.currentTimeMillis() - 60_000L
+            assertTrue(store.fileFor(kProtected)!!.setLastModified(older - 60_000L))
+            assertTrue(store.fileFor(kOld)!!.setLastModified(older))
 
             assertEquals(3000L, store.totalBytes())
-            val res = store.enforceQuotaWithKeys(maxBytes = 2000L, protectedKeys = setOf(kProtected))
-            assertEquals(1000L, res.freedBytes)
-            assertEquals(listOf(kOld), res.evictedKeys)
+            val files = requireNotNull(store.inventoryIfOverQuota(2000L))
+            val plan = planEviction(files, emptyList(), setOf(kProtected), 2000L)
+            assertEquals(listOf(kOld), plan.keys)
+            assertEquals(1000L, store.deleteKeys(plan.keys))
+            assertNull(store.inventoryIfOverQuota(2000L))
             assertTrue(store.fileFor(kProtected) != null)
             assertTrue(store.fileFor(kOld) == null)
             assertTrue(store.fileFor(kNew) != null)
@@ -85,8 +89,11 @@ class StorageUnitTest {
                 val key = store.write(payload, if (i <= 20) "p0" else "p2")
                 if (i <= 20) protected += key
             }
-            val freed = store.enforceQuota(maxBytes = 100 * 1024L, protectedKeys = protected)
-            assertTrue(freed > 350 * 1024L)
+            val quota = 100 * 1024L
+            val files = requireNotNull(store.inventoryIfOverQuota(quota))
+            val plan = planEviction(files, emptyList(), protected, quota)
+            assertEquals(400 * 1024L, store.deleteKeys(plan.keys))
+            assertEquals(quota, store.totalBytes())
             assertTrue(protected.all { store.fileFor(it) != null })
         } finally {
             dir.deleteRecursively()

@@ -5,6 +5,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class OtpExtractorTest {
+    @Test fun traditionalAndCachedCodes() {
+        assertEquals("083719", OtpExtractor.forList(null, "確認您的電子郵件地址", "請輸入以下確認碼，確認碼 083719 如果你…"))
+        assertEquals("739102", OtpExtractor.extract("", "驗證碼為 739102"))
+        assertEquals("183710", OtpExtractor.forList("183710", "", "登入碼 843219"))
+        assertNull(OtpExtractor.forList(null, "訂單", "訂單號 123456"))
+    }
+
     @Test
     fun `extracts Chinese verification codes`() {
         assertEquals("482910", OtpExtractor.extract("安全验证", "【GitHub】您的验证码为：482910，5分钟内有效。"))

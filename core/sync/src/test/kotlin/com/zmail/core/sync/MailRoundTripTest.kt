@@ -127,6 +127,60 @@ class MailRoundTripTest {
         }
     }
 
+    @Test fun oauthSessionsNeverFallBackToTheStoredPassword() {
+        // Both fixtures advertise only password authentication and would accept the password.
+        session(::smtpServer) { port ->
+            val result = smtp.verifyAuth(account.copy(smtpPort = port), sender.copy(accessToken = "fixture"), direct)
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("OAuth"))
+        }
+        session(::smtpServer) { port ->
+            val result = smtp.send(account.copy(smtpPort = port), sender.copy(accessToken = "fixture"),
+                direct, listOf(receiver.email), "unused".toByteArray())
+            assertTrue(result is SendOutcome.Failed && !result.retryable && "OAuth" in result.reason)
+        }
+        assertTrue(mailbox.isEmpty())
+        session(::imapServer) { port ->
+            val result = imap.testConnection(account.copy(email = receiver.email, imapPort = port),
+                receiver.copy(accessToken = "fixture"), direct)
+            assertFalse(result.success)
+            assertTrue(result.message, "OAuth" in result.message)
+        }
+    }
+
+    @Test fun imapOAuthUsesServerContinuationWhenSaslIrIsAbsent() {
+        val server: (Socket) -> Unit = { peer ->
+            val reader = peer.getInputStream().bufferedReader()
+            fun reply(line: String) = peer.getOutputStream().write(("$line\r\n").toByteArray())
+            reply("* OK local IMAP")
+            var authenticated = false
+            while (true) {
+                val line = reader.readLine() ?: break
+                val tag = line.substringBefore(' ')
+                when (val cmd = line.substringAfter(' ')) {
+                    "CAPABILITY" -> reply("* CAPABILITY IMAP4rev1 AUTH=XOAUTH2")
+                    "AUTHENTICATE XOAUTH2" -> {
+                        reply("+ ")
+                        val response = Base64.getDecoder().decode(reader.readLine()).decodeToString()
+                        assertTrue("auth=Bearer fixture" in response)
+                        authenticated = true
+                    }
+                    "LOGOUT" -> { reply("$tag OK logged out"); break }
+                    else -> {
+                        check(authenticated && cmd.startsWith("LIST "))
+                        reply("* LIST () \"/\" \"INBOX\"")
+                    }
+                }
+                reply("$tag OK done")
+            }
+            assertTrue(authenticated)
+        }
+        session(server) { port ->
+            val result = imap.testConnection(account.copy(email = receiver.email, imapPort = port),
+                receiver.copy(accessToken = "fixture"), direct)
+            assertTrue(result.message, result.success)
+        }
+    }
+
     @Test fun acceptsValidAccountsAndListsInbox() {
         session(::smtpServer) { port ->
             smtp.verifyAuth(account.copy(smtpPort = port), sender, direct).getOrThrow()
@@ -163,6 +217,18 @@ class MailRoundTripTest {
         session(::imapServer) { port ->
             val bob = account.copy(email = receiver.email, imapPort = port)
             assertEquals(message.plainBody, imap.fetchPreviews(bob, receiver, direct, "INBOX", listOf(7L))[7L])
+        }
+    }
+
+    @Test fun sameCountWithChangedUidNextReconcilesAnExpungeAndDeliveryTogether() {
+        mailbox += "From: test@example.invalid\r\nSubject: new\r\n\r\nbody"
+        session(::imapServer) { port ->
+            val bob = account.copy(email = receiver.email, imapPort = port)
+            val snapshot = imap.syncFolderHeaders(bob, receiver, direct, "INBOX",
+                42, 7, 1, 1, System.currentTimeMillis(), 20)
+            assertEquals(SyncWindow.IMAP_FULL, snapshot.window)
+            assertTrue(snapshot.coversEntireFolder)
+            assertEquals(7L, snapshot.headers.single().uid)
         }
     }
 

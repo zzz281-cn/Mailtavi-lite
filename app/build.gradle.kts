@@ -64,8 +64,8 @@ android {
         applicationId = "com.zmail.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.2"
+        versionCode = 8
+        versionName = "0.5.3"
     }
 
     if (hasReleaseSigning) {
@@ -165,4 +165,5 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.kotlinx.coroutines.android)
+    testImplementation(libs.junit)
 }

@@ -1,0 +1,4 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The end-to-end test binds SMTP and IMAP only on 127.0.0.1. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+</manifest>

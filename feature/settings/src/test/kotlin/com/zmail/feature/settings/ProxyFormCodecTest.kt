@@ -34,6 +34,17 @@ class ProxyFormCodecTest {
     }
 
     @Test
+    fun httpsProxyRetainsTlsAndLiteralPlusInPassword() {
+        val raw = "https://user:a+b@proxy.example.invalid"
+        val parsed = ProxyFormCodec.parseToForm(raw).getOrThrow()
+        assertEquals(ProxyType.HTTPS, parsed.protocol)
+        assertEquals("443", parsed.port)
+        assertEquals("a+b", parsed.password)
+        assertEquals("https://user:a%2Bb@proxy.example.invalid:443", ProxyFormCodec.formatToUrl(parsed).getOrThrow())
+        assertEquals("HTTPS · proxy.example.invalid:443 · 已含认证", ProxyFormCodec.maskedSummary(raw))
+    }
+
+    @Test
     fun `handles ipv6 hosts and rejects invalid host or port`() {
         val ipv6 = ProxyFormState(ProxyType.SOCKS5H, "2001:db8::1", "1080")
         val url = ProxyFormCodec.formatToUrl(ipv6).getOrThrow()

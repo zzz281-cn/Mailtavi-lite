@@ -3,7 +3,9 @@ package com.zmail.core.graph
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.OutlookGrant
 import com.zmail.core.model.TokenRefreshOutcome
+import com.zmail.core.network.readBoundedUtf8
 import com.zmail.core.network.RoutedSocketFactory
+import com.zmail.core.network.BucketedRateLimiter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -44,7 +46,8 @@ private data class OAuthTokenResponse(
 class OutlookOAuthClient(
     private val socketFactory: RoutedSocketFactory = RoutedSocketFactory(),
     private val authorizeEndpoint: String = DEFAULT_AUTHORIZE_ENDPOINT,
-    private val tokenEndpoint: String = DEFAULT_TOKEN_ENDPOINT
+    private val tokenEndpoint: String = DEFAULT_TOKEN_ENDPOINT,
+    private val rateLimiter: BucketedRateLimiter = BucketedRateLimiter()
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -123,7 +126,7 @@ class OutlookOAuthClient(
         postTokenRequest(form, oldRefreshToken = refreshToken, proxy = proxy)
     }
 
-    private fun postTokenRequest(
+    private suspend fun postTokenRequest(
         formBody: FormBody,
         oldRefreshToken: String?,
         proxy: ProxyConfig
@@ -134,35 +137,37 @@ class OutlookOAuthClient(
             .post(formBody)
             .build()
 
-        client.newCall(req).execute().use { resp ->
-            val rawBody = resp.body?.string().orEmpty()
-            val parsed = runCatching { json.decodeFromString<OAuthTokenResponse>(rawBody) }.getOrNull()
+        return rateLimiter.withPermit(proxy.bucketIdentity, req.url.host) {
+            client.newCall(req).execute().use { resp ->
+                val rawBody = resp.body?.source()?.readBoundedUtf8(1024L * 1024).orEmpty()
+                val parsed = runCatching { json.decodeFromString<OAuthTokenResponse>(rawBody) }.getOrNull()
 
-            if (!resp.isSuccessful || parsed?.accessToken.isNullOrBlank()) {
-                val errCode = parsed?.error.orEmpty()
-                val errMsg = parsed?.errorDescription?.take(180)
-                    ?: parsed?.error
-                    ?: "HTTP ${resp.code}"
-                if (errCode in setOf("invalid_grant", "interaction_required", "consent_required", "unauthorized_client")) {
-                    val denied = errCode == "invalid_grant" && OutlookGrant.scopeDenied(parsed?.errorDescription.orEmpty())
-                    val hint = when {
-                        denied -> OutlookGrant.SCOPE_HINT
-                        errCode == "unauthorized_client" -> "请检查应用客户端 ID 和授权配置"
-                        else -> OutlookGrant.LOGIN_HINT
+                if (!resp.isSuccessful || parsed?.accessToken.isNullOrBlank()) {
+                    val errCode = parsed?.error.orEmpty()
+                    val errMsg = parsed?.errorDescription?.take(180)
+                        ?: parsed?.error
+                        ?: "HTTP ${resp.code}"
+                    if (errCode in setOf("invalid_grant", "interaction_required", "consent_required", "unauthorized_client")) {
+                        val denied = errCode == "invalid_grant" && OutlookGrant.scopeDenied(parsed?.errorDescription.orEmpty())
+                        val hint = when {
+                            denied -> OutlookGrant.SCOPE_HINT
+                            errCode == "unauthorized_client" -> "请检查应用客户端 ID 和授权配置"
+                            else -> OutlookGrant.LOGIN_HINT
+                        }
+                        throw OAuthInvalidGrantException("$hint ($errCode)", scopeDenied = denied)
                     }
-                    throw OAuthInvalidGrantException("$hint ($errCode)", scopeDenied = denied)
+                    throw IOException("OAuth Token 请求失败: $errMsg")
                 }
-                throw IOException("OAuth Token 请求失败: $errMsg")
-            }
 
-            val returnedRt = parsed!!.refreshToken?.takeIf { it.isNotBlank() }
-            val rotated = oldRefreshToken != null && returnedRt != null && returnedRt != oldRefreshToken
-            return TokenRefreshOutcome(
-                accessToken = parsed.accessToken!!,
-                newRefreshToken = returnedRt ?: oldRefreshToken,
-                rotated = rotated,
-                expiresInSeconds = parsed.expiresIn
-            )
+                val returnedRt = parsed!!.refreshToken?.takeIf { it.isNotBlank() }
+                val rotated = oldRefreshToken != null && returnedRt != null && returnedRt != oldRefreshToken
+                TokenRefreshOutcome(
+                    accessToken = parsed.accessToken!!,
+                    newRefreshToken = returnedRt ?: oldRefreshToken,
+                    rotated = rotated,
+                    expiresInSeconds = parsed.expiresIn
+                )
+            }
         }
     }
 
@@ -183,7 +188,7 @@ class OutlookOAuthClient(
             if (parts.size < 2) return null
             return runCatching {
                 val payloadBytes = Base64.getUrlDecoder().decode(parts[1])
-                val obj = Json { ignoreUnknownKeys = true }
+                val obj = Json
                     .parseToJsonElement(String(payloadBytes, StandardCharsets.UTF_8))
                     .jsonObject
                 listOf("preferred_username", "upn", "email", "unique_name")

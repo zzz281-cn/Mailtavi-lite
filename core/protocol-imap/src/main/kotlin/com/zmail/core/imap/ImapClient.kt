@@ -56,7 +56,9 @@ class ImapClient(
                     throw IOException("STARTTLS 被拒绝，已中止连接以防明文泄密: ${tlsResp.text}")
                 }
                 stream = opened.upgradeToTls(host, port, pinnedSha256)
-            } else if (!isLoopbackHost(host)) {
+                // RFC 3501 invalidates the capabilities advertised before STARTTLS.
+                capabilities = emptySet()
+            } else if (!opened.isDirectLoopback(host, proxy)) {
                 throw IOException("服务器不支持 STARTTLS，已拒绝明文认证")
             }
         }
@@ -65,10 +67,15 @@ class ImapClient(
     }
 
     fun login(credentials: AccountCredentials, preset: ProviderPreset) {
-        val result = if (!credentials.accessToken.isNullOrBlank() && "AUTH=XOAUTH2" in capabilities) {
+        val result = if (!credentials.accessToken.isNullOrBlank()) {
+            if ("AUTH=XOAUTH2" !in capabilities) throw ImapAuthException("IMAP 服务器不支持 OAuth 登录")
             val sasl = "user=${credentials.email}\u0001auth=Bearer ${credentials.accessToken}\u0001\u0001"
             val encoded = Base64.getEncoder().encodeToString(sasl.toByteArray(StandardCharsets.UTF_8))
-            sendCommand("AUTHENTICATE XOAUTH2 $encoded", DEFAULT_BUDGET_BYTES)
+            if ("SASL-IR" in capabilities) {
+                sendCommand("AUTHENTICATE XOAUTH2 $encoded", DEFAULT_BUDGET_BYTES)
+            } else {
+                sendCommandWithContinuation("AUTHENTICATE XOAUTH2", encoded, DEFAULT_BUDGET_BYTES)
+            }
         } else {
             val pass = credentials.password ?: throw ImapAuthException("缺少登录密码/授权码或 OAuth 令牌")
             if ("LOGINDISABLED" in capabilities && "AUTH=PLAIN" in capabilities) {
@@ -224,12 +231,27 @@ class ImapClient(
         return resp.untagged.mapNotNull { ImapResponseParser.parseFetchItem(it) }
     }
 
-    fun fetchMessagePrefix(uid: Long): ByteArray? {
-        val cmd = "UID FETCH $uid (UID BODY.PEEK[]<0.16384>)"
-        val resp = runCatching { sendCommand(cmd, PREVIEW_FALLBACK_BUDGET_BYTES) }.getOrNull() ?: return null
-        if (!resp.isOk) return null
-        val bytes = resp.untagged.mapNotNull { ImapResponseParser.parseFetchItem(it)?.bodyBytes }.firstOrNull()
-        return bytes?.let { if (it.size > 16384) it.copyOf(16384) else it }
+    /** One bounded FETCH per preview page. Responses may arrive in any order. */
+    fun fetchMessagePrefixes(uids: List<Long>): Map<Long, ByteArray> {
+        if (uids.isEmpty()) return emptyMap()
+        val wanted = uids.toSet()
+        require(wanted.size <= 20 && wanted.all { it > 0L })
+        val cmd = "UID FETCH ${wanted.joinToString(",")} (UID BODY.PEEK[]<0.16384>)"
+        val resp = sendCommand(cmd, PREVIEW_FALLBACK_BUDGET_BYTES)
+        if (!resp.isOk) {
+            // Some servers reject partial reads for a UID set but accept a single UID.
+            if (wanted.size == 1) return emptyMap()
+            val fallback = mutableMapOf<Long, ByteArray>()
+            for (uid in wanted) fallback.putAll(fetchMessagePrefixes(listOf(uid)))
+            return fallback
+        }
+        return buildMap {
+            for (line in resp.untagged) {
+                val item = ImapResponseParser.parseFetchItem(line) ?: continue
+                val bytes = item.bodyBytes ?: continue
+                if (item.uid in wanted) put(item.uid, if (bytes.size > 16384) bytes.copyOf(16384) else bytes)
+            }
+        }
     }
 
     fun fetchFullMessage(uid: Long): ByteArray {
@@ -239,7 +261,7 @@ class ImapClient(
             throw IOException("UID FETCH 正文失败 (uid=$uid): ${resp.text}")
         }
         return resp.untagged
-            .mapNotNull { ImapResponseParser.parseFetchItem(it)?.bodyBytes }
+            .mapNotNull { ImapResponseParser.parseFetchItem(it)?.takeIf { row -> row.uid == uid }?.bodyBytes }
             .firstOrNull()
             ?: throw IOException("服务器未返回邮件正文 (uid=$uid)")
     }
@@ -345,11 +367,6 @@ class ImapClient(
                 s.sink.flush()
             }
         }
-    }
-
-    private fun isLoopbackHost(host: String): Boolean {
-        val h = host.trim().lowercase()
-        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
     }
 
     companion object {

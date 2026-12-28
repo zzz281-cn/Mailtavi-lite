@@ -1,6 +1,7 @@
 package com.zmail.feature.inbox
 
 import com.zmail.core.storage.GroupWithCount
+import com.zmail.core.storage.descendantGroupIds
 
 data class SidebarGroupNode(
     val group: GroupWithCount,
@@ -15,22 +16,8 @@ data class SidebarGroupNode(
 
 object SidebarGroupTreeHelper {
 
-    fun expandDescendantIds(rootId: Long, groups: List<GroupWithCount>): List<Long> {
-        val childrenByParent = groups.groupBy { it.parentId }
-        val result = mutableListOf<Long>()
-        val visited = mutableSetOf<Long>()
-        val queue = ArrayDeque<Long>()
-        queue.add(rootId)
-        while (queue.isNotEmpty()) {
-            val current = queue.removeFirst()
-            if (!visited.add(current)) continue
-            result += current
-            childrenByParent[current]?.forEach { child ->
-                if (child.id !in visited) queue.add(child.id)
-            }
-        }
-        return result
-    }
+    fun expandDescendantIds(rootId: Long, groups: List<GroupWithCount>): List<Long> =
+        groups.descendantGroupIds(rootId)
 
     fun collectAncestorIds(groupId: Long, groups: List<GroupWithCount>): Set<Long> {
         val byId = groups.associateBy { it.id }

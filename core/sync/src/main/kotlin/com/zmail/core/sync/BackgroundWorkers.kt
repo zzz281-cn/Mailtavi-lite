@@ -5,8 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -25,6 +23,8 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.MessageEntity
 import com.zmail.core.storage.ZmailDatabase
 import dagger.hilt.EntryPoint
@@ -36,6 +36,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -49,7 +51,11 @@ interface SyncWorkerEntryPoint {
     fun outboxCoordinator(): OutboxCoordinator
     fun tokenRefreshCoordinator(): TokenRefreshCoordinator
     fun database(): ZmailDatabase
+    fun preferences(): AppPreferences
 }
+
+// Reserve positive IDs for foreground services. Different mail must not share a PendingIntent.
+internal fun mailNotificationId(id: Long): Int = id.hashCode() or Int.MIN_VALUE
 
 object ZmailNotifications {
     const val CHANNEL_NEW_MAIL = "zmail_new_mail"
@@ -83,7 +89,7 @@ object ZmailNotifications {
     fun showNewMailNotification(context: Context, email: String, message: MessageEntity) {
         ensureChannels(context)
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val notifId = (message.id and 0x7FFF_FFFF).toInt().coerceAtLeast(1000)
+        val notifId = mailNotificationId(message.id)
 
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -132,9 +138,9 @@ class CopyOtpReceiver : BroadcastReceiver() {
         val notifId = intent.getIntExtra(ZmailNotifications.EXTRA_NOTIFICATION_ID, -1)
 
         SensitiveClipboard.copy(context, "验证码", otp)
-        Toast.makeText(context, "已复制验证码: $otp", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "已复制验证码", Toast.LENGTH_SHORT).show()
 
-        if (notifId > 0) {
+        if (intent.hasExtra(ZmailNotifications.EXTRA_NOTIFICATION_ID)) {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.cancel(notifId)
         }
@@ -169,17 +175,28 @@ class MailboxRenewWorker(context: Context, params: WorkerParameters) : Coroutine
 }
 
 object BackgroundScheduler {
-    fun ensureMailboxRenewals(context: Context) {
+    fun updateMailboxRenewals(context: Context, enabled: Boolean) {
+        val manager = WorkManager.getInstance(context.applicationContext)
+        if (!enabled) {
+            manager.cancelUniqueWork(WORK_AUTO_RENEW)
+            return
+        }
         val req = PeriodicWorkRequestBuilder<MailboxRenewWorker>(24, TimeUnit.HOURS)
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-            "mailbox_auto_renew", ExistingPeriodicWorkPolicy.KEEP, req
+        manager.enqueueUniquePeriodicWork(
+            WORK_AUTO_RENEW, ExistingPeriodicWorkPolicy.KEEP, req
         )
     }
 
+    private const val WORK_AUTO_RENEW = "mailbox_auto_renew"
     private const val WORK_PERIODIC_SYNC = "zmail_p0_periodic_sync"
     private const val WORK_DRAIN_NOW = "zmail_background_drain"
+    internal const val TASK = "mail_task"
+    internal const val QUEUES = "queues"
+    internal const val OUTBOX = "outbox"
+    internal const val WRITEBACK = "writeback"
+    private const val WORK_WRITEBACK_WAKEUP = "zmail_writeback_retry_wakeup"
     private const val WORK_OUTBOX_WAKEUP = "zmail_outbox_retry_wakeup"
 
     fun updatePeriodicSync(context: Context, enabled: Boolean, intervalMinutes: Int) {
@@ -207,6 +224,7 @@ object BackgroundScheduler {
             .build()
         val req = OneTimeWorkRequestBuilder<P0SyncWorker>()
             .setConstraints(constraints)
+            .setInputData(workDataOf(TASK to QUEUES))
             .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .build()
         WorkManager.getInstance(context.applicationContext)
@@ -220,10 +238,21 @@ object BackgroundScheduler {
             .build()
         val req = OneTimeWorkRequestBuilder<P0SyncWorker>()
             .setConstraints(constraints)
+            .setInputData(workDataOf(TASK to OUTBOX))
             .setInitialDelay(safeDelay, TimeUnit.MILLISECONDS)
             .build()
         WorkManager.getInstance(context.applicationContext)
             .enqueueUniqueWork(WORK_OUTBOX_WAKEUP, ExistingWorkPolicy.REPLACE, req)
+    }
+
+    fun scheduleWritebackWakeup(context: Context, delayMs: Long) {
+        val req = OneTimeWorkRequestBuilder<P0SyncWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .setInputData(workDataOf(TASK to WRITEBACK))
+            .setInitialDelay(delayMs.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+            .build()
+        WorkManager.getInstance(context.applicationContext)
+            .enqueueUniqueWork(WORK_WRITEBACK_WAKEUP, ExistingWorkPolicy.REPLACE, req)
     }
 
     fun cancelOutboxWakeup(context: Context) {
@@ -254,49 +283,55 @@ class P0SyncWorker(
 
     override suspend fun doWork(): Result {
         val entry = EntryPointAccessors.fromApplication(applicationContext, SyncWorkerEntryPoint::class.java)
-        // Strict 25-second budget for lightweight background execution
-        var shouldRetry = false
+        val task = inputData.getString(BackgroundScheduler.TASK)
         val completed = withTimeoutOrNull(25_000L) {
-            try {
-                entry.outboxCoordinator().drainOutbox()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("P0SyncWorker", "Outbox drain failed in background", e)
-                shouldRetry = true
+            // An unrelated slow delivery must not consume the entire polling budget.
+            val outbox = async {
+                task == BackgroundScheduler.WRITEBACK ||
+                    attempt("Outbox") { entry.outboxCoordinator().drainOutbox() }
             }
-            try {
-                entry.writebackCoordinator().drainDueWritebacks()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("P0SyncWorker", "Writeback drain failed in background", e)
-                shouldRetry = true
+            val writeback = async {
+                task == BackgroundScheduler.OUTBOX ||
+                    attempt("Writeback") { entry.writebackCoordinator().drainDueWritebacks() }
             }
-            val reports = try {
-                entry.syncCoordinator().syncPinnedAccounts()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("P0SyncWorker", "Pinned account sync failed in background", e)
-                shouldRetry = true
-                emptyList()
+            val inbox = async {
+                task != null || attempt("Pinned sync") {
+                    if (entry.preferences().snapshot().backgroundSyncEnabled) syncPinned(entry)
+                }
             }
-            if (reports.isNotEmpty() && reports.all { !it.success }) {
-                shouldRetry = true
-            }
-            for (r in reports) {
-                if (r.newlyArrivedUnread.isEmpty() || entry.database().accountDao().getById(r.accountId)?.mailAlerts != true) continue
-                for (msg in r.newlyArrivedUnread) {
-                    ZmailNotifications.showNewMailNotification(applicationContext, r.email, msg)
+            awaitAll(outbox, writeback, inbox).all { it }
+        }
+        val shouldRetry = completed != true
+        return if (shouldRetry && runAttemptCount < 3) Result.retry() else Result.success()
+    }
+
+    private suspend fun attempt(name: String, work: suspend () -> Unit): Boolean {
+        return try {
+            work()
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            android.util.Log.w("P0SyncWorker", "$name failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private suspend fun syncPinned(entry: SyncWorkerEntryPoint) {
+        var attempts = 0
+        var successes = 0
+        entry.syncCoordinator().pinnedReports().collect { report ->
+            attempts++
+            if (report.success) successes++
+            if (report.newlyArrivedUnread.isEmpty()) return@collect
+            val account = entry.database().accountDao().getById(report.accountId)
+            if (account?.mailAlerts == true && account.status != "DISABLED") {
+                for (message in report.newlyArrivedUnread) {
+                    ZmailNotifications.showNewMailNotification(applicationContext, report.email, message)
                 }
             }
         }
-        if (completed == null) {
-            android.util.Log.w("P0SyncWorker", "Background sync timed out at 25s")
-            shouldRetry = true
-        }
-        return if (shouldRetry && runAttemptCount < 3) Result.retry() else Result.success()
+        check(attempts == 0 || successes > 0) { "本次收件箱同步均未成功" }
     }
 
     companion object {
@@ -313,7 +348,8 @@ class TokenRefreshForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CANCEL) {
             activeJob?.cancel()
-            stopSelf()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
             return START_NOT_STICKY
         }
 
@@ -337,16 +373,24 @@ class TokenRefreshForegroundService : Service() {
                     manager.notify(NOTIF_ID_DONE, buildDoneNotification("没有需要续期的临期 Outlook 账号"))
                     return@launch
                 }
+                var lastNotification = 0L
                 entry.tokenRefreshCoordinator().refreshBatch(ids).collect { p ->
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (p.completed < p.total && now - lastNotification < 300L) return@collect
+                    lastNotification = now
                     val text = "进度 ${p.completed}/${p.total} · 轮换 ${p.rotatedCount} · 有效 ${p.validUnrotatedCount} · 失败 ${p.failedCount}"
                     manager.notify(NOTIF_ID, buildProgressNotification(text, p.completed, p.total))
                     if (p.completed >= p.total) {
                         manager.notify(NOTIF_ID_DONE, buildDoneNotification("Token 续期完成：$text"))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                runCatching { manager.notify(NOTIF_ID_DONE, buildDoneNotification("续期中断，请在维护页查看")) }
             } finally {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf(startId)
+                // A superseded job must not remove its successor's foreground notification.
+                if (stopSelfResult(startId)) stopForeground(STOP_FOREGROUND_REMOVE)
             }
         }
         return START_NOT_STICKY

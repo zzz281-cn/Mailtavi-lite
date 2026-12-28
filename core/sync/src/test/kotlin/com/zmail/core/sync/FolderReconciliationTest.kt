@@ -9,6 +9,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FolderReconciliationTest {
+    @Test fun frequentPollsDoNotPostponeFolderDiscoveryForever() {
+        val day = 86_400_000L
+        assertTrue(shouldDiscoverFolders(0, 1000))
+        assertFalse(shouldDiscoverFolders(day + 10, day + 20))
+        assertTrue(shouldDiscoverFolders(day - 10, day + 10))
+        assertTrue(shouldDiscoverFolders(day + 100, day))
+    }
+
     @Test fun previewFetchUsesActualSyncProtocol() {
         assertTrue(result(SyncWindow.IMAP_FULL).hasImapUids())
         assertTrue(result(SyncWindow.IMAP_INCREMENTAL).hasImapUids())
@@ -42,6 +50,16 @@ class FolderReconciliationTest {
         val page = result(SyncWindow.GRAPH_PAGE)
         assertEquals(listOf(1L), page.vanishedIds(local))
         assertEquals(0L, folder.copy(lastFullSyncAt = 1).afterSync(page, 2).lastFullSyncAt)
+    }
+
+    @Test fun onlyVerifiedCompleteFoldersCanRemoveRowsBeforeTheWindow() {
+        for (window in listOf(SyncWindow.IMAP_FULL, SyncWindow.GRAPH_PAGE)) {
+            val partial = result(window)
+            val complete = partial.copy(coversEntireFolder = true, totalCount = 1)
+            assertEquals(listOf(1L, 3L, 4L), complete.vanishedIds(local))
+            assertTrue(runCatching { complete.copy(totalCount = 2).vanishedIds(local) }.isFailure)
+            assertTrue(partial.copy(headers = emptyList()).vanishedIds(local).isEmpty())
+        }
     }
 
     @Test fun frequentPollsDoNotMoveFullSyncDeadline() {
