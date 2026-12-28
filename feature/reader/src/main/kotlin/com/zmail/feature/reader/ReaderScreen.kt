@@ -91,6 +91,7 @@ fun ReaderScreen(
 ) {
     val colors = ZmailTheme.colors
     val uiState by viewModel.state.collectAsStateWithLifecycle()
+    val translationState by viewModel.translationState.collectAsStateWithLifecycle()
     val threadMessages by viewModel.threadMessages.collectAsStateWithLifecycle()
     val textZoom by viewModel.readerTextZoom.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -331,6 +332,28 @@ fun ReaderScreen(
                             )
                         }
                     }
+                    val translationBar: (@Composable () -> Unit)? = if (translationState.showBar && translationState.messageId == msg.id) {
+                        {
+                            ReaderTranslationBar(
+                                state = translationState,
+                                onSelectSource = viewModel::selectTranslationSource,
+                                onSelectTarget = viewModel::selectTranslationTarget,
+                                onSelectEngine = viewModel::selectTranslationEngine,
+                                onSelectDisplayMode = viewModel::selectTranslationDisplayMode,
+                                onTranslate = { viewModel.startTranslation(autoTriggered = false) },
+                                onCancel = viewModel::cancelTranslation,
+                                onDownloadPacks = viewModel::downloadMissingLanguagePacks,
+                                onRequestAiConsent = viewModel::requestAiConsentDialog
+                            )
+                        }
+                    } else null
+                    val readyTranslation = (translationState.phase as? ReaderTranslationPhase.Ready)
+                        ?.result
+                        ?.takeIf {
+                            it.messageId == msg.id &&
+                                it.contentHash == payload.translationSource.contentHash &&
+                                translationState.displayMode != com.zmail.core.model.TranslationDisplayMode.ORIGINAL
+                        }
                     ReaderContent(
                         payload = payload,
                         thread = threadMessages,
@@ -341,33 +364,53 @@ fun ReaderScreen(
                         },
                         toolbarSummary = toolbarSummary,
                         details = details, setDetails = { details = it },
-                        tools = tools, attachments = attachments, modifier = Modifier.weight(1f)
+                        tools = tools, translationBar = translationBar, attachments = attachments, modifier = Modifier.weight(1f)
                     ) {
-                        IsolatedMailWebView(
-                            token = payload.bodyToken,
-                            tokenStore = viewModel.bodyTokenStore,
-                            preview = msg.previewText,
-                            onReload = { viewModel.load(forceAllowRemoteImages = false) },
-                            isDark = colors.isDark,
-                            textZoom = LocalDensity.current.mailBodyWebZoom(textZoom),
-                            onFetchRemoteImage = { remoteUrl ->
-                                viewModel.fetchRemoteImageBlocking(msg.accountId, remoteUrl)
-                            },
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .clip(ZmailCardShape),
-                            onOpenExternalLink = { url ->
-                                runCatching {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
-                                }.onFailure {
-                                    coroutineScope.launch { snackbarHostState.showSnackbar("无法打开链接") }
+                        if (readyTranslation != null) {
+                            TranslatedMailBody(
+                                result = readyTranslation,
+                                displayMode = translationState.displayMode,
+                                textZoom = textZoom,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(ZmailCardShape)
+                            )
+                        } else {
+                            IsolatedMailWebView(
+                                token = payload.bodyToken,
+                                tokenStore = viewModel.bodyTokenStore,
+                                preview = msg.previewText,
+                                onReload = { viewModel.load(forceAllowRemoteImages = false) },
+                                isDark = colors.isDark,
+                                textZoom = LocalDensity.current.mailBodyWebZoom(textZoom),
+                                onFetchRemoteImage = { remoteUrl ->
+                                    viewModel.fetchRemoteImageBlocking(msg.accountId, remoteUrl)
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(ZmailCardShape),
+                                onOpenExternalLink = { url ->
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+                                    }.onFailure {
+                                        coroutineScope.launch { snackbarHostState.showSnackbar("无法打开链接") }
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
         }
+    }
+
+    translationState.pendingConsent?.let { consent ->
+        AiTranslationConsentDialog(
+            consent = consent,
+            onConfirmOnce = { viewModel.confirmAiConsentAndTranslate(rememberForEndpoint = false) },
+            onConfirmRemember = { viewModel.confirmAiConsentAndTranslate(rememberForEndpoint = true) },
+            onDismiss = viewModel::dismissAiConsentDialog
+        )
     }
 
     if (showDeleteConfirm) {

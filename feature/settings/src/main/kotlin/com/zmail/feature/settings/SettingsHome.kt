@@ -24,6 +24,7 @@ import com.zmail.core.storage.ZmailSettingsSnapshot
 internal enum class PrefPage(val title: String, val keywords: String = "") {
     HOME("设置"),
     APPEARANCE("外观与阅读", "主题 字体 字号 缩放 深色 浅色 夜间"),
+    TRANSLATION("语言与翻译", "翻译 离线 ML Kit AI 双语 语言包 缓存 隐私"),
     COMPOSING("写信与发送", "撤销 发送 延迟 倒计时 防误发"),
     SYNC("同步与通知", "推送 后台 间隔 主要 提醒"),
     LOCK("应用锁", "密码 PIN 指纹 安全 生物识别 锁定"),
@@ -52,7 +53,7 @@ internal fun SettingsHome(
 ) {
     val c = ZmailTheme.colors
     val sections = listOf(
-        "使用偏好" to listOf(PrefPage.APPEARANCE, PrefPage.COMPOSING, PrefPage.SYNC, PrefPage.LOCK, PrefPage.IMAGES),
+        "使用偏好" to listOf(PrefPage.APPEARANCE, PrefPage.TRANSLATION, PrefPage.COMPOSING, PrefPage.SYNC, PrefPage.LOCK, PrefPage.IMAGES),
         "数据与连接" to listOf(PrefPage.NETWORK, PrefPage.STORAGE, PrefPage.BACKUP),
         "效率工具" to listOf(PrefPage.RULES, PrefPage.TEMP)
     )
@@ -72,6 +73,7 @@ internal fun SettingsHome(
                     if (index > 0) HorizontalDivider(Modifier.padding(start = 64.dp), color = c.cardBorder)
                     val (icon, tint, value) = when (page) {
                         PrefPage.APPEARANCE -> Triple(Icons.Rounded.Palette, c.indigo, settings.themeMode.displayName)
+                        PrefPage.TRANSLATION -> Triple(Icons.Rounded.Translate, c.primary, settings.translationEngine.shortName)
                         PrefPage.COMPOSING -> Triple(
                             Icons.AutoMirrored.Rounded.ScheduleSend,
                             c.primary,

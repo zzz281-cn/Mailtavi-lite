@@ -1533,6 +1533,7 @@ fun AccountsScreen(
                     CircularProgressIndicator(color = colors.primary)
                 }
             } else {
+                val blockedCloudIds by viewModel.cloudTranslationBlockedIds.collectAsStateWithLifecycle()
                 EditAccountLoginSheetContent(
                     groups = groups,
                     tags = tags,
@@ -1541,6 +1542,10 @@ fun AccountsScreen(
                     existingPassword = existingPassword,
                     existingRefreshToken = existingRefreshToken,
                     account = acc,
+                    cloudTranslationBlocked = acc.id in blockedCloudIds,
+                    onToggleCloudTranslationBlocked = { blocked ->
+                        viewModel.setAccountCloudTranslationBlocked(acc.id, blocked)
+                    },
                     testResult = testResult,
                     isTesting = isTestingConnection,
                     isProbing = isProbingServer,
@@ -2845,6 +2850,8 @@ private fun EditAccountLoginSheetContent(
     existingPassword: String,
     existingRefreshToken: String,
     account: com.zmail.core.storage.AccountEntity,
+    cloudTranslationBlocked: Boolean,
+    onToggleCloudTranslationBlocked: (Boolean) -> Unit,
     testResult: ConnectionTestResult?,
     isTesting: Boolean,
     isProbing: Boolean,
@@ -2976,7 +2983,7 @@ private fun EditAccountLoginSheetContent(
                     modifier = Modifier.height(34.dp)
                 ) {
                     Text(
-                        "此邮箱的通知设置",
+                        "此邮箱的通知与翻译隐私",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (showAlerts) colors.primary else colors.inkPrimary
                     )
@@ -3000,6 +3007,20 @@ private fun EditAccountLoginSheetContent(
                         }
                         Text(
                             "跟随全局后台同步与系统通知权限，仅主要 P0 邮箱会定期收信。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary
+                        )
+                        HorizontalDivider(color = colors.cardBorder)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("禁止云端 AI 翻译", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            androidx.compose.material3.Switch(
+                                checked = cloudTranslationBlocked,
+                                onCheckedChange = onToggleCloudTranslationBlocked,
+                                colors = com.zmail.core.designsystem.zmailSwitchColors()
+                            )
+                        }
+                        Text(
+                            "开启后，此账号仅允许本机离线翻译，绝不会将邮件文本发送至 AI HTTPS 服务。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary
                         )

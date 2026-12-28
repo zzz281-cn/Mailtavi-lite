@@ -72,6 +72,7 @@ internal fun ReaderContent(
     details: Boolean,
     setDetails: (Boolean) -> Unit,
     tools: (@Composable () -> Unit)?,
+    translationBar: (@Composable () -> Unit)? = null,
     attachments: (@Composable () -> Unit)?,
     modifier: Modifier = Modifier,
     body: @Composable () -> Unit
@@ -100,6 +101,7 @@ internal fun ReaderContent(
                 ReaderHeader(payload, layout, onCopySender, onDetails = { setDetails(true) })
                 if (!layout.toolsInDetails) tools?.invoke()
             }
+            translationBar?.invoke()
             Surface(Modifier.weight(1f).fillMaxWidth(), shape = ZmailCardShape, color = colors.card) { body() }
             if (!layout.attachmentsInDetails) attachments?.invoke()
         }
@@ -107,6 +109,7 @@ internal fun ReaderContent(
             ReaderDetails(payload, onClose = { setDetails(false) }) {
                 if (layout.threadInDetails) switcher()
                 if (layout.toolsInDetails) tools?.invoke()
+                if (toolbarSummary) translationBar?.invoke()
                 if (layout.attachmentsInDetails) attachments?.invoke()
             }
         }

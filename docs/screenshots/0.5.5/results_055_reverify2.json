@@ -1,0 +1,11 @@
+{
+  "saved_key_bound_to_initial_endpoint": true,
+  "endpoint_changed_warning_shown": true,
+  "exact_test_button_clicked": true,
+  "test_conn_refuses_old_key_on_new_port": true,
+  "draft_key_cleared_notice_shown": true,
+  "draft_key_not_leaked_in_ui": true,
+  "other_host_still_refuses_old_key": true,
+  "crash_free": true,
+  "no_keys_in_logs": true
+}

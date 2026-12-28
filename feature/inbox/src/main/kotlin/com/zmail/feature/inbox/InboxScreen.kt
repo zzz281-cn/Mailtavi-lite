@@ -297,10 +297,6 @@ fun InboxScreen(
         drawerState = drawerState,
         folderWidth = folderWidth,
         drawerContent = {
-            val mailboxes by viewModel.drawerMailboxes.collectAsStateWithLifecycle()
-            val (pinnedAccounts, activeTierAccounts) = remember(mailboxes) {
-                mailboxes.partition { it.syncTier == "P0_PINNED" }
-            }
             val visibleGroupNodes = remember(groups, collapsedGroupIds, groupSearchQuery) {
                 SidebarGroupTreeHelper.buildVisibleNodes(groups, collapsedGroupIds, groupSearchQuery)
             }
@@ -347,44 +343,6 @@ fun InboxScreen(
                         modifier = Modifier.padding(horizontal = 12.dp)
                     )
                 }
-
-                listOf("主要邮箱 (P0)" to pinnedAccounts, "活跃邮箱 (P1)" to activeTierAccounts)
-                    .forEachIndexed { index, (title, mailboxes) ->
-                        if (mailboxes.isEmpty()) return@forEachIndexed
-                        item(key = "tier-$index", contentType = "section") {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.inkSecondary,
-                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 10.dp)
-                            )
-                        }
-                        items(mailboxes, key = { "tier-$index-mailbox-${it.id}" }, contentType = { "mailbox" }) { acc ->
-                            NavigationDrawerItem(
-                                label = {
-                                    Text(acc.email, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodyMedium)
-                                },
-                                badge = {
-                                    if (acc.unreadCount > 0) {
-                                        ZmailPillBadge(acc.unreadCount.toString(),
-                                            if (index == 0) colors.primary else colors.indigoSoft,
-                                            if (index == 0) colors.onPrimary else colors.indigo)
-                                    }
-                                },
-                                selected = (scope as? InboxScope.Account)?.accountId == acc.id,
-                                onClick = {
-                                    onDismissReader()
-                                    viewModel.selectAccount(acc.id, acc.email)
-                                    coroutineScope.launch { drawerState.close() }
-                                },
-                                icon = { SenderAvatar(label = acc.email, seed = acc.email, size = 28.dp) },
-                                colors = NavigationDrawerItemDefaults.colors(selectedContainerColor = colors.primarySoft),
-                                modifier = Modifier.padding(horizontal = 12.dp)
-                            )
-                        }
-                    }
 
                 item(key = "group-controls") {
                     Row(

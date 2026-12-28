@@ -252,6 +252,9 @@ interface AccountDao {
     @Query("SELECT * FROM accounts ORDER BY id ASC")
     suspend fun getAll(): List<AccountEntity>
 
+    @Query("SELECT * FROM accounts ORDER BY email COLLATE NOCASE")
+    fun observeAll(): Flow<List<AccountEntity>>
+
     @Query("SELECT * FROM accounts WHERE sync_tier = :tier AND status = 'ACTIVE' ORDER BY id ASC")
     suspend fun getActiveByTier(tier: String): List<AccountEntity>
 

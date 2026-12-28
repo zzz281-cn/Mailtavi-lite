@@ -1,0 +1,16 @@
+{
+  "synced": true,
+  "real_mlkit_translated": true,
+  "offline_preserves_https_url_verbatim": true,
+  "offline_preserves_otp_verbatim": true,
+  "offline_preserves_order_verbatim": true,
+  "offline_preserves_email_verbatim": true,
+  "css_hidden_excluded": true,
+  "airplane_offline_second_email": true,
+  "bound_key_label_visible": true,
+  "endpoint_change_warning_visible": true,
+  "test_conn_refuses_old_key_on_new_port": false,
+  "consent_dialog_shows_once_and_remember": true,
+  "crash_free": true,
+  "no_secret_in_logs": true
+}

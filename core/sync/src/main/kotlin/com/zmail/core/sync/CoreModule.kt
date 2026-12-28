@@ -11,6 +11,18 @@ import com.zmail.core.network.RoutedSocketFactory
 import com.zmail.core.security.BodyTokenStore
 import com.zmail.core.security.CredentialVault
 import com.zmail.core.security.TinkCredentialVault
+import com.zmail.core.sync.translation.AiTranslationTransport
+import com.zmail.core.sync.translation.LanguageDetector
+import com.zmail.core.sync.translation.MlKitLanguageDetector
+import com.zmail.core.sync.translation.MlKitModelPackManager
+import com.zmail.core.sync.translation.MlKitOfflineTranslator
+import com.zmail.core.sync.translation.ModelPackManager
+import com.zmail.core.sync.translation.OfflineTranslator
+import com.zmail.core.sync.translation.OkHttpAiTranslationTransport
+import com.zmail.core.sync.translation.OpenAiCompatibleClient
+import com.zmail.core.sync.translation.TranslationApiKeyStore
+import com.zmail.core.sync.translation.TranslationCache
+import com.zmail.core.sync.translation.TranslationCoordinator
 import com.zmail.core.smtp.SmtpClient
 import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.BlobStore
@@ -102,4 +114,55 @@ object CoreModule {
     @Provides
     @Singleton
     fun provideMailBackend(hybridMailBackend: HybridMailBackend): MailBackend = hybridMailBackend
+
+    @Provides
+    @Singleton
+    fun provideTranslationCache(): TranslationCache = TranslationCache()
+
+    @Provides
+    @Singleton
+    fun provideTranslationApiKeyStore(vault: CredentialVault): TranslationApiKeyStore =
+        TranslationApiKeyStore(vault)
+
+    @Provides
+    @Singleton
+    fun provideLanguageDetector(): LanguageDetector = MlKitLanguageDetector()
+
+    @Provides
+    @Singleton
+    fun provideModelPackManager(): ModelPackManager = MlKitModelPackManager()
+
+    @Provides
+    @Singleton
+    fun provideOfflineTranslator(packManager: ModelPackManager): OfflineTranslator =
+        MlKitOfflineTranslator(packManager)
+
+    @Provides
+    @Singleton
+    fun provideAiTranslationTransport(): AiTranslationTransport = OkHttpAiTranslationTransport()
+
+    @Provides
+    @Singleton
+    fun provideOpenAiCompatibleClient(transport: AiTranslationTransport): OpenAiCompatibleClient =
+        OpenAiCompatibleClient(transport)
+
+    @Provides
+    @Singleton
+    fun provideTranslationCoordinator(
+        preferences: AppPreferences,
+        languageDetector: LanguageDetector,
+        modelPackManager: ModelPackManager,
+        offlineTranslator: OfflineTranslator,
+        aiClient: OpenAiCompatibleClient,
+        apiKeyStore: TranslationApiKeyStore,
+        cache: TranslationCache
+    ): TranslationCoordinator = TranslationCoordinator(
+        preferences = preferences,
+        languageDetector = languageDetector,
+        modelPackManager = modelPackManager,
+        offlineTranslator = offlineTranslator,
+        aiClient = aiClient,
+        apiKeyStore = apiKeyStore,
+        cache = cache
+    )
 }

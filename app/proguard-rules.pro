@@ -48,3 +48,16 @@
 -keep class com.zmail.core.sync.P0SyncWorker { *; }
 -keep class com.zmail.core.sync.CopyOtpReceiver { *; }
 -keep class com.zmail.core.sync.TokenRefreshForegroundService { *; }
+
+# Google ML Kit On-Device Translation & Language Identification
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+-keep class com.google.android.gms.internal.mlkit_translate.** { *; }
+-dontwarn com.google.android.gms.internal.mlkit_translate.**
+-keep class com.google.android.gms.internal.mlkit_language_id.** { *; }
+-dontwarn com.google.android.gms.internal.mlkit_language_id.**
+-keep class com.google.android.gms.internal.mlkit_language_id_common.** { *; }
+-dontwarn com.google.android.gms.internal.mlkit_language_id_common.**
+-keepclasseswithmembernames class * {
+    native <methods>;
+}

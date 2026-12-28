@@ -1,0 +1,12 @@
+{
+  "settings_translation_opened": true,
+  "default_offline_mlkit_visible": true,
+  "default_target_zh_visible": true,
+  "mlkit_attribution_visible": false,
+  "ai_https_section_visible": true,
+  "cache_section_visible": true,
+  "pack_download_attempted": true,
+  "settings_dark_captured": true,
+  "crash_free": true,
+  "log_leak_free": true
+}

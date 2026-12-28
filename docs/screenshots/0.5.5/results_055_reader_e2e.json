@@ -1,0 +1,16 @@
+{
+  "fictional_english_email_synced": true,
+  "reader_translation_bar_visible": true,
+  "reader_autodetect_en": true,
+  "missing_pack_prompted": true,
+  "no_auto_cloud_fallback_notice": true,
+  "real_mlkit_download_and_translate": true,
+  "hidden_secret_excluded": true,
+  "real_offline_second_email_translated": true,
+  "http_url_rejected_ui": true,
+  "api_key_masked_in_ui": true,
+  "host_unconfirmed_notice": true,
+  "ai_consent_dialog_shown": true,
+  "crash_free": true,
+  "no_key_or_secret_in_logs": true
+}

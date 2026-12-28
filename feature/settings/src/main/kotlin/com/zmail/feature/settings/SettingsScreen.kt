@@ -146,6 +146,7 @@ fun SettingsScreen(
                             verticalArrangement = Arrangement.spacedBy(17.dp)) {
                             when (detail) {
                                 PrefPage.APPEARANCE -> Appearance(settings, viewModel)
+                                PrefPage.TRANSLATION -> TranslationSettingsSection(settings, viewModel)
                                 PrefPage.COMPOSING -> ComposingPreferences(settings, viewModel)
                                 PrefPage.SYNC -> BackgroundSync(settings, viewModel)
                                 PrefPage.IMAGES -> ImagePrivacy(settings, viewModel)

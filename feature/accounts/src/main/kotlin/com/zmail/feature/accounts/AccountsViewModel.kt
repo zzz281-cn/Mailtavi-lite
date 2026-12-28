@@ -177,6 +177,17 @@ class AccountsViewModel @Inject constructor(
         .map { it.appLockEnabled }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(0, 0), true)
 
+    val cloudTranslationBlockedIds: StateFlow<Set<Long>> = appPreferences.settingsFlow
+        .map { it.translationCloudBlockedAccountIds }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    fun setAccountCloudTranslationBlocked(accountId: Long, blocked: Boolean) {
+        viewModelScope.launch {
+            appPreferences.setAccountCloudTranslationBlocked(accountId, blocked)
+            _message.value = if (blocked) "已禁止该账号使用云端 AI 翻译" else "已允许该账号在确认后使用云端 AI 翻译"
+        }
+    }
+
     private val _filter = MutableStateFlow(AccountsFilter())
     val filter: StateFlow<AccountsFilter> = _filter.asStateFlow()
 

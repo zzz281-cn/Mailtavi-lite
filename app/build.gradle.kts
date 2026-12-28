@@ -64,8 +64,8 @@ android {
         applicationId = "com.zmail.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.5.4"
+        versionCode = 10
+        versionName = "0.5.5"
     }
 
     if (hasReleaseSigning) {

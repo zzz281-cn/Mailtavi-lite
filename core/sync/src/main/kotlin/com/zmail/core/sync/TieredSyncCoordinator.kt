@@ -88,7 +88,8 @@ data class LoadedReaderPayload(
     val bodyToken: String,
     val hasBlockedRemoteImages: Boolean,
     val attachments: List<AttachmentEntity>,
-    val isSenderTrustedForImages: Boolean = false
+    val isSenderTrustedForImages: Boolean = false,
+    val translationSource: com.zmail.core.model.TranslationSourceText = com.zmail.core.model.TranslationSourceText.EMPTY
 )
 
 data class MailServerProbeResult(
@@ -387,6 +388,8 @@ class TieredSyncCoordinator @Inject constructor(
             blobStore.read(msg.bodyPlainBlob)?.decodeToString()
         } else null
 
+        var rawSourceHtml: String? = null
+        var rawSourcePlain: String? = null
         val token = bodyTokenStore.generateToken()
         val sanitized = if (!cachedHtml.isNullOrBlank() || cachedPlain != null) {
             // Repair legacy IMAP previews without decoding an entire second copy of an HTML mail.
@@ -400,8 +403,10 @@ class TieredSyncCoordinator @Inject constructor(
                 }
             }
             if (!cachedHtml.isNullOrBlank()) {
+                rawSourceHtml = cachedHtml
                 HtmlSanitizer.sanitize(cachedHtml, token, allowRemote, msg.subject)
             } else {
+                rawSourcePlain = cachedPlain.orEmpty()
                 HtmlSanitizer.renderPlainTextToHtml(cachedPlain.orEmpty(), token)
             }
         } else {
@@ -436,8 +441,10 @@ class TieredSyncCoordinator @Inject constructor(
             }
             updatedMsg = body.message
             if (!body.html.isNullOrBlank()) {
+                rawSourceHtml = body.html
                 HtmlSanitizer.sanitize(body.html, token, allowRemote, updatedMsg.subject)
             } else {
+                rawSourcePlain = body.plain
                 HtmlSanitizer.renderPlainTextToHtml(body.plain, token)
             }
         }
@@ -458,6 +465,27 @@ class TieredSyncCoordinator @Inject constructor(
             }
         }
         if (missingPart) updatedMsg = updatedMsg.copy(bodyState = BodyState.PARTIAL.name)
+        val isPartialBody = missingPart || updatedMsg.bodyState == BodyState.PARTIAL.name
+        val translationSource = try {
+            if (!rawSourceHtml.isNullOrBlank()) {
+                com.zmail.core.security.TranslationTextExtractor.extractFromHtml(
+                    rawHtml = rawSourceHtml!!,
+                    subject = updatedMsg.subject,
+                    isPartialSource = isPartialBody
+                )
+            } else {
+                com.zmail.core.security.TranslationTextExtractor.extractFromPlainText(
+                    plainText = rawSourcePlain.orEmpty(),
+                    subject = updatedMsg.subject,
+                    isPartialSource = isPartialBody
+                )
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Translation extraction must never block normal email reading.
+            com.zmail.core.model.TranslationSourceText.EMPTY
+        }
         currentCoroutineContext().ensureActive()
         bodyTokenStore.put(
             BodyResourceBinding(
@@ -476,7 +504,8 @@ class TieredSyncCoordinator @Inject constructor(
             bodyToken = token,
             hasBlockedRemoteImages = sanitized.hasBlockedRemoteImages,
             attachments = attachments,
-            isSenderTrustedForImages = isSenderTrusted
+            isSenderTrustedForImages = isSenderTrusted,
+            translationSource = translationSource
         )
     }
 
@@ -517,6 +546,7 @@ class TieredSyncCoordinator @Inject constructor(
             }
         }
         blobsToDelete.forEach { blobStore.delete(it) }
+        appPreferences.removeCloudTranslationBlockedAccounts(accountIds)
     }
 
     suspend fun fetchRemoteImageForAccount(accountId: Long, url: String): Pair<String, ByteArray>? =

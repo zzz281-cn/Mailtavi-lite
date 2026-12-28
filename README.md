@@ -7,7 +7,7 @@
 面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
-  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.4"><img alt="Release 0.5.4" src="https://img.shields.io/badge/release-0.5.4-237A57?style=flat-square"></a>
+  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.5"><img alt="Release 0.5.5" src="https://img.shields.io/badge/release-0.5.5-237A57?style=flat-square"></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-2563EB?style=flat-square">
   <img alt="Kotlin 2.1.21" src="https://img.shields.io/badge/Kotlin-2.1.21-7541CB?style=flat-square">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-1D4ED8?style=flat-square">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#快速上手">快速上手</a> ·
-  <a href="#054-新变化">0.5.4 新变化</a> ·
+  <a href="#055-新变化">0.5.5 新变化</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能清单">功能清单</a> ·
   <a href="#隐私与备份">隐私与备份</a> ·
@@ -43,21 +43,31 @@
 | **📥** | **主要邮箱聚合，分层管理** | 收件箱可在「全部」「主要邮箱」「活跃邮箱」间切换。全部包含 P0 和 P1，后台周期同步仅拉取 P0。P2 冷备邮箱可从邮箱库单独打开。 |
 | **📱** | **手机与平板自适应** | 依据当前窗口宽高与系统字体动态调整栏数，手机单栏轻量高效，平板横屏三栏并行浏览列表与正文。 |
 | **🛡️** | **可靠发送，安全隔离** | 可配置发送前撤销窗口（关闭 / 5 / 10 / 30 秒，默认 5 秒）、退避重试与 `UNKNOWN` 重复投递保护；HTML 邮件禁脚本隔离渲染。 |
-| **🔐** | **纯端侧直连，零 AI** | 无中转服务器，不上传邮件正文做云端分析；Tink + Keystore 保护本地凭据，三级代理遵循 Fail-Closed 策略。 |
+| **🔐** | **端侧优先，按需混合翻译** | 无中转服务器；Tink + Keystore 保护本地凭据，三级代理遵循 Fail-Closed 策略。`0.5.5` 新增本机离线 ML Kit 翻译（默认）与可选用户显式确认的 OpenAI 兼容 HTTPS AI 翻译（绝不自动上传）。 |
 | **⬆️** | **应用内安全升级** | 默认从 GitHub Releases 检查新版，下载后校验 SHA-256、包名、签名证书和版本号，全部一致才会安装。 |
 
 ## 快速上手
 
-**[下载 Mailtavi lite 0.5.4 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.4/Mailtavi-lite-0.5.4.apk)** · [v0.5.4 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.4) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.4/Mailtavi-lite-0.5.4.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.5 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.5/Mailtavi-lite-0.5.5.apk)** · [v0.5.5 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.5) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.5/Mailtavi-lite-0.5.5.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
 
 > [!IMPORTANT]
-> **`0.5.4`（`versionCode = 9`）与 `0.5.0`–`0.5.3` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** 0.5.3 用户继续使用 Room `v10`。从 0.5.2 升级时，本地数据库将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.4` 并恢复配置。完整步骤见[版本升级与迁移指南](docs/updates.md)。
+> **`0.5.5`（`versionCode = 10`）与 `0.5.0`–`0.5.4` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** Room 数据库维持 `v10`，`0.5.3` / `0.5.4` 用户无迁移成本；从 `0.5.2` 升级时将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.5` 并恢复配置。因内置 ML Kit 多架构离线推理库，通用正式包体积约 **71 MB**。完整步骤见[版本升级与迁移指南](docs/updates.md)。
 
 1. **添加邮箱**：打开「邮箱库」，点击右下角 `+` →「添加单个账号」，选择服务商并填入授权信息，测试连接通过后保存。
 2. **设置主要账号**：把常用邮箱设为 **P0 主要**，回到「收件箱」下拉刷新即可统一收信。其他账号随时可以从邮箱库打开。
 3. **试发一封邮件**：点击写信图标，确认发件账号与附件，点击发送后会进入撤销倒计时；发送状态与待回写任务可在「维护」中查看。
 4. **按需配置隐私与同步**：在「设置」中调整外观主题、后台同步、通知权限、应用锁和外部图片加载策略。
 5. **以后的升级**：在「设置 → 关于与升级 → 检查更新」中直接获取 GitHub 上的最新正式版，不需要再手动下载 APK。
+
+## 0.5.5 新变化
+
+- **阅读页双引擎混合翻译栏（不改写信/发件流程）**：标题与正文附近新增紧凑翻译栏，自动本机识别源语言并支持手动切换源/目标语言（默认简体中文）与引擎；支持「原文 / 译文 / 逐段双语对照」（宽屏双语左右分栏）及主题翻译，译文以安全纯文本展示，保留隔离原文 WebView、附件、链接和远图策略。
+- **默认本机离线 ML Kit 翻译**：内置 `com.google.mlkit:translate:17.0.3` 与 `com.google.mlkit:language-id:17.0.6`，语言包需用户手动下载/删除（29 种语言）并支持离线断网复用，缺包或离线失败绝不自动下载或转云端。通过分段保护机制确保链接、邮箱、验证码和订单号原样保留。相关界面已标注「由 Google 翻译提供支持 · ML Kit 本机离线模型」。
+- **可选 OpenAI 兼容 HTTPS AI 翻译**：支持自定义 HTTPS Base URL、模型、固定文本「Hello」连接测试；遵循全局代理并禁用明文 HTTP 与重定向。API Key 使用 Tink AEAD **按规范化接口地址 AAD 绑定加密**，更改域名、端口或路径时自动拒绝复用并清空未保存草稿密钥。首次发送前弹出明确授权确认（「取消 / 仅本次 / 记住并翻译」），自动触发严格禁止走 AI，支持单账号禁云开关与分块间实时复核。
+- **设置 → 语言与翻译**：集中管理目标语言、显示模式、翻译主题、翻译栏开关、离线自动翻译（默认关闭）、忽略语言、离线语言包、AI 配置、账号云端权限与限量内存 LRU 缓存（48 条 / 400k 字符）清理。
+- **侧栏精简**：移除侧边栏中逐个展开的邮箱地址列表，保留「收件箱」与「账号分组」，切换视角更清爽。
+
+完整测试与安全复核记录见 [0.5.5 回归报告](docs/0.5.5-regression.md)。
 
 ## 0.5.4 新变化
 
@@ -125,7 +135,7 @@ Outlook 导入还支持 `邮箱----密码----client_id----refresh_token` 及最�
 | 模块 | 核心能力 |
 | --- | --- |
 | **收件箱** | 聚合 P0 和 P1 邮件，可切换层级、单个邮箱或分组。支持搜索主题、发件人与正文关键词（含中文单字召回），快速筛选未读、验证码与星标，支持 5 秒撤销删除 |
-| **阅读** | 同会话切换、发件详情与附件预览；自动识别验证码一键复制；安全隔离 HTML 正文，支持可信图片发件人/域名白名单 |
+| **阅读** | 同会话切换、发件详情与附件预览；自动识别验证码一键复制；安全隔离 HTML 正文，支持可信图片发件人/域名白名单；`0.5.5` 新增混合翻译栏（离线 ML Kit / 可选 HTTPS AI）与双语对照 |
 | **写信** | 切换发件账号，收件人建议，抄送与附件管理，本地自动保存草稿；可配置发送前撤销窗口（关闭 / 5 / 10 / 30 秒，默认 5 秒） |
 | **邮箱库** | P0 主要 / P1 活跃 / P2 冷备分层管理；三级父子分组和代理继承，彩色标签，别名、标签和备注在同一面板编辑；批量同步、改分层、移分组、打标签和配置代理 |
 | **维护** | 巡检授权状态、刷新 Outlook Token、查看发件队列退避重试与待回写任务 |
@@ -204,6 +214,7 @@ cd Mailtavi-lite
 ./gradlew :core:storage:connectedDebugAndroidTest :core:sync:connectedDebugAndroidTest :feature:inbox:connectedDebugAndroidTest :feature:reader:connectedDebugAndroidTest
 ```
 
+- **`0.5.5`（`versionCode = 10`）**：**283 项单元测试**（65 套件，0 失败 / 0 错误 / 0 跳过）、**53 项 API 34 只读模拟器仪器测试**（含真实 Tink Keystore 端点绑定加密与真实 ML Kit 端侧冒烟测试）全部通过；`:app:lintDebug` **0 错误、0 非依赖版本类警告**；端到端三轮独立复测通过（含离线断网翻译与端点变更密钥防复用 9/9）；开启 R8 的正式签名 Release APK 构建及 `apksigner` / `zipalign` / `aapt2` 校验通过。详见[0.5.5 回归报告](docs/0.5.5-regression.md)。
 - **`0.5.3`（`versionCode = 8`）**：**261 项单元测试**（62 套件）全部通过（0 失败 / 0 错误 / 0 跳过）；`:app:lintDebug` **`No issues found.`（0 错误 / 0 警告）**；Debug 与开启 R8 的正式签名 Release APK 构建及 `apksigner` / `zipalign` / `aapt2` 校验均通过。
 - **`0.5.2`（`versionCode = 7`）**：**176 项单元测试**（37 套件，含 GitHub Releases 解析、重定向校验与 `.sha256` 回退测试）全部通过；`:app:lintDebug` **0 错误 / 0 警告**；Debug 与 R8 Release 构建及正式签名校验通过。
 - **`0.5.0`（`versionCode = 5`）**：**153 项单元测试**（32 套件，含 `UndoSendGuardTest` 确定性竞态测试）、**13 项 API 34 只读模拟器仪器测试**（覆盖 Room `v7→8` / `1→8` 迁移与 FTS4、`OutboxDaoBackoffTest`、`OutboxStartupRecoveryTest`、`BackupCoordinator` 往返与 `v1` 兼容、真实 `TinkCredentialVault` + Keystore）全部通过；`:app:lintDebug` **0 错误 / 0 警告**；Debug 与 R8 Release 构建通过。详见[0.5.0 回归报告](docs/0.5.0-regression.md)。

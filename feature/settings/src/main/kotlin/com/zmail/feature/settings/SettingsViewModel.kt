@@ -8,6 +8,13 @@ import androidx.lifecycle.viewModelScope
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
+import com.zmail.core.model.TranslationDisplayMode
+import com.zmail.core.model.TranslationEngine
+import com.zmail.core.model.TranslationLanguages
+import com.zmail.core.sync.translation.AiEndpointPolicy
+import com.zmail.core.sync.translation.TranslationApiKeyStore
+import com.zmail.core.sync.translation.TranslationCache
+import com.zmail.core.sync.translation.TranslationCoordinator
 import com.zmail.core.backup.MAX_BACKUP_FILE_BYTES
 import com.zmail.core.network.readBoundedBytes
 import com.zmail.core.network.RoutedSocketFactory
@@ -38,13 +45,20 @@ data class ProxyTestState(
     val detail: String = ""
 )
 
+data class AccountCloudSummary(
+    val id: Long,
+    val email: String
+)
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val preferences: AppPreferences,
     private val blobStore: BlobStore,
     private val database: ZmailDatabase,
     private val syncCoordinator: TieredSyncCoordinator,
-    private val backupCoordinator: BackupCoordinator
+    private val backupCoordinator: BackupCoordinator,
+    private val translationCoordinator: TranslationCoordinator,
+    private val translationApiKeyStore: TranslationApiKeyStore
 ) : ViewModel() {
 
     val settings: StateFlow<ZmailSettingsSnapshot> = preferences.settingsFlow
@@ -64,6 +78,32 @@ class SettingsViewModel @Inject constructor(
 
     private val _proxyTestState = MutableStateFlow(ProxyTestState())
     val proxyTestState: StateFlow<ProxyTestState> = _proxyTestState.asStateFlow()
+
+    private val _downloadedLanguagePacks = MutableStateFlow<Set<String>>(emptySet())
+    val downloadedLanguagePacks: StateFlow<Set<String>> = _downloadedLanguagePacks.asStateFlow()
+
+    private val _busyLanguagePacks = MutableStateFlow<Set<String>>(emptySet())
+    val busyLanguagePacks: StateFlow<Set<String>> = _busyLanguagePacks.asStateFlow()
+
+    private val _packsLoading = MutableStateFlow(false)
+    val packsLoading: StateFlow<Boolean> = _packsLoading.asStateFlow()
+
+    private val _translationCacheStats = MutableStateFlow(TranslationCache.CacheStats(0, 0))
+    val translationCacheStats: StateFlow<TranslationCache.CacheStats> = _translationCacheStats.asStateFlow()
+
+    private val _aiTestState = MutableStateFlow(ProxyTestState())
+    val aiTestState: StateFlow<ProxyTestState> = _aiTestState.asStateFlow()
+
+    val allAccountsSummary: StateFlow<List<AccountCloudSummary>> = database.accountDao()
+        .observeAll()
+        .let { flow ->
+            kotlinx.coroutines.flow.flow {
+                flow.collect { list ->
+                    emit(list.map { AccountCloudSummary(it.id, it.email) })
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
         refreshCacheSize()
@@ -340,5 +380,235 @@ class SettingsViewModel @Inject constructor(
 
     fun consumeMessage() {
         _message.value = null
+    }
+
+    fun refreshTranslationStatus() {
+        _translationCacheStats.value = translationCoordinator.cacheStats()
+        viewModelScope.launch {
+            _packsLoading.value = true
+            try {
+                _downloadedLanguagePacks.value = translationCoordinator.getDownloadedPacks()
+            } finally {
+                _packsLoading.value = false
+            }
+        }
+    }
+
+    fun setTranslationEngine(engine: TranslationEngine) {
+        viewModelScope.launch {
+            preferences.setTranslationEngine(engine)
+            _message.value = if (engine == TranslationEngine.MLKIT_OFFLINE) {
+                "默认翻译引擎已设为本机离线（ML Kit）"
+            } else {
+                "已选择 AI 在线引擎；发送前仍需确认接收域名并受账号权限控制"
+            }
+        }
+    }
+
+    fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
+        viewModelScope.launch { preferences.setTranslationDisplayMode(mode) }
+    }
+
+    fun setTranslationTargetLanguage(code: String) {
+        viewModelScope.launch { preferences.setTranslationTargetLanguage(code) }
+    }
+
+    fun setTranslationShowBar(enabled: Boolean) {
+        viewModelScope.launch { preferences.setTranslationShowBar(enabled) }
+    }
+
+    fun setTranslationTranslateSubject(enabled: Boolean) {
+        viewModelScope.launch { preferences.setTranslationTranslateSubject(enabled) }
+    }
+
+    fun setTranslationAutoOffline(enabled: Boolean) {
+        viewModelScope.launch { preferences.setTranslationAutoOffline(enabled) }
+    }
+
+    fun toggleIgnoredLanguage(code: String) {
+        viewModelScope.launch {
+            val norm = TranslationLanguages.normalizeCode(code)
+            val current = settings.value.translationIgnoredLanguages.toMutableSet()
+            if (!current.add(norm)) current.remove(norm)
+            preferences.setTranslationIgnoredLanguages(current)
+        }
+    }
+
+    fun downloadLanguagePack(code: String) {
+        val norm = TranslationLanguages.normalizeCode(code)
+        if (norm in _busyLanguagePacks.value) return
+        viewModelScope.launch {
+            _busyLanguagePacks.value = _busyLanguagePacks.value + norm
+            try {
+                val res = translationCoordinator.downloadLanguagePack(norm)
+                if (res.isSuccess) {
+                    _downloadedLanguagePacks.value = translationCoordinator.getDownloadedPacks()
+                    _message.value = "已下载 ${TranslationLanguages.displayName(norm)} 离线语言包"
+                } else {
+                    _message.value = "下载 ${TranslationLanguages.displayName(norm)} 语言包失败，请检查网络后重试"
+                }
+            } finally {
+                _busyLanguagePacks.value = _busyLanguagePacks.value - norm
+            }
+        }
+    }
+
+    fun deleteLanguagePack(code: String) {
+        val norm = TranslationLanguages.normalizeCode(code)
+        if (norm in _busyLanguagePacks.value) return
+        viewModelScope.launch {
+            _busyLanguagePacks.value = _busyLanguagePacks.value + norm
+            try {
+                val res = translationCoordinator.deleteLanguagePack(norm)
+                if (res.isSuccess) {
+                    _downloadedLanguagePacks.value = translationCoordinator.getDownloadedPacks()
+                    translationCoordinator.clearCache()
+                    _translationCacheStats.value = translationCoordinator.cacheStats()
+                    _message.value = "已删除 ${TranslationLanguages.displayName(norm)} 离线语言包"
+                } else {
+                    _message.value = "删除 ${TranslationLanguages.displayName(norm)} 语言包失败"
+                }
+            } finally {
+                _busyLanguagePacks.value = _busyLanguagePacks.value - norm
+            }
+        }
+    }
+
+    fun saveAiTranslationConfig(
+        baseUrl: String,
+        model: String,
+        newApiKey: String,
+        expectedKeyEndpoint: String = "",
+        hadUnmatchedDraftKey: Boolean = false
+    ) {
+        viewModelScope.launch {
+            if (hadUnmatchedDraftKey) {
+                _message.value = "未保存的 API Key 与当前接口地址不匹配，已阻止沿用，请重新填写"
+                return@launch
+            }
+            val trimmedUrl = baseUrl.trim()
+            val normalizedEndpoint = if (trimmedUrl.isNotEmpty()) {
+                val validated = AiEndpointPolicy.validateAndNormalize(trimmedUrl)
+                if (validated.isFailure) {
+                    _message.value = validated.exceptionOrNull()?.message ?: "AI 接口地址无效"
+                    return@launch
+                }
+                validated.getOrThrow().chatCompletionsUrl
+            } else {
+                ""
+            }
+            if (newApiKey.isNotBlank() &&
+                expectedKeyEndpoint.isNotBlank() &&
+                expectedKeyEndpoint != normalizedEndpoint
+            ) {
+                _message.value = "未保存的 API Key 与当前接口地址不匹配，已阻止保存，请重新填写"
+                return@launch
+            }
+            // Encrypt FIRST before touching preferences so endpoint and key are written atomically.
+            val encryptedKey: Pair<String, String>? = if (newApiKey.isNotBlank()) {
+                if (normalizedEndpoint.isEmpty()) {
+                    _message.value = "请先填写有效的 HTTPS 接口地址再保存 API Key"
+                    return@launch
+                }
+                runCatching { translationApiKeyStore.encrypt(newApiKey, normalizedEndpoint) }.getOrElse {
+                    _message.value = "API Key 加密保存失败"
+                    return@launch
+                }
+            } else {
+                null
+            }
+            val clearedOldKey = preferences.saveTranslationAiConfigAtomic(
+                baseUrl = trimmedUrl,
+                model = model,
+                normalizedEndpoint = normalizedEndpoint,
+                newEncryptedKey = encryptedKey
+            )
+            translationCoordinator.clearCache()
+            _translationCacheStats.value = translationCoordinator.cacheStats()
+            _aiTestState.value = ProxyTestState()
+            _message.value = if (clearedOldKey && encryptedKey == null) {
+                "接口地址已变更，已清除旧 API Key，如需鉴权请重新填写"
+            } else {
+                "AI 翻译配置已保存"
+            }
+        }
+    }
+
+    fun clearAiTranslationApiKey() {
+        viewModelScope.launch {
+            preferences.clearTranslationAiApiKey()
+            translationCoordinator.clearCache()
+            _translationCacheStats.value = translationCoordinator.cacheStats()
+            _message.value = "已清除 AI API Key"
+        }
+    }
+
+    fun testAiTranslationConnection(
+        baseUrl: String,
+        model: String,
+        unsavedApiKey: String,
+        expectedKeyEndpoint: String = "",
+        hadUnmatchedDraftKey: Boolean = false
+    ) {
+        viewModelScope.launch {
+            if (hadUnmatchedDraftKey) {
+                _aiTestState.value = ProxyTestState(
+                    testing = false,
+                    success = false,
+                    detail = "未保存的 API Key 与当前接口地址不匹配，已阻止沿用，请重新填写"
+                )
+                return@launch
+            }
+            val normalizedEndpoint = AiEndpointPolicy.validateAndNormalize(baseUrl).getOrNull()?.chatCompletionsUrl.orEmpty()
+            if (unsavedApiKey.isNotBlank() &&
+                expectedKeyEndpoint.isNotBlank() &&
+                expectedKeyEndpoint != normalizedEndpoint
+            ) {
+                _aiTestState.value = ProxyTestState(
+                    testing = false,
+                    success = false,
+                    detail = "未保存的 API Key 与当前接口地址不匹配，已阻止发送，请重新填写"
+                )
+                return@launch
+            }
+            _aiTestState.value = ProxyTestState(testing = true, detail = "正在使用固定测试文本「Hello」测试连接…")
+            val res = translationCoordinator.testAiConnection(
+                rawBaseUrl = baseUrl,
+                model = model,
+                unsavedApiKey = unsavedApiKey.takeIf { it.isNotBlank() }
+            )
+            _aiTestState.value = res.fold(
+                onSuccess = { msg -> ProxyTestState(testing = false, success = true, detail = msg) },
+                onFailure = { ex -> ProxyTestState(testing = false, success = false, detail = ex.message ?: "连接测试失败") }
+            )
+        }
+    }
+
+    fun confirmAiTranslationAuthorization(normalizedEndpoint: String, host: String, includeSubject: Boolean, scope: String) {
+        viewModelScope.launch {
+            preferences.confirmTranslationAiAuthorization(normalizedEndpoint, host, includeSubject, scope)
+            _message.value = "已记住 AI 翻译授权：$host（${if (includeSubject) "主题+正文" else "仅正文"}）"
+        }
+    }
+
+    fun revokeAiTranslationConsent() {
+        viewModelScope.launch {
+            preferences.clearTranslationAiConfirmation()
+            _message.value = "已撤回云端 AI 翻译确认"
+        }
+    }
+
+    fun setAccountCloudTranslationBlocked(accountId: Long, blocked: Boolean) {
+        viewModelScope.launch {
+            preferences.setAccountCloudTranslationBlocked(accountId, blocked)
+            translationCoordinator.clearCache()
+            _translationCacheStats.value = translationCoordinator.cacheStats()
+        }
+    }
+
+    fun clearTranslationCache() {
+        translationCoordinator.clearCache()
+        _translationCacheStats.value = translationCoordinator.cacheStats()
+        _message.value = "已清空翻译内存缓存"
     }
 }

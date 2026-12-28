@@ -8,6 +8,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
+import com.zmail.core.model.TranslationConfig
+import com.zmail.core.model.TranslationDisplayMode
+import com.zmail.core.model.TranslationEngine
+import com.zmail.core.model.TranslationLanguages
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -38,8 +42,45 @@ data class ZmailSettingsSnapshot(
     val appLockTimeoutSec: Int = 0,
     val readerTextZoom: Int = 100,
     val updateFeed: String = "",
-    val undoSendWindowSeconds: Int = DEFAULT_UNDO_SEND_SECONDS
+    val undoSendWindowSeconds: Int = DEFAULT_UNDO_SEND_SECONDS,
+    val translationEngine: TranslationEngine = TranslationEngine.MLKIT_OFFLINE,
+    val translationDisplayMode: TranslationDisplayMode = TranslationDisplayMode.BILINGUAL,
+    val translationTargetLanguage: String = TranslationLanguages.DEFAULT_TARGET_CODE,
+    val translationTranslateSubject: Boolean = true,
+    val translationShowBar: Boolean = true,
+    val translationAutoOffline: Boolean = false,
+    val translationIgnoredLanguages: Set<String> = emptySet(),
+    val translationAiBaseUrl: String = "",
+    val translationAiModel: String = "",
+    val translationAiApiKeyCipherBase64: String = "",
+    val translationAiApiKeyHint: String = "",
+    val translationAiKeyBoundEndpoint: String = "",
+    val translationAiConfirmedHost: String = "",
+    val translationAiConfirmedEndpoint: String = "",
+    val translationAiConfirmedIncludeSubject: Boolean = false,
+    val translationAiConfirmedScope: String = "",
+    val translationCloudBlockedAccountIds: Set<Long> = emptySet()
 ) {
+    fun toTranslationConfig(): TranslationConfig = TranslationConfig(
+        engine = translationEngine,
+        defaultDisplayMode = translationDisplayMode,
+        targetLanguage = translationTargetLanguage,
+        translateSubject = translationTranslateSubject,
+        showTranslationBar = translationShowBar,
+        autoTranslateOffline = translationAutoOffline,
+        ignoredLanguages = translationIgnoredLanguages,
+        aiBaseUrl = translationAiBaseUrl,
+        aiModel = translationAiModel,
+        aiConfirmedHost = translationAiConfirmedHost,
+        aiConfirmedEndpoint = translationAiConfirmedEndpoint,
+        aiConfirmedIncludeSubject = translationAiConfirmedIncludeSubject,
+        aiConfirmedScope = translationAiConfirmedScope,
+        aiKeyBoundEndpoint = translationAiKeyBoundEndpoint,
+        hasAiApiKey = translationAiApiKeyCipherBase64.isNotBlank() && translationAiKeyBoundEndpoint.isNotBlank(),
+        aiApiKeyHint = translationAiApiKeyHint,
+        cloudBlockedAccountIds = translationCloudBlockedAccountIds
+    )
+
     companion object {
         const val DEFAULT_UNDO_SEND_SECONDS = 5
         val UNDO_SEND_OPTIONS = listOf(0, 5, 10, 30)
@@ -102,6 +143,23 @@ class AppPreferences(private val context: Context) {
     private val keyReaderTextZoom = intPreferencesKey("reader_text_zoom")
     private val keyUpdateFeed = stringPreferencesKey("update_feed")
     private val keyUndoSendWindowSec = intPreferencesKey("undo_send_window_sec")
+    private val keyTransEngine = stringPreferencesKey("translation_engine")
+    private val keyTransDisplayMode = stringPreferencesKey("translation_display_mode")
+    private val keyTransTargetLang = stringPreferencesKey("translation_target_lang")
+    private val keyTransSubject = booleanPreferencesKey("translation_translate_subject")
+    private val keyTransShowBar = booleanPreferencesKey("translation_show_bar")
+    private val keyTransAutoOffline = booleanPreferencesKey("translation_auto_offline")
+    private val keyTransIgnoredLangs = stringPreferencesKey("translation_ignored_langs")
+    private val keyTransAiBaseUrl = stringPreferencesKey("translation_ai_base_url")
+    private val keyTransAiModel = stringPreferencesKey("translation_ai_model")
+    private val keyTransAiKeyCipher = stringPreferencesKey("translation_ai_key_cipher")
+    private val keyTransAiKeyHint = stringPreferencesKey("translation_ai_key_hint")
+    private val keyTransAiKeyBoundEndpoint = stringPreferencesKey("translation_ai_key_bound_endpoint")
+    private val keyTransAiConfirmedHost = stringPreferencesKey("translation_ai_confirmed_host")
+    private val keyTransAiConfirmedEndpoint = stringPreferencesKey("translation_ai_confirmed_endpoint")
+    private val keyTransAiConfirmedIncludeSubject = booleanPreferencesKey("translation_ai_confirmed_include_subject")
+    private val keyTransAiConfirmedScope = stringPreferencesKey("translation_ai_confirmed_scope")
+    private val keyTransCloudBlockedIds = stringPreferencesKey("translation_cloud_blocked_account_ids")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -129,7 +187,39 @@ class AppPreferences(private val context: Context) {
             updateFeed = prefs[keyUpdateFeed].orEmpty(),
             undoSendWindowSeconds = ZmailSettingsSnapshot.normalizeUndoSendSeconds(
                 prefs[keyUndoSendWindowSec] ?: ZmailSettingsSnapshot.DEFAULT_UNDO_SEND_SECONDS
-            )
+            ),
+            translationEngine = runCatching {
+                TranslationEngine.valueOf(prefs[keyTransEngine] ?: TranslationEngine.MLKIT_OFFLINE.name)
+            }.getOrDefault(TranslationEngine.MLKIT_OFFLINE),
+            translationDisplayMode = runCatching {
+                TranslationDisplayMode.valueOf(prefs[keyTransDisplayMode] ?: TranslationDisplayMode.BILINGUAL.name)
+            }.getOrDefault(TranslationDisplayMode.BILINGUAL),
+            translationTargetLanguage = TranslationLanguages.normalizeCode(
+                prefs[keyTransTargetLang] ?: TranslationLanguages.DEFAULT_TARGET_CODE
+            ).ifBlank { TranslationLanguages.DEFAULT_TARGET_CODE },
+            translationTranslateSubject = prefs[keyTransSubject] ?: true,
+            translationShowBar = prefs[keyTransShowBar] ?: true,
+            translationAutoOffline = prefs[keyTransAutoOffline] ?: false,
+            translationIgnoredLanguages = prefs[keyTransIgnoredLangs]
+                ?.split(',')
+                ?.map { TranslationLanguages.normalizeCode(it) }
+                ?.filter { it.isNotBlank() && it != TranslationLanguages.AUTO_CODE }
+                ?.toSet()
+                .orEmpty(),
+            translationAiBaseUrl = prefs[keyTransAiBaseUrl].orEmpty(),
+            translationAiModel = prefs[keyTransAiModel].orEmpty(),
+            translationAiApiKeyCipherBase64 = prefs[keyTransAiKeyCipher].orEmpty(),
+            translationAiApiKeyHint = prefs[keyTransAiKeyHint].orEmpty(),
+            translationAiKeyBoundEndpoint = prefs[keyTransAiKeyBoundEndpoint].orEmpty(),
+            translationAiConfirmedHost = prefs[keyTransAiConfirmedHost].orEmpty(),
+            translationAiConfirmedEndpoint = prefs[keyTransAiConfirmedEndpoint].orEmpty(),
+            translationAiConfirmedIncludeSubject = prefs[keyTransAiConfirmedIncludeSubject] ?: false,
+            translationAiConfirmedScope = prefs[keyTransAiConfirmedScope].orEmpty(),
+            translationCloudBlockedAccountIds = prefs[keyTransCloudBlockedIds]
+                ?.split(',')
+                ?.mapNotNull { it.trim().toLongOrNull() }
+                ?.toSet()
+                .orEmpty()
         )
     }
 
@@ -205,6 +295,160 @@ class AppPreferences(private val context: Context) {
     suspend fun setUndoSendWindowSeconds(seconds: Int) {
         context.zmailDataStore.edit {
             it[keyUndoSendWindowSec] = ZmailSettingsSnapshot.normalizeUndoSendSeconds(seconds)
+        }
+    }
+
+    suspend fun setTranslationEngine(engine: TranslationEngine) {
+        context.zmailDataStore.edit { it[keyTransEngine] = engine.name }
+    }
+
+    suspend fun setTranslationDisplayMode(mode: TranslationDisplayMode) {
+        context.zmailDataStore.edit { it[keyTransDisplayMode] = mode.name }
+    }
+
+    suspend fun setTranslationTargetLanguage(code: String) {
+        val norm = TranslationLanguages.normalizeCode(code).ifBlank { TranslationLanguages.DEFAULT_TARGET_CODE }
+        context.zmailDataStore.edit { it[keyTransTargetLang] = norm }
+    }
+
+    suspend fun setTranslationTranslateSubject(enabled: Boolean) {
+        context.zmailDataStore.edit { it[keyTransSubject] = enabled }
+    }
+
+    suspend fun setTranslationShowBar(enabled: Boolean) {
+        context.zmailDataStore.edit { it[keyTransShowBar] = enabled }
+    }
+
+    suspend fun setTranslationAutoOffline(enabled: Boolean) {
+        context.zmailDataStore.edit { it[keyTransAutoOffline] = enabled }
+    }
+
+    suspend fun setTranslationIgnoredLanguages(codes: Set<String>) {
+        val serialized = codes.map { TranslationLanguages.normalizeCode(it) }
+            .filter { it.isNotBlank() && it != TranslationLanguages.AUTO_CODE }
+            .toSortedSet()
+            .joinToString(",")
+        context.zmailDataStore.edit { it[keyTransIgnoredLangs] = serialized }
+    }
+
+    /**
+     * Atomically saves AI endpoint config AND (optionally) encrypted API key bound to the exact
+     * normalized endpoint URL (scheme + host + port + normalized path).
+     *
+     * Rules:
+     * - Caller must encrypt `newEncryptedKey` with AAD bound to `normalizedEndpoint` BEFORE calling.
+     * - If the normalized endpoint changes (host, port, OR path), prior persistent consent is cleared.
+     * - If the normalized endpoint changes and no new key is supplied, the old key is cleared so it
+     *   can never be silently reused against a different host/port/path.
+     * - Returns `true` if an existing saved key was cleared due to endpoint change.
+     */
+    suspend fun saveTranslationAiConfigAtomic(
+        baseUrl: String,
+        model: String,
+        normalizedEndpoint: String,
+        newEncryptedKey: Pair<String, String>? = null,
+        clearKey: Boolean = false
+    ): Boolean {
+        val cleanUrl = baseUrl.trim()
+        val cleanModel = model.trim()
+        val cleanEndpoint = normalizedEndpoint.trim()
+        var clearedOldKey = false
+        context.zmailDataStore.edit {
+            val prevBound = it[keyTransAiKeyBoundEndpoint].orEmpty().trim()
+            val prevConfirmed = it[keyTransAiConfirmedEndpoint].orEmpty().trim()
+            val prevHadKey = !it[keyTransAiKeyCipher].isNullOrBlank()
+            val endpointChanged = prevConfirmed != cleanEndpoint
+            val keyEndpointChanged = prevBound.isNotEmpty() && prevBound != cleanEndpoint
+
+            it[keyTransAiBaseUrl] = cleanUrl
+            it[keyTransAiModel] = cleanModel
+
+            if (cleanEndpoint.isEmpty() || endpointChanged) {
+                it.remove(keyTransAiConfirmedHost)
+                it.remove(keyTransAiConfirmedEndpoint)
+                it.remove(keyTransAiConfirmedIncludeSubject)
+                it.remove(keyTransAiConfirmedScope)
+            }
+
+            when {
+                clearKey || cleanEndpoint.isEmpty() -> {
+                    if (prevHadKey) clearedOldKey = true
+                    it.remove(keyTransAiKeyCipher)
+                    it.remove(keyTransAiKeyHint)
+                    it.remove(keyTransAiKeyBoundEndpoint)
+                }
+                newEncryptedKey != null -> {
+                    it[keyTransAiKeyCipher] = newEncryptedKey.first
+                    it[keyTransAiKeyHint] = newEncryptedKey.second
+                    it[keyTransAiKeyBoundEndpoint] = cleanEndpoint
+                }
+                keyEndpointChanged || (prevHadKey && prevBound.isEmpty()) -> {
+                    // Legacy unbound key or key bound to a different host/port/path: drop it safely.
+                    clearedOldKey = true
+                    it.remove(keyTransAiKeyCipher)
+                    it.remove(keyTransAiKeyHint)
+                    it.remove(keyTransAiKeyBoundEndpoint)
+                }
+            }
+        }
+        return clearedOldKey
+    }
+
+    suspend fun clearTranslationAiApiKey() {
+        context.zmailDataStore.edit {
+            it.remove(keyTransAiKeyCipher)
+            it.remove(keyTransAiKeyHint)
+            it.remove(keyTransAiKeyBoundEndpoint)
+        }
+    }
+
+    suspend fun confirmTranslationAiAuthorization(
+        normalizedEndpoint: String,
+        host: String,
+        includeSubject: Boolean,
+        scope: String
+    ) {
+        context.zmailDataStore.edit {
+            it[keyTransAiConfirmedEndpoint] = normalizedEndpoint.trim()
+            it[keyTransAiConfirmedHost] = host.trim().lowercase()
+            it[keyTransAiConfirmedIncludeSubject] = includeSubject
+            it[keyTransAiConfirmedScope] = scope.trim()
+        }
+    }
+
+    suspend fun clearTranslationAiConfirmation() {
+        context.zmailDataStore.edit {
+            it.remove(keyTransAiConfirmedHost)
+            it.remove(keyTransAiConfirmedEndpoint)
+            it.remove(keyTransAiConfirmedIncludeSubject)
+            it.remove(keyTransAiConfirmedScope)
+        }
+    }
+
+    suspend fun setAccountCloudTranslationBlocked(accountId: Long, blocked: Boolean) {
+        if (accountId <= 0L) return
+        context.zmailDataStore.edit {
+            val current = it[keyTransCloudBlockedIds]
+                ?.split(',')
+                ?.mapNotNull { s -> s.trim().toLongOrNull() }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            if (blocked) current.add(accountId) else current.remove(accountId)
+            it[keyTransCloudBlockedIds] = current.sorted().joinToString(",")
+        }
+    }
+
+    suspend fun removeCloudTranslationBlockedAccounts(accountIds: Collection<Long>) {
+        if (accountIds.isEmpty()) return
+        val dropSet = accountIds.toSet()
+        context.zmailDataStore.edit {
+            val current = it[keyTransCloudBlockedIds]
+                ?.split(',')
+                ?.mapNotNull { s -> s.trim().toLongOrNull() }
+                ?.filterNot { id -> id in dropSet }
+                ?.sorted()
+                .orEmpty()
+            it[keyTransCloudBlockedIds] = current.joinToString(",")
         }
     }
 }
