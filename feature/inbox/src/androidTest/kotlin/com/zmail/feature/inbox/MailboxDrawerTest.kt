@@ -30,6 +30,7 @@ class DrawerTestActivity : ComponentActivity() {
     internal val pages = InboxPages()
     internal val completions = kotlinx.coroutines.flow.MutableSharedFlow<InboxPages>(extraBufferCapacity = 1)
     internal val list = LazyListState(40, 11)
+    val firstId = androidx.compose.runtime.mutableLongStateOf(100L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -52,8 +53,11 @@ class DrawerTestActivity : ComponentActivity() {
                     Text("Mailboxes")
                 }
             ) {
-                ScrollAfterSync(pages, list, completions, active = true)
-                LazyColumn(state = list) { items(200) { Text("Message $it") } }
+                ScrollAfterSync(pages, list, completions, active = true) { firstId.longValue }
+                val head = firstId.longValue
+                LazyColumn(state = list) {
+                    items(200, key = { head + it }) { Text("Message ${head + it}") }
+                }
             }
         }
     }
@@ -92,6 +96,14 @@ class MailboxDrawerTest {
             screen.onActivity {
                 assertEquals(0, it.list.firstVisibleItemIndex)
                 assertEquals(0, it.list.firstVisibleItemScrollOffset)
+                // Simulate the Paging snapshot arriving after the completion event.
+                it.firstId.longValue = 97L
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                assertEquals(0, it.list.firstVisibleItemIndex)
+                assertEquals(0, it.list.firstVisibleItemScrollOffset)
+                assertEquals(97L, it.list.layoutInfo.visibleItemsInfo.first().key)
             }
         }
     }

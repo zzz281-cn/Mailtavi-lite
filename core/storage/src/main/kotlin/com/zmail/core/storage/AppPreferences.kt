@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zmail.core.model.RemoteImagePolicy
@@ -59,7 +60,11 @@ data class ZmailSettingsSnapshot(
     val translationAiConfirmedEndpoint: String = "",
     val translationAiConfirmedIncludeSubject: Boolean = false,
     val translationAiConfirmedScope: String = "",
-    val translationCloudBlockedAccountIds: Set<Long> = emptySet()
+    val translationCloudBlockedAccountIds: Set<Long> = emptySet(),
+    val otpBackfillVersion: Int = 0,
+    val otpBackfillMessageCursor: Long = 0L,
+    val otpBackfillTempCursor: Long = 0L,
+    val otpBackfillCompleted: Boolean = false
 ) {
     fun toTranslationConfig(): TranslationConfig = TranslationConfig(
         engine = translationEngine,
@@ -160,6 +165,10 @@ class AppPreferences(private val context: Context) {
     private val keyTransAiConfirmedIncludeSubject = booleanPreferencesKey("translation_ai_confirmed_include_subject")
     private val keyTransAiConfirmedScope = stringPreferencesKey("translation_ai_confirmed_scope")
     private val keyTransCloudBlockedIds = stringPreferencesKey("translation_cloud_blocked_account_ids")
+    private val keyOtpBackfillVersion = intPreferencesKey("otp_backfill_version")
+    private val keyOtpBackfillMsgCursor = longPreferencesKey("otp_backfill_msg_cursor")
+    private val keyOtpBackfillTempCursor = longPreferencesKey("otp_backfill_temp_cursor")
+    private val keyOtpBackfillCompleted = booleanPreferencesKey("otp_backfill_completed")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -219,7 +228,11 @@ class AppPreferences(private val context: Context) {
                 ?.split(',')
                 ?.mapNotNull { it.trim().toLongOrNull() }
                 ?.toSet()
-                .orEmpty()
+                .orEmpty(),
+            otpBackfillVersion = prefs[keyOtpBackfillVersion] ?: 0,
+            otpBackfillMessageCursor = (prefs[keyOtpBackfillMsgCursor] ?: 0L).coerceAtLeast(0L),
+            otpBackfillTempCursor = (prefs[keyOtpBackfillTempCursor] ?: 0L).coerceAtLeast(0L),
+            otpBackfillCompleted = prefs[keyOtpBackfillCompleted] ?: false
         )
     }
 
@@ -449,6 +462,20 @@ class AppPreferences(private val context: Context) {
                 ?.sorted()
                 .orEmpty()
             it[keyTransCloudBlockedIds] = current.joinToString(",")
+        }
+    }
+
+    suspend fun saveOtpBackfillCheckpoint(
+        version: Int,
+        messageCursor: Long,
+        tempCursor: Long,
+        completed: Boolean
+    ) {
+        context.zmailDataStore.edit {
+            it[keyOtpBackfillVersion] = version
+            it[keyOtpBackfillMsgCursor] = messageCursor.coerceAtLeast(0L)
+            it[keyOtpBackfillTempCursor] = tempCursor.coerceAtLeast(0L)
+            it[keyOtpBackfillCompleted] = completed
         }
     }
 }

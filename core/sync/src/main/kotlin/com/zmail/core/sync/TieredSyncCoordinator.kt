@@ -399,7 +399,28 @@ class TieredSyncCoordinator @Inject constructor(
                     ?: blobStore.withTextReader(plainKey) { mailPreview(it) }
                 if (preview != null && preview != msg.previewText &&
                     msgDao.updatePreview(msg.id, plainKey, preview) == 1) {
-                    updatedMsg = msg.copy(previewText = preview)
+                    updatedMsg = updatedMsg.copy(previewText = preview)
+                }
+            }
+            // Repair legacy cached OTPs from the full cached body so detail, list, and OTP filter agree.
+            val recomputedOtp = if (!cachedHtml.isNullOrBlank()) {
+                val fallbackPlain = cachedPlain ?: blobStore.readHeadAndTailText(msg.bodyPlainBlob, 32_768, 32_768)
+                com.zmail.core.otp.OtpExtractor.extractFromHtml(updatedMsg.subject, cachedHtml, fallbackPlain)
+            } else {
+                com.zmail.core.otp.OtpExtractor.extract(updatedMsg.subject, cachedPlain)
+            }
+            if (recomputedOtp != updatedMsg.extractedOtp) {
+                val changed = msgDao.updateOtpIfUnchanged(
+                    id = updatedMsg.id,
+                    newOtp = recomputedOtp,
+                    expectedSubject = updatedMsg.subject,
+                    expectedPreview = updatedMsg.previewText,
+                    expectedPlainBlob = updatedMsg.bodyPlainBlob,
+                    expectedHtmlBlob = updatedMsg.bodyHtmlBlob,
+                    expectedOtp = updatedMsg.extractedOtp
+                )
+                if (changed == 1) {
+                    updatedMsg = updatedMsg.copy(extractedOtp = recomputedOtp)
                 }
             }
             if (!cachedHtml.isNullOrBlank()) {

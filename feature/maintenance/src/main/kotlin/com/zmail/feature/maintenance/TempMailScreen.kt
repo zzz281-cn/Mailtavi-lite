@@ -313,7 +313,7 @@ fun TempMailScreen(
                 } else {
                     items(messages, key = { it.id }) { msg ->
                         val preview = remember(msg) { viewModel.safePreviewText(msg).take(140) }
-                        val code = remember(msg) { com.zmail.core.otp.OtpExtractor.forList(msg.extractedOtp, msg.subject, preview) }
+                        val code = msg.extractedOtp?.takeIf { it.isNotBlank() }
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = ZmailCardShape,

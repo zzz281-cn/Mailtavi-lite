@@ -7,7 +7,7 @@
 面向 Android 手机和平板的纯端侧多邮箱客户端 ·  本地加密存储 · 无中转服务器
 
 <p>
-  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.5"><img alt="Release 0.5.5" src="https://img.shields.io/badge/release-0.5.5-237A57?style=flat-square"></a>
+  <a href="https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.6"><img alt="Release 0.5.6" src="https://img.shields.io/badge/release-0.5.6-237A57?style=flat-square"></a>
   <img alt="Android 8.0+" src="https://img.shields.io/badge/Android-8.0%2B-2563EB?style=flat-square">
   <img alt="Kotlin 2.1.21" src="https://img.shields.io/badge/Kotlin-2.1.21-7541CB?style=flat-square">
   <img alt="Jetpack Compose" src="https://img.shields.io/badge/UI-Jetpack%20Compose-1D4ED8?style=flat-square">
@@ -16,7 +16,7 @@
 
 <p>
   <a href="#快速上手">快速上手</a> ·
-  <a href="#055-新变化">0.5.5 新变化</a> ·
+  <a href="#056-新变化">0.5.6 新变化</a> ·
   <a href="#界面预览">界面预览</a> ·
   <a href="#功能清单">功能清单</a> ·
   <a href="#隐私与备份">隐私与备份</a> ·
@@ -48,16 +48,24 @@
 
 ## 快速上手
 
-**[下载 Mailtavi lite 0.5.5 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.5/Mailtavi-lite-0.5.5.apk)** · [v0.5.5 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.5) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.5/Mailtavi-lite-0.5.5.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
+**[下载 Mailtavi lite 0.5.6 正式版 APK](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.6/Mailtavi-lite-0.5.6.apk)** · [v0.5.6 发布说明](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.5.6) · [SHA-256 校验文件](https://github.com/zzz281-cn/Mailtavi-lite/releases/download/v0.5.6/Mailtavi-lite-0.5.6.apk.sha256) · [全部版本](https://github.com/zzz281-cn/Mailtavi-lite/releases) · [自行构建](#从源码构建)
 
 > [!IMPORTANT]
-> **`0.5.5`（`versionCode = 10`）与 `0.5.0`–`0.5.4` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** Room 数据库维持 `v10`，`0.5.3` / `0.5.4` 用户无迁移成本；从 `0.5.2` 升级时将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.5` 并恢复配置。因内置 ML Kit 多架构离线推理库，通用正式包体积约 **71 MB**。完整步骤见[版本升级与迁移指南](docs/updates.md)。
+> **`0.5.6`（`versionCode = 11`）与 `0.5.0`–`0.5.5` 使用同一个正式签名证书，可以直接覆盖升级，本地数据会保留。** Room 数据库维持 `v10`，`0.5.3`–`0.5.5` 用户无迁移成本；升级后会在本机后台分批补识别历史邮件验证码（不联网、不触发新增通知或规则外发）。从 `0.5.2` 升级时将从 Room `v9` 升级至 `v10` 以新增未读统计索引（不支持降级，测试前请先备份）。旧预览版 [`v0.1.0-preview.1`](https://github.com/zzz281-cn/Mailtavi-lite/releases/tag/v0.1.0-preview.1) 使用 Android Debug 签名，无法直接覆盖安装；升级前请先导出 `.zmailbak` 并妥善保存正文、附件和草稿，再卸载旧版、安装 `0.5.6` 并恢复配置。因内置 ML Kit 多架构离线推理库，通用正式包体积约 **71.5 MB**。完整步骤见[版本升级与迁移指南](docs/updates.md)。
 
 1. **添加邮箱**：打开「邮箱库」，点击右下角 `+` →「添加单个账号」，选择服务商并填入授权信息，测试连接通过后保存。
 2. **设置主要账号**：把常用邮箱设为 **P0 主要**，回到「收件箱」下拉刷新即可统一收信。其他账号随时可以从邮箱库打开。
 3. **试发一封邮件**：点击写信图标，确认发件账号与附件，点击发送后会进入撤销倒计时；发送状态与待回写任务可在「维护」中查看。
 4. **按需配置隐私与同步**：在「设置」中调整外观主题、后台同步、通知权限、应用锁和外部图片加载策略。
 5. **以后的升级**：在「设置 → 关于与升级 → 检查更新」中直接获取 GitHub 上的最新正式版，不需要再手动下载 APK。
+
+## 0.5.6 新变化
+
+- **多语言本地验证码识别与评分内核（零 AI、不上传正文）**：覆盖 **32 种语言**（简体与繁体中文合算一种）虚构样例词库，强化韩文（如数字在前的登录主题、`인증 코드`/`인증번호`）及其他语种验证码识别；保留前导零，支持 4–8 位数、常见字母数字混合、严格纯大写字母、`G-` 前缀、空格/连字符分组、零宽字符、全角及 Unicode 十进制数字、长邮件尾部扫描；降低引用历史、转发与过期旧码权重，并抑制优惠/订单/物流/电话/链接参数/金额/日期/账户尾号及子串误判（如 `Hotpot` 误含 `otp`）。
+- **HTML 隐藏节点防诱饵泄漏**：剥离 `display:none`/`visibility:hidden`/`opacity:0`/`font-size:0`/隐藏 CSS 选择器/闭合 `<details>`/注释/脚本等非可见节点；仅含隐藏内容的 HTML **不再**回退到派生纯文本或预览重新引入诱饵，并避免无关联标签间数字误拼；`HtmlSanitizer` 派生 `plainText` 同步仅提取可见文本。
+- **全链路统一取值与可恢复本地历史补识别**：贯通收件箱（含单邮箱）、详情、通知、验证码筛选、规则与临时邮箱统一读取存储值，避免每次滚动重复高成本解析；正文加载与旧缓存修正时更新存储值，预览不覆盖已有正文；升级后在后台分批本地补识别历史邮件（含旧误报、有正文与无正文主题/预览），支持版本检查点断点续跑与并发条件更新保护，**零额外联网、零新增通知、零自动转发或规则重复触发**。
+- **同步回顶体验修复**：点击刷新/下拉刷新与同步完成后立即回到列表顶部，并跟随延迟插入的新邮件头部（用户开始滑动即让出控制权）。
+- **验证范围说明**：全部新增测试与模拟器验证均基于虚构/合成邮件与本机回环模拟服务，**不代表真实邮箱服务商线上全覆盖或真实命中率**。详见 [0.5.6 回归报告](docs/0.5.6-regression.md)。
 
 ## 0.5.5 新变化
 
@@ -214,6 +222,7 @@ cd Mailtavi-lite
 ./gradlew :core:storage:connectedDebugAndroidTest :core:sync:connectedDebugAndroidTest :feature:inbox:connectedDebugAndroidTest :feature:reader:connectedDebugAndroidTest
 ```
 
+- **`0.5.6`（`versionCode = 11`）**：**298 项单元测试**（68 套件，含 91/91 基线样例与 32 语种合成正反例）、**57 项 API 34 只读模拟器仪器测试**（含真实 `ServerSocket` 回环规则监听零外发与 `MailboxDrawerTest` 回顶延迟插入）全部通过；`:app:lintDebug` **0 错误、0 致命、0 非依赖版本类警告**；端到端合成验收完成（保留初始、最终与筛选收尾三份独立 JSON 及截图）；开启 R8 的正式签名 Release APK（v2/v3）构建及 `apksigner` / `zipalign` / `aapt2` 校验通过。详见[0.5.6 回归报告](docs/0.5.6-regression.md)（验证均基于合成邮件，不代表真实服务商全覆盖）。
 - **`0.5.5`（`versionCode = 10`）**：**283 项单元测试**（65 套件，0 失败 / 0 错误 / 0 跳过）、**53 项 API 34 只读模拟器仪器测试**（含真实 Tink Keystore 端点绑定加密与真实 ML Kit 端侧冒烟测试）全部通过；`:app:lintDebug` **0 错误、0 非依赖版本类警告**；端到端三轮独立复测通过（含离线断网翻译与端点变更密钥防复用 9/9）；开启 R8 的正式签名 Release APK 构建及 `apksigner` / `zipalign` / `aapt2` 校验通过。详见[0.5.5 回归报告](docs/0.5.5-regression.md)。
 - **`0.5.3`（`versionCode = 8`）**：**261 项单元测试**（62 套件）全部通过（0 失败 / 0 错误 / 0 跳过）；`:app:lintDebug` **`No issues found.`（0 错误 / 0 警告）**；Debug 与开启 R8 的正式签名 Release APK 构建及 `apksigner` / `zipalign` / `aapt2` 校验均通过。
 - **`0.5.2`（`versionCode = 7`）**：**176 项单元测试**（37 套件，含 GitHub Releases 解析、重定向校验与 `.sha256` 回退测试）全部通过；`:app:lintDebug` **0 错误 / 0 警告**；Debug 与 R8 Release 构建及正式签名校验通过。

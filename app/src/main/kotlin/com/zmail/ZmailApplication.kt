@@ -25,6 +25,7 @@ class ZmailApplication : Application() {
     @Inject lateinit var writebackCoordinator: WritebackCoordinator
     @Inject lateinit var outboxCoordinator: OutboxCoordinator
     @Inject lateinit var tempMailClient: TempMailClient
+    @Inject lateinit var otpBackfillCoordinator: com.zmail.core.sync.OtpBackfillCoordinator
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
@@ -49,6 +50,7 @@ class ZmailApplication : Application() {
         appScope.launch {
             runCatching { outboxCoordinator.recoverStaleSendingOnStartup() }
             runCatching { tempMailClient.migrateLegacyPlaintextTokensIfNeeded() }
+            runCatching { otpBackfillCoordinator.runIfNeeded() }
             MailAttachmentProvider.removeLegacyCopies(cacheDir)
         }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {

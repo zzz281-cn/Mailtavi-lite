@@ -1,0 +1,70 @@
+{
+  "assertions": {
+    "jp_detail_otp_after_body_load": true,
+    "html_detail_real_otp_G_051234_loaded": true,
+    "html_detail_decoy_999888_suppressed": true,
+    "hidden_only_detail_no_decoy_498735": true,
+    "otp_filter_same_card_html_auth_and_G_051234_capsule": true,
+    "otp_filter_same_card_korean_auth_and_062714_capsule": true,
+    "otp_filter_same_card_jp_auth_and_049218_capsule": true,
+    "otp_filter_same_card_ru_auth_and_083719_capsule": true,
+    "otp_filter_full_list_excludes_hidden_only_sender": true,
+    "otp_filter_full_list_excludes_hidden_decoy_498735": true,
+    "otp_filter_full_list_excludes_html_decoy_999888": true,
+    "otp_filter_full_list_excludes_promo_sender": true,
+    "otp_filter_full_list_excludes_promo_123456": true,
+    "otp_filter_exact_card_count_is_4": false,
+    "zero_fatal_exceptions": true
+  },
+  "metrics": {
+    "pages_scanned": 3,
+    "unique_cards_count": 5,
+    "unique_cards": [
+      [
+        "A",
+        "Auth Demo",
+        "09:06",
+        "062714 코드를 사용하여 로그인하세요",
+        "加星标",
+        "synth@example.invalid",
+        "复制验证码 062714"
+      ],
+      [
+        "J",
+        "JP Auth",
+        "09:04",
+        "確認コードのお知らせ",
+        "加星标",
+        "認証コードは 049218 です。",
+        "synth@example.invalid",
+        "复制验证码 049218"
+      ],
+      [
+        "R",
+        "RU Auth",
+        "09:03",
+        "083719 — ваш код для входа",
+        "加星标",
+        "synth@example.invalid",
+        "复制验证码 083719"
+      ],
+      [
+        "synth@example.invalid",
+        "复制验证码 049218"
+      ],
+      [
+        "H",
+        "HTML Auth",
+        "09:02",
+        "Security verification",
+        "加星标",
+        "Your verification code is G-051234.",
+        "synth@example.invalid",
+        "复制验证码 G-051234"
+      ]
+    ],
+    "boolean_assertions_total": 15,
+    "boolean_assertions_passed": 14,
+    "boolean_assertions_failed": 1
+  }
+}

@@ -100,15 +100,17 @@ internal class FolderHeaderStore(private val database: ZmailDatabase, private va
                     if (existing.isSeen != seen || existing.isStarred != starred || preview != existing.previewText) {
                         var updated = existing.copy(isSeen = seen, isStarred = starred)
                         if (preview != existing.previewText) {
-                            updated = updated.copy(previewText = preview,
-                                extractedOtp = existing.extractedOtp ?: OtpExtractor.extract(existing.subject, preview))
-                            // Refreshing a blank preview must not replace an indexed body with just the header.
+                            updated = updated.copy(previewText = preview)
+                            // Never let a lower-quality preview overwrite an OTP computed from a cached full body.
                             if (existing.bodyHtmlBlob == null && existing.bodyPlainBlob == null) {
+                                updated = updated.copy(
+                                    extractedOtp = OtpExtractor.extract(existing.subject, preview),
+                                    bodyState = BodyState.HEADER_ONLY.name
+                                )
                                 val tokens = CjkFtsTokenizer.tokenizeForIndex(
                                     existing.subject, existing.fromName, existing.fromAddr, preview
                                 )
                                 database.upsertMessageFts(existing.id, tokens)
-                                updated = updated.copy(bodyState = BodyState.HEADER_ONLY.name)
                             }
                         }
                         msgDao.update(updated)

@@ -105,4 +105,26 @@ class SecurityModuleTest {
         assertFalse(result.html.contains("evil.com"))
         assertTrue(result.html.contains("color: blue"))
     }
+
+    @Test
+    fun `derived plainText strips hidden html decoys`() {
+        val raw = """
+            <html><body>
+              <div style="display:none">Your verification code: 498735</div>
+              <span style="visibility:hidden">OTP: 888777</span>
+              <p style="opacity:0">Login code: 666555</p>
+              <!-- Auth code: 111222 -->
+              <p>Welcome to the newsletter.</p>
+            </body></html>
+        """.trimIndent()
+        val result = HtmlSanitizer.sanitize(raw, token = "tok_hidden", subject = "Login")
+        assertEquals("Welcome to the newsletter.", result.plainText)
+        assertFalse(result.plainText.contains("498735"))
+        assertFalse(result.plainText.contains("888777"))
+        assertFalse(result.plainText.contains("666555"))
+        assertFalse(result.plainText.contains("111222"))
+
+        val hiddenOnly = "<div style='display:none'>Your verification code: 498735</div>"
+        assertEquals("", HtmlSanitizer.sanitize(hiddenOnly, token = "tok_hidden_only", subject = "Login").plainText)
+    }
 }

@@ -254,7 +254,11 @@ class TempMailClient @Inject constructor(
                     val plain = text.ifBlank {
                         if (html.isNotBlank()) HtmlSanitizer.sanitize(html, "tmp", false, subject).plainText else ""
                     }
-                    val otp = OtpExtractor.extract(subject, plain)
+                    val otp = if (html.isNotBlank()) {
+                        OtpExtractor.extractFromHtml(subject, html, text.ifBlank { null })
+                    } else {
+                        OtpExtractor.extract(subject, plain)
+                    }
                     TempMessageEntity(
                         mailboxId = box.id,
                         remoteId = remoteId,
@@ -355,7 +359,11 @@ class TempMailClient @Inject constructor(
                             subject = subject,
                             bodyHtml = html,
                             bodyText = plain,
-                            extractedOtp = OtpExtractor.extract(subject, plain),
+                            extractedOtp = if (html.isNotBlank()) {
+                                OtpExtractor.extractFromHtml(subject, html, text.ifBlank { null })
+                            } else {
+                                OtpExtractor.extract(subject, plain)
+                            },
                             receivedAt = parseFlexibleTime(o["createdAt"]?.jsonPrimitive?.contentOrNull)
                         )
                     }
@@ -432,7 +440,11 @@ class TempMailClient @Inject constructor(
                     val fallbackBody = rawSource.substringAfter("\r\n\r\n", rawSource.substringAfter("\n\n", rawSource))
                     val plain = parsedBody?.plainText?.takeIf { it.isNotBlank() }
                         ?: (if (html.isNotBlank()) HtmlSanitizer.sanitize(html, "tmp", false, subject).plainText else fallbackBody)
-                    val otp = OtpExtractor.extract(subject, plain)
+                    val otp = if (html.isNotBlank()) {
+                        OtpExtractor.extractFromHtml(subject, html, parsedBody?.plainText?.ifBlank { null })
+                    } else {
+                        OtpExtractor.extract(subject, plain)
+                    }
                     TempMessageEntity(
                         mailboxId = box.id,
                         remoteId = remoteId,

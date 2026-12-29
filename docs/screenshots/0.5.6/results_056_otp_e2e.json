@@ -1,0 +1,19 @@
+{
+  "korean_otp_capsule_in_unified_inbox": false,
+  "promo_otp_capsule_suppressed": true,
+  "ru_otp_capsule_in_unified_inbox": true,
+  "otp_filter_has_korean": false,
+  "otp_filter_has_russian": false,
+  "otp_filter_excludes_promo": true,
+  "jp_detail_otp_after_body_load": false,
+  "html_detail_real_otp_shown": false,
+  "html_detail_hidden_decoy_suppressed": false,
+  "single_mailbox_korean_otp_capsule": false,
+  "single_mailbox_korean_otp_tapped": true,
+  "single_mailbox_copy_feedback": true,
+  "scrolled_away_from_top": false,
+  "sync_scrolled_to_top_new_mail_visible": false,
+  "sync_new_mail_arrived_at_top": false,
+  "zero_outbound_webhook_on_backfill": true,
+  "zero_fatal_exceptions": true
+}

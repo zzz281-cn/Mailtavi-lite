@@ -100,6 +100,41 @@ class BlobStore(private val rootDir: File) {
 
     fun read(key: String?): ByteArray? = readFile(key) { it.readBytes() }
 
+    /**
+     * Reads at most [headChars] + [tailChars] UTF-8 characters from a blob without loading
+     * multi-megabyte cached emails entirely into memory.
+     */
+    fun readHeadAndTailText(key: String?, headChars: Int = 32_768, tailChars: Int = 32_768): String? =
+        readFile(key) { file ->
+            val maxBytes = (headChars.toLong() + tailChars.toLong()) * 4L
+            if (file.length() <= maxBytes) {
+                return@readFile file.readText(Charsets.UTF_8)
+            }
+            val head = file.bufferedReader(Charsets.UTF_8).use { reader ->
+                val buf = CharArray(headChars)
+                var read = 0
+                while (read < headChars) {
+                    val n = reader.read(buf, read, headChars - read)
+                    if (n <= 0) break
+                    read += n
+                }
+                if (read > 0 && buf[read - 1].isHighSurrogate()) read--
+                String(buf, 0, read)
+            }
+            val tailByteWindow = (tailChars.toLong() * 4L).coerceAtMost(file.length())
+            val tailBytes = java.io.RandomAccessFile(file, "r").use { raf ->
+                val start = (raf.length() - tailByteWindow).coerceAtLeast(0L)
+                raf.seek(start)
+                val out = ByteArray((raf.length() - start).toInt())
+                raf.readFully(out)
+                out
+            }
+            val tail = tailBytes.toString(Charsets.UTF_8).let {
+                if (it.length > tailChars) it.substring(it.length - tailChars) else it
+            }
+            "$head\n\n$tail"
+        }
+
     fun <T> withTextReader(key: String?, read: (BufferedReader) -> T): T? =
         readFile(key) { it.bufferedReader(Charsets.UTF_8).use(read) }
 

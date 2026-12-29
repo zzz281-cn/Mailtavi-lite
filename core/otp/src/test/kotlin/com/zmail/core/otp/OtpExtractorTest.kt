@@ -5,6 +5,16 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class OtpExtractorTest {
+    @Test fun koreanLoginCodesInCachedRowsAndNewMail() {
+        assertEquals("062714", OtpExtractor.forList(null, "062714 코드를 사용하여 로그인하세요", "안녕하세요."))
+        assertEquals("847219", OtpExtractor.extract("847219 코드로 로그인", null))
+        assertEquals("082315", OtpExtractor.forList("", "이메일 확인", "인증 코드는 082315입니다."))
+        assertEquals("7391", OtpExtractor.extract(null, "인증번호: 7391"))
+        assertNull(OtpExtractor.extract("주문번호 123456", "상품 코드를 사용하여 할인받으세요"))
+        assertNull(OtpExtractor.extract("Meta 계정에 조치가 필요합니다", "30일 이내에 조치를 취하세요"))
+        assertNull(OtpExtractor.extract("123456789 코드를 사용하여 로그인", null))
+    }
+
     @Test fun traditionalAndCachedCodes() {
         assertEquals("083719", OtpExtractor.forList(null, "確認您的電子郵件地址", "請輸入以下確認碼，確認碼 083719 如果你…"))
         assertEquals("739102", OtpExtractor.extract("", "驗證碼為 739102"))

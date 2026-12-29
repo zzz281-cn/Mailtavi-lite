@@ -113,7 +113,11 @@ object HtmlSanitizer {
             }
         }
 
-        val plainText = doc.body().text().replace(Regex("\\s+"), " ").trim()
+        val plainText = TranslationTextExtractor.extractFromHtml(rawHtml, "")
+            .paragraphs
+            .joinToString(" ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
         // Fold trailing quote block if safe
         val isForwarded = (subject != null && FORWARDED_SUBJECT_PREFIX.containsMatchIn(subject)) ||

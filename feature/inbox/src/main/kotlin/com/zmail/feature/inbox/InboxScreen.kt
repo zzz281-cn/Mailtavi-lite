@@ -150,6 +150,8 @@ import com.zmail.core.storage.GroupWithCount
 import com.zmail.core.storage.MessageListItem
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.runtime.snapshotFlow
 
@@ -200,7 +202,14 @@ fun InboxScreen(
         inboxQuery(scope, homeTier, p0Filter, searchQuery, groups)
     }
     val switchingList = requested != inboxState.pages.query
-    ScrollAfterSync(inboxState.pages, listState, viewModel.refreshResults, !switchingList && readingId == null)
+    val canResetList = !switchingList && readingId == null
+    ScrollAfterSync(inboxState.pages, listState, viewModel.refreshResults, canResetList) {
+        pagingItems.itemSnapshotList.firstOrNull()?.id
+    }
+    fun refreshInbox() {
+        if (canResetList) listState.requestScrollToItem(0)
+        viewModel.refresh()
+    }
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val drawerScroll = rememberLazyListState()
@@ -707,7 +716,7 @@ fun InboxScreen(
                                     icon = Icons.Default.Refresh,
                                     size = 42.dp,
                                     contentDescription = "刷新",
-                                    onClick = viewModel::refresh,
+                                    onClick = ::refreshInbox,
                                     containerColor = colors.card
                                 )
                                 if (pullState.distanceFraction > 0f) {
@@ -901,7 +910,7 @@ fun InboxScreen(
                     state = pullState,
                     indicator = {}, // The toolbar owns both pull feedback and sync progress.
                     isRefreshing = isSyncing,
-                    onRefresh = { viewModel.refresh() },
+                    onRefresh = ::refreshInbox,
                     modifier = Modifier.fillMaxSize()
                 ) {
                 val refreshState = loads.refresh
@@ -1603,9 +1612,7 @@ private fun MessageCard(
                     )
                 }
 
-                val code = remember(item.extractedOtp, item.subject, item.previewText) {
-                    com.zmail.core.otp.OtpExtractor.forList(item.extractedOtp, item.subject, item.previewText)
-                }
+                val code = item.extractedOtp?.takeIf { it.isNotBlank() }
                 if (showAccountBadge || code != null) {
                     Spacer(Modifier.height(8.dp))
                     FlowRow(
@@ -1640,14 +1647,27 @@ internal fun ScrollAfterSync(
     pages: InboxPages,
     listState: LazyListState,
     completions: kotlinx.coroutines.flow.Flow<InboxPages>,
-    active: Boolean
+    active: Boolean,
+    firstMessageId: () -> Long?
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val currentHead by rememberUpdatedState(firstMessageId)
     LaunchedEffect(lifecycle, pages, listState, completions, active) {
         if (!active) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            completions.collect { origin ->
-                if (origin === pages) listState.requestScrollToItem(0)
+            completions.collectLatest { origin ->
+                if (origin !== pages) return@collectLatest
+                listState.requestScrollToItem(0)
+                // Room may publish the new first row after sync completes. LazyColumn
+                // otherwise anchors the old row by its key, hiding the new messages.
+                // Only follow changes to the head, and yield to the next user scroll.
+                withTimeoutOrNull(5_000L) {
+                    snapshotFlow { listState.isScrollInProgress to currentHead() }
+                        .takeWhile { (scrolling, _) -> !scrolling }
+                        .collect { (_, head) ->
+                            if (head != null) listState.requestScrollToItem(0)
+                        }
+                }
             }
         }
     }

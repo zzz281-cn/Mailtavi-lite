@@ -54,6 +54,23 @@ data class MessageAccountPair(
     @ColumnInfo(name = "account_id") val accountId: Long
 )
 
+data class MessageOtpSnapshot(
+    val id: Long,
+    val subject: String,
+    @ColumnInfo(name = "preview_text") val previewText: String,
+    @ColumnInfo(name = "body_plain_blob") val bodyPlainBlob: String?,
+    @ColumnInfo(name = "body_html_blob") val bodyHtmlBlob: String?,
+    @ColumnInfo(name = "extracted_otp") val extractedOtp: String?
+)
+
+data class TempMessageOtpSnapshot(
+    val id: Long,
+    val subject: String,
+    @ColumnInfo(name = "body_html") val bodyHtml: String,
+    @ColumnInfo(name = "body_text") val bodyText: String,
+    @ColumnInfo(name = "extracted_otp") val extractedOtp: String?
+)
+
 @Dao
 interface GroupDao {
     @Query(
@@ -632,6 +649,41 @@ interface MessageDao {
     @Query("UPDATE messages SET preview_text = :preview WHERE id = :id AND body_plain_blob = :plainKey AND is_local_deleted = 0")
     suspend fun updatePreview(id: Long, plainKey: String, preview: String): Int
 
+    @Query("""
+        SELECT id, subject, preview_text, body_plain_blob, body_html_blob, extracted_otp
+        FROM messages
+        WHERE id > :afterId AND is_local_deleted = 0
+        ORDER BY id ASC
+        LIMIT :limit
+    """)
+    suspend fun getOtpBackfillBatch(afterId: Long, limit: Int): List<MessageOtpSnapshot>
+
+    /**
+     * Conditionally updates ONLY `extracted_otp` when the message's text/body snapshot still
+     * matches the snapshot used for extraction. Never touches `is_seen`, `is_starred`,
+     * `preview_text`, `body_state`, or blob keys.
+     */
+    @Query("""
+        UPDATE messages
+        SET extracted_otp = :newOtp
+        WHERE id = :id
+          AND is_local_deleted = 0
+          AND subject = :expectedSubject
+          AND preview_text = :expectedPreview
+          AND ((body_plain_blob IS NULL AND :expectedPlainBlob IS NULL) OR body_plain_blob = :expectedPlainBlob)
+          AND ((body_html_blob IS NULL AND :expectedHtmlBlob IS NULL) OR body_html_blob = :expectedHtmlBlob)
+          AND ((extracted_otp IS NULL AND :expectedOtp IS NULL) OR extracted_otp = :expectedOtp)
+    """)
+    suspend fun updateOtpIfUnchanged(
+        id: Long,
+        newOtp: String?,
+        expectedSubject: String,
+        expectedPreview: String,
+        expectedPlainBlob: String?,
+        expectedHtmlBlob: String?,
+        expectedOtp: String?
+    ): Int
+
     @Query("SELECT body_html_blob FROM messages WHERE body_html_blob IS NOT NULL AND account_id IN (:accountIds)")
     suspend fun getHtmlBlobKeysForAccounts(accountIds: List<Long>): List<String>
 
@@ -1027,6 +1079,33 @@ interface TempMailDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMessageIgnore(entity: TempMessageEntity): Long
+
+    @Query("""
+        SELECT id, subject, body_html, body_text, extracted_otp
+        FROM temp_messages
+        WHERE id > :afterId
+        ORDER BY id ASC
+        LIMIT :limit
+    """)
+    suspend fun getOtpBackfillBatch(afterId: Long, limit: Int): List<TempMessageOtpSnapshot>
+
+    @Query("""
+        UPDATE temp_messages
+        SET extracted_otp = :newOtp
+        WHERE id = :id
+          AND subject = :expectedSubject
+          AND body_html = :expectedHtml
+          AND body_text = :expectedText
+          AND ((extracted_otp IS NULL AND :expectedOtp IS NULL) OR extracted_otp = :expectedOtp)
+    """)
+    suspend fun updateTempOtpIfUnchanged(
+        id: Long,
+        newOtp: String?,
+        expectedSubject: String,
+        expectedHtml: String,
+        expectedText: String,
+        expectedOtp: String?
+    ): Int
 }
 
 @Dao

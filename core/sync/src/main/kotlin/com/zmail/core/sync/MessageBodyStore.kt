@@ -22,7 +22,11 @@ internal class MessageBodyStore(private val db: ZmailDatabase, private val blobs
             if (html != null) add(BlobWrite(html, "html"))
             for (part in fetched.attachments) add(BlobWrite(part.bytes, if (part.isInline) "cid" else "att"))
         }
-        val otp = original.extractedOtp ?: OtpExtractor.extract(original.subject, plain)
+        val otp = if (!html.isNullOrBlank()) {
+            OtpExtractor.extractFromHtml(original.subject, html, fetched.plainText.ifBlank { plain })
+        } else {
+            OtpExtractor.extract(original.subject, plain)
+        }
         val preview = mailPreview(plain)
         val tokens = CjkFtsTokenizer.tokenizeForIndex(
             original.subject, original.fromName, original.fromAddr, plain,
@@ -62,7 +66,7 @@ internal class MessageBodyStore(private val db: ZmailDatabase, private val blobs
                     bodyHtmlBlob = htmlKey,
                     bodyPlainBlob = plainKey,
                     previewText = if (live.remoteId == null) preview else live.previewText.ifBlank { preview },
-                    extractedOtp = live.extractedOtp ?: otp,
+                    extractedOtp = otp,
                     hasAttachments = attachments.any { !it.isInline } || live.hasAttachments
                 )
                 db.messageDao().update(updated)
