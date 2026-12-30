@@ -4,5 +4,9 @@
             android:name="com.zmail.feature.reader.BodyViewTestActivity"
             android:exported="false"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity
+            android:name="com.zmail.feature.reader.ReaderTranslationControlsActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

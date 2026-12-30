@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
-internal const val SCHEMA_VERSION = 10
+internal const val SCHEMA_VERSION = 11
 
 @Database(
     entities = [
@@ -26,7 +26,10 @@ internal const val SCHEMA_VERSION = 10
         TrustedImageSenderEntity::class,
         TempMailboxEntity::class,
         TempMessageEntity::class,
-        MailRuleEntity::class
+        MailRuleEntity::class,
+        TokenRefreshHistoryEntity::class,
+        TokenBatchJobEntity::class,
+        TokenBatchJobItemEntity::class
     ],
     version = SCHEMA_VERSION,
     exportSchema = true
@@ -46,6 +49,8 @@ abstract class ZmailDatabase : RoomDatabase() {
     abstract fun trustedImageSenderDao(): TrustedImageSenderDao
     abstract fun tempMailDao(): TempMailDao
     abstract fun mailRuleDao(): MailRuleDao
+    abstract fun tokenRefreshHistoryDao(): TokenRefreshHistoryDao
+    abstract fun tokenBatchJobDao(): TokenBatchJobDao
 
     fun upsertMessageFts(messageId: Long, searchTokens: String) {
         val db = openHelper.writableDatabase
@@ -291,9 +296,99 @@ abstract class ZmailDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Non-destructive additions. Backfill known last_refresh_at into last_attempt_at only;
+                // never infer last_success_at because v10 wrote last_refresh_at on failures too.
+                db.execSQL("ALTER TABLE accounts ADD COLUMN last_attempt_at INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN last_success_at INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN next_scheduled_at INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN consecutive_failures INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN next_retry_at INTEGER")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN last_refresh_outcome TEXT")
+                db.execSQL("ALTER TABLE accounts ADD COLUMN needs_reauth INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE accounts SET last_attempt_at = last_refresh_at WHERE last_refresh_at IS NOT NULL"
+                )
+                db.execSQL(
+                    "UPDATE accounts SET needs_reauth = 1 WHERE protocol = 'OUTLOOK_GRAPH' AND status = 'AUTH_EXPIRED'"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS token_refresh_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        timestamp_ms INTEGER NOT NULL,
+                        source TEXT NOT NULL,
+                        trigger_type TEXT NOT NULL,
+                        channel TEXT NOT NULL,
+                        outcome TEXT NOT NULL,
+                        rotated INTEGER NOT NULL,
+                        http_status INTEGER,
+                        retry_after_ms INTEGER,
+                        duration_ms INTEGER NOT NULL,
+                        summary TEXT NOT NULL,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_refresh_history_account_id ON token_refresh_history (account_id)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_refresh_history_timestamp_ms ON token_refresh_history (timestamp_ms)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_refresh_history_outcome_timestamp_ms ON token_refresh_history (outcome, timestamp_ms)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS token_batch_jobs (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        job_key TEXT NOT NULL,
+                        active_key TEXT,
+                        run_epoch INTEGER NOT NULL DEFAULT 0,
+                        mode TEXT NOT NULL,
+                        trigger_type TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        total_count INTEGER NOT NULL,
+                        completed_count INTEGER NOT NULL,
+                        rotated_count INTEGER NOT NULL,
+                        valid_unrotated_count INTEGER NOT NULL,
+                        failed_count INTEGER NOT NULL,
+                        skipped_count INTEGER NOT NULL,
+                        needs_auth_count INTEGER NOT NULL,
+                        last_email TEXT,
+                        created_at INTEGER NOT NULL,
+                        updated_at INTEGER NOT NULL,
+                        finished_at INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_token_batch_jobs_active_key ON token_batch_jobs (active_key)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_batch_jobs_job_key ON token_batch_jobs (job_key)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_batch_jobs_status ON token_batch_jobs (status)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_batch_jobs_created_at ON token_batch_jobs (created_at)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS token_batch_job_items (
+                        job_id INTEGER NOT NULL,
+                        account_id INTEGER NOT NULL,
+                        position INTEGER NOT NULL,
+                        state TEXT NOT NULL,
+                        outcome TEXT,
+                        updated_at INTEGER NOT NULL,
+                        PRIMARY KEY(job_id, account_id),
+                        FOREIGN KEY(job_id) REFERENCES token_batch_jobs(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(account_id) REFERENCES accounts(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_batch_job_items_job_id_state_position ON token_batch_job_items (job_id, state, position)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_token_batch_job_items_account_id ON token_batch_job_items (account_id)")
+            }
+        }
+
         internal fun migrations(): Array<Migration> = arrayOf(
             MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
-            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10
+            MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11
         )
 
         fun create(context: Context): ZmailDatabase {

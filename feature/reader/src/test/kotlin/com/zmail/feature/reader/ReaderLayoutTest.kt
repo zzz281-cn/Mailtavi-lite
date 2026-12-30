@@ -50,4 +50,44 @@ class ReaderLayoutTest {
         assertEquals("user@example.invalid", addressLabel("User@example.invalid", "user@example.invalid"))
         assertEquals("测试组", addressLabel("测试组", ""))
     }
+
+    @Test fun compactPortraitBudgetKeepsSenderAndQuickToolsOutOfDetails() {
+        val phone = ReaderLayout(height = 660, scale = 1f, hasThread = false, hasTools = true, hasAttachments = false)
+        assertFalse(phone.summaryOnly)
+        assertFalse(phone.toolsInDetails)
+        assertEquals(6, phone.spacing)
+    }
+
+    @Test fun statusNoticeAndOverlayFollowPhaseSafely() {
+        val idle = ReaderTranslationUiState(phase = ReaderTranslationPhase.Idle)
+        assertFalse(idle.needsStatusNotice())
+        assertNull(readerTranslatingOverlay(showTranslation = true, phase = ReaderTranslationPhase.Idle))
+        assertNotNull(readerTranslatingOverlay(showTranslation = true, phase = ReaderTranslationPhase.Translating("t", 1, 2)))
+        assertNull(readerTranslatingOverlay(showTranslation = false, phase = ReaderTranslationPhase.Translating("t", 1, 2)))
+        val failed = ReaderTranslationUiState(
+            phase = ReaderTranslationPhase.Failed(
+                com.zmail.core.model.TranslationFailure.MissingModelPack(listOf("en"))
+            )
+        )
+        assertTrue(failed.needsStatusNotice())
+        val downloading = ReaderTranslationUiState(phase = ReaderTranslationPhase.DownloadingPack(listOf("en")))
+        assertTrue(downloading.needsStatusNotice())
+    }
+
+    @Test fun translationPanelVisibilityAndDetailsSlotStayConsistentInLandscapeAndShortWindows() {
+        assertFalse(readerTranslationPanelVisible(showTranslation = true, translationSettingsExpanded = false))
+        assertTrue(readerTranslationPanelVisible(showTranslation = true, translationSettingsExpanded = true))
+        assertFalse(readerTranslationPanelVisible(showTranslation = false, translationSettingsExpanded = true))
+
+        val landscape = ReaderLayout(height = 220, scale = 1f, hasThread = false, hasTools = true, hasAttachments = false, toolbarSummary = true)
+        assertTrue(toolsInDetailsSlot(toolbarSummary = true, layout = landscape))
+
+        val shortWindow = ReaderLayout(height = 160, scale = 1f, hasThread = false, hasTools = true, hasAttachments = false, toolbarSummary = false)
+        assertTrue(shortWindow.toolsInDetails)
+        assertTrue(toolsInDetailsSlot(toolbarSummary = false, layout = shortWindow))
+
+        val normalPhone = ReaderLayout(height = 660, scale = 1f, hasThread = false, hasTools = true, hasAttachments = false, toolbarSummary = false)
+        assertFalse(normalPhone.toolsInDetails)
+        assertFalse(toolsInDetailsSlot(toolbarSummary = false, layout = normalPhone))
+    }
 }

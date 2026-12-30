@@ -695,6 +695,117 @@ class ZmailDatabaseMigrationTest {
     }
 
     @Test
+    fun migrate10To11PreservesDataAndDoesNotFabricateUnknownFields() {
+        val dbName = "zmail-migration-10-to-11-test"
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase(dbName)
+        helper.createDatabase(dbName, 10).use { old ->
+            old.execSQL("INSERT INTO groups(id, name, sort_order, default_sync_tier, created_at) VALUES (1, 'Default', 0, 'P1_ACTIVE', 1)")
+            // Active Outlook with historical anchor and auto_renew=1
+            old.execSQL("""
+                INSERT INTO accounts(id, email, display_name, provider_preset, protocol, sync_tier, status, imap_host,
+                    imap_port, imap_use_tls, smtp_host, smtp_port, smtp_use_tls, remarks, unread_count,
+                    auto_renew, rt_expires_at, last_refresh_at, last_rotated_at, created_at, updated_at)
+                VALUES (1, 'healthy@example.invalid', 'Healthy', 'outlook', 'OUTLOOK_GRAPH', 'P0_PINNED', 'ACTIVE', 'outlook.office365.com',
+                    993, 1, 'smtp.office365.com', 587, 0, 'keep-me', 2,
+                    1, 9000000000, 5000000, 4000000, 1, 1)
+            """)
+            // Failed Outlook with last_refresh_at set — MUST NOT fabricate last_success_at!
+            old.execSQL("""
+                INSERT INTO accounts(id, email, display_name, provider_preset, protocol, sync_tier, status, imap_host,
+                    imap_port, imap_use_tls, smtp_host, smtp_port, smtp_use_tls, remarks, unread_count,
+                    auto_renew, last_refresh_at, last_sync_error, created_at, updated_at)
+                VALUES (2, 'failed@example.invalid', 'Failed', 'outlook', 'OUTLOOK_GRAPH', 'P1_ACTIVE', 'ERROR', 'outlook.office365.com',
+                    993, 1, 'smtp.office365.com', 587, 0, '', 0,
+                    0, 6000000, 'timeout', 1, 1)
+            """)
+            // AUTH_EXPIRED Outlook — MUST set needs_reauth = 1 while keeping auto_renew preserved
+            old.execSQL("""
+                INSERT INTO accounts(id, email, display_name, provider_preset, protocol, sync_tier, status, imap_host,
+                    imap_port, imap_use_tls, smtp_host, smtp_port, smtp_use_tls, remarks, unread_count,
+                    auto_renew, created_at, updated_at)
+                VALUES (3, 'expired@example.invalid', 'Expired', 'outlook', 'OUTLOOK_GRAPH', 'P1_ACTIVE', 'AUTH_EXPIRED', 'outlook.office365.com',
+                    993, 1, 'smtp.office365.com', 587, 0, '', 0,
+                    1, 1, 1)
+            """)
+            // Non-Outlook IMAP account
+            old.execSQL("""
+                INSERT INTO accounts(id, email, display_name, provider_preset, protocol, sync_tier, status, imap_host,
+                    imap_port, imap_use_tls, smtp_host, smtp_port, smtp_use_tls, remarks, unread_count,
+                    auto_renew, created_at, updated_at)
+                VALUES (4, 'imap@example.invalid', 'IMAP', 'custom', 'IMAP_SMTP', 'P1_ACTIVE', 'ACTIVE', 'imap.example.invalid',
+                    993, 1, 'smtp.example.invalid', 465, 1, '', 0,
+                    0, 1, 1)
+            """)
+            old.execSQL("INSERT INTO account_secrets(account_id, secret_type, ciphertext_blob, updated_at) VALUES (1, 'REFRESH_TOKEN', X'DEADBEEF', 10)")
+            old.execSQL("INSERT INTO folders(id, account_id, remote_name, display_name, role, uid_validity, uid_next, total_count, unread_count, last_sync_at) VALUES (1, 1, 'INBOX', 'Inbox', 'INBOX', 1, 2, 1, 1, 0)")
+            old.execSQL("INSERT INTO messages(id, account_id, folder_id, uid, uid_validity, from_addr, from_name, to_json, cc_json, subject, preview_text, date_utc, size_bytes, has_attachments, is_seen, is_starred, is_local_archived, is_local_deleted, body_state) VALUES (10, 1, 1, 1, 1, 'a@example.invalid', '', '[]', '[]', 'Hello', '', 1, 0, 0, 0, 0, 0, 0, 'NONE')")
+        }
+
+        helper.runMigrationsAndValidate(dbName, 11, true, ZmailDatabase.MIGRATION_10_11).use { db ->
+            db.execSQL("PRAGMA foreign_keys=ON")
+            db.query("SELECT id, auto_renew, rt_expires_at, last_refresh_at, last_rotated_at, last_attempt_at, last_success_at, next_scheduled_at, consecutive_failures, needs_reauth, remarks FROM accounts ORDER BY id").use { c ->
+                assertTrue(c.moveToFirst())
+                // Row 1: healthy — last_attempt_at backfilled from last_refresh_at, last_success_at NOT fabricated
+                assertEquals(1, c.getInt(1))
+                assertEquals(9000000000L, c.getLong(2))
+                assertEquals(5000000L, c.getLong(3))
+                assertEquals(4000000L, c.getLong(4))
+                assertEquals(5000000L, c.getLong(5)) // last_attempt_at backfilled from known last_refresh_at
+                assertTrue(c.isNull(6)) // last_success_at NOT fabricated!
+                assertTrue(c.isNull(7)) // next_scheduled_at NOT fabricated!
+                assertEquals(0, c.getInt(8))
+                assertEquals(0, c.getInt(9))
+                assertEquals("keep-me", c.getString(10))
+
+                assertTrue(c.moveToNext())
+                // Row 2: failed — last_attempt_at backfilled, last_success_at MUST remain NULL
+                assertEquals(0, c.getInt(1))
+                assertEquals(6000000L, c.getLong(5))
+                assertTrue(c.isNull(6)) // MUST remain NULL!
+                assertEquals(0, c.getInt(9))
+
+                assertTrue(c.moveToNext())
+                // Row 3: AUTH_EXPIRED — no last_refresh_at so last_attempt_at stays NULL
+                assertEquals(1, c.getInt(1)) // auto_renew choice preserved
+                assertTrue(c.isNull(5))
+                assertTrue(c.isNull(6))
+                assertEquals(1, c.getInt(9)) // needs_reauth marked true
+
+                assertTrue(c.moveToNext())
+                // Row 4: IMAP
+                assertEquals(0, c.getInt(1))
+                assertEquals(0, c.getInt(9))
+            }
+
+            // Encrypted secret & message preserved
+            db.query("SELECT COUNT(*) FROM account_secrets WHERE account_id = 1 AND secret_type = 'REFRESH_TOKEN'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+            }
+            db.query("SELECT subject FROM messages WHERE id = 10").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("Hello", c.getString(0))
+            }
+
+            // Verify FK cascade cleanup on account deletion
+            db.execSQL("INSERT INTO token_refresh_history(account_id, timestamp_ms, source, trigger_type, channel, outcome, rotated, duration_ms, summary) VALUES (1, 1000, 'TOKEN_MANAGER', 'MANUAL_SINGLE', 'GRAPH', 'ROTATED', 1, 50, 'ok')")
+            db.execSQL("INSERT INTO token_batch_jobs(id, job_key, mode, trigger_type, status, total_count, completed_count, rotated_count, valid_unrotated_count, failed_count, skipped_count, needs_auth_count, created_at, updated_at) VALUES (1, 'ALL', 'ALL', 'MANUAL_ALL', 'COMPLETED', 1, 1, 1, 0, 0, 0, 0, 1000, 1000)")
+            db.execSQL("INSERT INTO token_batch_job_items(job_id, account_id, position, state, outcome, updated_at) VALUES (1, 1, 0, 'DONE', 'ROTATED', 1000)")
+            db.execSQL("DELETE FROM accounts WHERE id = 1")
+            db.query("SELECT COUNT(*) FROM token_refresh_history WHERE account_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
+            }
+            db.query("SELECT COUNT(*) FROM token_batch_job_items WHERE account_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
+            }
+        }
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
     fun migrate1ToCurrentFullChainPreservesLegacyDataAndValidatesSchema() {
         val dbName = "zmail-migration-1-to-8-test"
         openAndSeedHistoricalDatabase(InstrumentationRegistry.getInstrumentation().targetContext, dbName, 1) { db ->

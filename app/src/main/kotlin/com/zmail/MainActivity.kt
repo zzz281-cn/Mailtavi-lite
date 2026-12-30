@@ -93,6 +93,7 @@ import com.zmail.feature.inbox.InboxScreen
 import com.zmail.feature.maintenance.MailRulesScreen
 import com.zmail.feature.maintenance.MaintenanceScreen
 import com.zmail.feature.maintenance.TempMailScreen
+import com.zmail.feature.maintenance.TokenManagerScreen
 import com.zmail.feature.reader.ReaderScreen
 import com.zmail.feature.settings.SettingsScreen
 import dagger.hilt.android.AndroidEntryPoint
@@ -300,7 +301,8 @@ class MainActivity : ComponentActivity() {
                                                 pendingOAuthEmailHint = pendingOAuthEmailHint.takeIf { homeTab == TopTab.MAINTENANCE },
                                                 onConsumeOAuthEmailHint = { pendingOAuthEmailHint = null },
                                                 onOpenTempMail = { navController.navigate("tempmail") },
-                                                onOpenRules = { navController.navigate("rules") }
+                                                onOpenRules = { navController.navigate("rules") },
+                                                onOpenTokenManager = { navController.navigate("token_manager") }
                                             )
                                         }
                                         TopTab.SETTINGS -> {
@@ -348,6 +350,15 @@ class MainActivity : ComponentActivity() {
                             }
                             composable("rules") {
                                 MailRulesScreen(onBack = { navController.popBackStack() })
+                            }
+                            composable("token_manager") {
+                                TokenManagerScreen(
+                                    onBack = { navController.popBackStack() },
+                                    onOpenOAuth = { emailHint ->
+                                        pendingOAuthEmailHint = emailHint
+                                        selectTab(TopTab.MAINTENANCE)
+                                    }
+                                )
                             }
                         }
                     }

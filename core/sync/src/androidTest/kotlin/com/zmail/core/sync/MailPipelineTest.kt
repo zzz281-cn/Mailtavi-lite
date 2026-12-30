@@ -51,7 +51,7 @@ class MailPipelineTest {
                     val limiter = BucketedRateLimiter()
                     val graph = OutlookGraphClient(sockets, limiter)
                     val hybrid = HybridMailBackend(ImapMailBackend(sockets, limiter), graph,
-                        OutlookOAuthClient(sockets), db, secrets)
+                        OutlookOAuthClient(sockets), db, secrets, prefs)
                     val proxy = ProxyResolverHelper(db, prefs)
                     val sender = SmtpClient(sockets, limiter)
                     val outbox = OutboxCoordinator(db, secrets, blobs, sender, graph, hybrid, proxy)

@@ -9,14 +9,14 @@ internal class ReaderLayout(
     hasAttachments: Boolean,
     val toolbarSummary: Boolean = false
 ) {
-    val spacing = 10
-    private val extra = ((scale - 1f).coerceIn(0f, 1f) * 90).toInt()
-    private val threadHeight = if (hasThread) 38 + extra / 3 else 0
-    private val toolsHeight = if (hasTools) 54 else 0
+    val spacing = 6
+    private val extra = ((scale - 1f).coerceIn(0f, 1f) * 80).toInt()
+    private val threadHeight = if (hasThread) 36 + extra / 3 else 0
+    private val toolsHeight = if (hasTools) 42 else 0
     private val attachmentHeight = if (hasAttachments) 52 + extra / 4 + spacing else 0
-    private val senderHeight = 92 + extra / 2
+    private val senderHeight = 64 + extra / 2
     // Budget from the measured pane. Keep the sender and retry action visible first,
-    // then the privacy controls, then the conversation strip. Overflow goes to details.
+    // then the privacy/OTP controls, then the conversation strip. Overflow goes to details.
     private val bodyMinimum = (height * 2 / 5).coerceAtMost(260)
     private val budget = height - bodyMinimum - spacing
     val attachmentsInDetails = toolbarSummary || budget < senderHeight + attachmentHeight
@@ -25,7 +25,7 @@ internal class ReaderLayout(
     val summaryOnly = headerLimit < senderHeight
     val toolsInDetails = headerLimit < senderHeight + toolsHeight
     val threadInDetails = headerLimit < senderHeight + toolsHeight + threadHeight
-    val compact = headerLimit < 182 + extra + threadHeight + toolsHeight
+    val compact = headerLimit < 150 + extra + threadHeight + toolsHeight
 }
 
 /** Fit a complete number of conversation chips in the measured space beside the count. */

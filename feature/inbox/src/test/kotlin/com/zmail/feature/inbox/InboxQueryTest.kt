@@ -115,4 +115,12 @@ class InboxQueryTest {
         assertTrue(inboxPaging.enablePlaceholders)
         assertTrue(inboxPaging.maxSize < Int.MAX_VALUE)
     }
+
+    @Test fun syncFailureBannerMatchesOnlyItsOriginQuery() {
+        val unified = InboxQuery.Unified(HomeTierFilter.ALL, P0QuickFilter.INBOX)
+        val acc = InboxQuery.Folder(2L, 9L, MailboxFilter.ALL)
+        val failure = SyncFailureBanner(acc, "同步失败：网络错误", partial = false)
+        assertEquals(acc, failure.query)
+        assertNotEquals(unified, failure.query)
+    }
 }

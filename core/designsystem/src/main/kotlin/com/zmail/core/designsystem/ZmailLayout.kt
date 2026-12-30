@@ -47,7 +47,7 @@ fun ZmailTopBar(
         compact -> typography.titleLarge
         else -> typography.headlineSmall
     }
-    Row(modifier.fillMaxWidth().padding(horizontal = edge, vertical = 12.dp),
+    Row(modifier.fillMaxWidth().padding(horizontal = edge, vertical = if (compact) 8.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
         if (onBack != null) ZmailCircleIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack,
             containerColor = colors.card)
@@ -102,32 +102,38 @@ fun ZmailBrandPanel(
     compact: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
+    val scale = LocalMailLayout.current.fontScale
     ZmailBanner(
         modifier = modifier,
         onClick = onClick,
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
+        contentPadding = if (compact) PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        else PaddingValues(horizontal = 12.dp, vertical = 9.dp)
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val stacked = !compact && maxWidth < (240 * LocalMailLayout.current.fontScale).dp
+            val inlineCompact = compact && maxWidth >= (250 * scale).dp
+            val stacked = !compact && maxWidth < (240 * scale).dp
             val actionChip: @Composable () -> Unit = {
                 if (action != null && onClick != null) {
                     Row(Modifier.background(Color.White.copy(alpha = .18f), RoundedCornerShape(50))
-                        .padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                        .padding(start = 9.dp, end = 5.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text(action, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
-                        Icon(Icons.Rounded.ChevronRight, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                        Icon(Icons.Rounded.ChevronRight, null, tint = Color.White, modifier = Modifier.size(14.dp))
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.background(Color.White, RoundedCornerShape(11.dp)).padding(3.dp)) {
-                    ZmailBrandMark(size = 28.dp)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (inlineCompact) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(Modifier.background(Color.White, RoundedCornerShape(8.dp)).padding(2.5.dp)) {
+                        ZmailBrandMark(size = 20.dp)
+                    }
                     Text(
                         title,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.labelLarge,
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -135,13 +141,38 @@ fun ZmailBrandPanel(
                     Text(
                         description,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = .88f),
+                        color = Color.White.copy(alpha = .86f),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    if (stacked) actionChip()
+                    actionChip()
                 }
-                if (!stacked) actionChip()
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.background(Color.White, RoundedCornerShape(10.dp)).padding(3.dp)) {
+                        ZmailBrandMark(size = if (compact) 22.dp else 28.dp)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            title,
+                            style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = .88f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (stacked) actionChip()
+                    }
+                    if (!stacked) actionChip()
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.zmail.core.sync
 
+import com.zmail.core.graph.OAuthHttpException
 import com.zmail.core.graph.OAuthInvalidGrantException
 import com.zmail.core.graph.OutlookGraphClient
 import com.zmail.core.graph.OutlookOAuthClient
@@ -15,6 +16,10 @@ import com.zmail.core.model.MailProtocol
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.RemoteFolderInfo
 import com.zmail.core.model.SecretType
+import com.zmail.core.model.TokenRefreshOutcomeCode
+import com.zmail.core.model.TokenRefreshSource
+import com.zmail.core.model.TokenRefreshTrigger
+import com.zmail.core.storage.AppPreferences
 import com.zmail.core.storage.SecretRepository
 import com.zmail.core.storage.ZmailDatabase
 import kotlinx.coroutines.CancellationException
@@ -34,7 +39,8 @@ class HybridMailBackend @Inject constructor(
     private val graphClient: OutlookGraphClient,
     private val oauthClient: OutlookOAuthClient,
     private val database: ZmailDatabase,
-    private val secretRepository: SecretRepository
+    private val secretRepository: SecretRepository,
+    private val appPreferences: AppPreferences
 ) : MailBackend {
     private val tokenLocks = MailboxLocks()
     private val sessions = OutlookSessionStore(database, secretRepository)
@@ -297,20 +303,61 @@ class HybridMailBackend @Inject constructor(
             throw OAuthInvalidGrantException("缺少 Refresh Token")
         }
 
-        val (used, outcome) = requestGraphScope(
-            if (imapScopeMode) "FULL" else scopeMode,
-            existingEntity?.lastScopeMode ?: "FULL"
-        ) { scope ->
-            oauthClient.refreshToken(
-                clientId = existingEntity?.clientId ?: account.clientId ?: credentials.clientId,
-                refreshToken = refreshToken,
-                scopeOverride = scope,
-                imapScopeMode = imapScopeMode,
-                proxy = effectiveProxy
-            )
+        val startedAt = System.currentTimeMillis()
+        val settings = appPreferences.snapshot().toTokenRenewalSettings()
+        val origin = if (imapScopeMode) TokenRefreshSource.IMAP_SYNC else TokenRefreshSource.GRAPH_SYNC
+        val (used, outcome) = try {
+            requestGraphScope(
+                if (imapScopeMode) "FULL" else scopeMode,
+                existingEntity?.lastScopeMode ?: "FULL"
+            ) { scope ->
+                oauthClient.refreshToken(
+                    clientId = existingEntity?.clientId ?: account.clientId ?: credentials.clientId,
+                    refreshToken = refreshToken,
+                    scopeOverride = scope,
+                    imapScopeMode = imapScopeMode,
+                    proxy = effectiveProxy
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (existingEntity != null) {
+                val (status, code) = classifyOAuthFailure(e)
+                val httpStatus = (e as? OAuthHttpException)?.httpStatus
+                val retryAfterMs = (e as? OAuthHttpException)?.retryAfterMs
+                sessions.recordFailure(
+                    source = existingEntity,
+                    originalToken = refreshToken,
+                    status = status,
+                    error = e.message,
+                    now = System.currentTimeMillis(),
+                    origin = origin,
+                    trigger = TokenRefreshTrigger.MAIL_SYNC,
+                    channel = desiredScope,
+                    outcomeCode = code,
+                    httpStatus = httpStatus,
+                    retryAfterMs = retryAfterMs,
+                    durationMs = System.currentTimeMillis() - startedAt,
+                    settings = settings
+                )
+            }
+            throw e
         }
         if (existingEntity != null) {
-            sessions.accept(existingEntity, refreshToken, desiredScope, used.takeUnless { imapScopeMode }, outcome)
+            val finishedAt = System.currentTimeMillis()
+            sessions.accept(
+                source = existingEntity,
+                originalToken = refreshToken,
+                resource = desiredScope,
+                graphScope = used.takeUnless { imapScopeMode },
+                result = outcome,
+                now = finishedAt,
+                origin = origin,
+                trigger = TokenRefreshTrigger.MAIL_SYNC,
+                durationMs = finishedAt - startedAt,
+                settings = settings
+            )
         }
         outcome.accessToken
     }

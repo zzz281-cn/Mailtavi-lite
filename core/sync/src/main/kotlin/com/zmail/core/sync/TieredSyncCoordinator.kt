@@ -563,6 +563,8 @@ class TieredSyncCoordinator @Inject constructor(
                 database.outboxDao().deleteForAccounts(chunk)
                 database.writebackDao().deleteForAccounts(chunk)
                 database.draftDao().deleteForAccounts(chunk)
+                database.tokenRefreshHistoryDao().deleteForAccounts(chunk)
+                database.tokenBatchJobDao().deleteItemsForAccounts(chunk)
                 database.accountDao().deleteByIds(chunk)
             }
         }

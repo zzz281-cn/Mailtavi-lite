@@ -18,8 +18,10 @@ import com.zmail.core.sync.WritebackCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +77,12 @@ internal fun InboxScope.backTarget(): InboxBackTarget? = when (this) {
     is InboxScope.Account -> if (fromLibrary) InboxBackTarget.LIBRARY else InboxBackTarget.UNIFIED
 }
 
+internal data class SyncFailureBanner(
+    val query: InboxQuery,
+    val message: String,
+    val partial: Boolean = false
+)
+
 @HiltViewModel
 class InboxViewModel @Inject constructor(
     private val database: ZmailDatabase,
@@ -97,31 +105,66 @@ class InboxViewModel @Inject constructor(
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
 
+    private val _syncFailure = MutableStateFlow<SyncFailureBanner?>(null)
+    internal val syncFailure: StateFlow<SyncFailureBanner?> = _syncFailure.asStateFlow()
+
+    private val _openingAccountEmail = MutableStateFlow<String?>(null)
+    val openingAccountEmail: StateFlow<String?> = _openingAccountEmail.asStateFlow()
+
     private val refreshSession = InboxRefresh()
     internal val refreshProgress = refreshSession.progress
 
-    private fun launchRefresh(action: suspend () -> Unit) {
+    private fun launchRefresh(query: InboxQuery?, action: suspend () -> Unit) {
         viewModelScope.launch {
             try {
-                refreshSession.runOnce(action)
+                refreshSession.runOnce(query, action)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Exception) {
-                _syncMessage.value = "刷新失败，请稍后重试"
+                if (query != null) {
+                    _syncFailure.value = SyncFailureBanner(query, "刷新失败，请稍后重试")
+                } else {
+                    _syncMessage.value = "刷新失败，请稍后重试"
+                }
             }
         }
     }
 
-    private val completedRefresh = kotlinx.coroutines.flow.MutableSharedFlow<InboxPages>()
+    private val startedRefresh = MutableSharedFlow<InboxPages>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    internal val refreshStarts: kotlinx.coroutines.flow.Flow<InboxPages> = startedRefresh
+
+    private val completedRefresh = MutableSharedFlow<InboxPages>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     internal val refreshResults: kotlinx.coroutines.flow.Flow<InboxPages> = completedRefresh
 
-    private suspend fun refreshAccounts(ids: List<Long>, label: String): Boolean {
+    private suspend fun refreshAccounts(
+        ids: List<Long>,
+        label: String,
+        originQuery: InboxQuery?
+    ): Boolean {
         var succeeded = false
         // Consume counters as results arrive instead of holding the unread payloads for every mailbox.
         syncCoordinator.syncAccountsBatch(ids).collect { batch ->
             refreshSession.update(batch.total, batch.completed)
             if (batch.completed == batch.total) {
-                _syncMessage.value = batch.summary(label)
+                val summary = batch.summary(label)
+                if (originQuery != null && batch.total > 0 && batch.failed > 0) {
+                    _syncFailure.value = SyncFailureBanner(
+                        query = originQuery,
+                        message = summary,
+                        partial = batch.succeeded > 0
+                    )
+                } else {
+                    if (originQuery != null && _syncFailure.value?.query == originQuery) {
+                        _syncFailure.value = null
+                    }
+                    _syncMessage.value = summary
+                }
                 succeeded = batch.succeeded > 0
             }
         }
@@ -189,6 +232,7 @@ class InboxViewModel @Inject constructor(
 
     fun selectUnifiedP0() {
         openingAccount?.cancel()
+        _openingAccountEmail.value = null
         _searchQuery.value = ""
         _scope.value = InboxScope.UnifiedP0
     }
@@ -200,31 +244,50 @@ class InboxViewModel @Inject constructor(
 
     fun selectGroup(groupId: Long, groupName: String) {
         openingAccount?.cancel()
+        _openingAccountEmail.value = null
         _searchQuery.value = ""
         _scope.value = InboxScope.Group(groupId, groupName)
     }
 
     fun selectAccount(accountId: Long, email: String, fromLibrary: Boolean = false) {
         openingAccount?.cancel()
+        _openingAccountEmail.value = email
         _searchQuery.value = ""
         openingAccount = viewModelScope.launch {
-            val folderDao = database.folderDao()
-            val inbox = folderDao.getInboxForAccount(accountId)
-                ?: folderDao.observeForAccount(accountId).first().firstOrNull()
-                ?: run {
-                    val id = folderDao.insertIgnore(
-                        FolderEntity(
-                            accountId = accountId,
-                            remoteName = "INBOX",
-                            displayName = "收件箱",
-                            role = FolderRole.INBOX.name
+            try {
+                val folderDao = database.folderDao()
+                val inbox = folderDao.getInboxForAccount(accountId)
+                    ?: folderDao.observeForAccount(accountId).first().firstOrNull()
+                    ?: run {
+                        val id = folderDao.insertIgnore(
+                            FolderEntity(
+                                accountId = accountId,
+                                remoteName = "INBOX",
+                                displayName = "收件箱",
+                                role = FolderRole.INBOX.name
+                            )
                         )
-                    )
-                    if (id > 0L) folderDao.getById(id) else folderDao.getByRemoteName(accountId, "INBOX")
+                        if (id > 0L) folderDao.getById(id) else folderDao.getByRemoteName(accountId, "INBOX")
+                    }
+                    ?: run {
+                        _syncMessage.value = "未能打开邮箱，请稍后重试"
+                        return@launch
+                    }
+                _scope.value = InboxScope.Account(accountId, email, inbox.id, inbox.displayName, fromLibrary)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                _syncMessage.value = "打开邮箱失败，请稍后重试"
+            } finally {
+                if (_openingAccountEmail.value == email) {
+                    _openingAccountEmail.value = null
                 }
-                ?: return@launch
-            _scope.value = InboxScope.Account(accountId, email, inbox.id, inbox.displayName, fromLibrary)
+            }
         }
+    }
+
+    fun dismissSyncFailure() {
+        _syncFailure.value = null
     }
 
     fun updateSearchQuery(query: String) {
@@ -232,8 +295,13 @@ class InboxViewModel @Inject constructor(
     }
 
     fun refresh() {
+        if (_openingAccountEmail.value != null) return
         val origin = pages.value
-        launchRefresh {
+        val originQuery = origin.query
+        if (refreshProgress.value == null) {
+            startedRefresh.tryEmit(origin)
+        }
+        launchRefresh(originQuery) {
             val success = when (val current = _scope.value) {
                 InboxScope.UnifiedP0 -> {
                     val tier = _homeTier.value
@@ -243,34 +311,46 @@ class InboxViewModel @Inject constructor(
                         HomeTierFilter.ACTIVE -> "活跃"
                         HomeTierFilter.ALL -> "主要/活跃"
                     }
-                    refreshAccounts(targetIds, "${tierName}邮箱")
+                    refreshAccounts(targetIds, "${tierName}邮箱", originQuery)
                 }
                 is InboxScope.Account -> {
                     val report = if (current.filter == MailboxFilter.JUNK) syncCoordinator.syncJunk(current.accountId)
                         else syncCoordinator.syncAccount(current.accountId, current.folderId)
-                    _syncMessage.value = if (report.success) {
-                        "已同步 ${report.email}，新增 ${report.newMessages} 封邮件"
+                    if (report.success) {
+                        if (originQuery != null && _syncFailure.value?.query == originQuery) {
+                            _syncFailure.value = null
+                        }
+                        _syncMessage.value = if (report.newMessages == 0) {
+                            "已同步，暂无新邮件"
+                        } else {
+                            "已同步，新增 ${report.newMessages} 封邮件"
+                        }
                     } else {
-                        "同步失败: ${report.error ?: "未知错误"}"
+                        val errMsg = "同步失败：${report.error ?: "未知错误"}"
+                        if (originQuery != null) {
+                            _syncFailure.value = SyncFailureBanner(originQuery, errMsg)
+                        } else {
+                            _syncMessage.value = errMsg
+                        }
                     }
                     report.success
                 }
-                is InboxScope.Group -> syncGroupInternal(current.groupId)
+                is InboxScope.Group -> syncGroupInternal(current.groupId, originQuery)
             }
-            if (success && pages.value === origin) completedRefresh.emit(origin)
+            if (success && pages.value === origin) completedRefresh.tryEmit(origin)
         }
     }
 
     fun syncGroup(groupId: Long) {
-        launchRefresh {
-            syncGroupInternal(groupId)
+        launchRefresh(null) {
+            syncGroupInternal(groupId, null)
         }
     }
 
-    private suspend fun syncGroupInternal(groupId: Long): Boolean {
+    private suspend fun syncGroupInternal(groupId: Long, originQuery: InboxQuery?): Boolean {
         val expandedIds = SidebarGroupTreeHelper.expandDescendantIds(groupId, groups.value)
         val ids = database.accountDao().getGroupSyncIds(expandedIds.ifEmpty { listOf(groupId) })
-        return refreshAccounts(ids, "分组邮箱")
+        return refreshAccounts(ids, "分组邮箱", originQuery)
     }
 
     fun createGroup(name: String, parentId: Long? = null) {

@@ -109,6 +109,7 @@ fun MaintenanceScreen(
     onConsumeOAuthEmailHint: () -> Unit = {},
     onOpenTempMail: () -> Unit = {},
     onOpenRules: () -> Unit = {},
+    onOpenTokenManager: () -> Unit = {},
     viewModel: MaintenanceViewModel = hiltViewModel()
 ) {
     val colors = ZmailTheme.colors
@@ -176,6 +177,7 @@ fun MaintenanceScreen(
                     accounts = outlookAccounts,
                     onOpenRules = onOpenRules,
                     onOpenTempMail = onOpenTempMail,
+                    onOpenTokenManager = onOpenTokenManager,
                     onStartBatchRefresh = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -195,6 +197,7 @@ fun MaintenanceScreen(
                     busyOutboxIds = busyOutboxIds,
                     onOpenRules = onOpenRules,
                     onOpenTempMail = onOpenTempMail,
+                    onOpenTokenManager = onOpenTokenManager,
                     pendingWritebacks = pendingWritebacks,
                     failedWritebacks = failedWritebacks,
                     onDrainOutbox = { viewModel.drainOutboxNow() },
@@ -372,6 +375,7 @@ private fun TokenHealthTab(
     accounts: List<AccountEntity>,
     onOpenRules: () -> Unit,
     onOpenTempMail: () -> Unit,
+    onOpenTokenManager: () -> Unit,
     onStartBatchRefresh: () -> Unit,
     onStartOAuth: (String) -> Unit,
     onRefreshSingle: (Long) -> Unit
@@ -443,7 +447,7 @@ private fun TokenHealthTab(
             }
         }
 
-        item { MaintenanceTools(onOpenTempMail, onOpenRules) }
+        item { MaintenanceTools(onOpenTokenManager, onOpenTempMail, onOpenRules) }
         if (accounts.isEmpty()) {
             item {
                 ZmailEmptyState(
@@ -570,6 +574,7 @@ private fun OutboxAndWritebackTab(
     busyOutboxIds: Set<Long>,
     onOpenRules: () -> Unit,
     onOpenTempMail: () -> Unit,
+    onOpenTokenManager: () -> Unit,
     pendingWritebacks: Int,
     failedWritebacks: Int,
     onDrainOutbox: () -> Unit,
@@ -700,7 +705,7 @@ private fun OutboxAndWritebackTab(
             }
             if (!LocalMailLayout.current.dualMaintenance) {
                 Spacer(Modifier.height(12.dp))
-                MaintenanceTools(onOpenTempMail, onOpenRules)
+                MaintenanceTools(onOpenTokenManager, onOpenTempMail, onOpenRules)
             }
             Spacer(Modifier.height(16.dp))
             if (largeFont) {
@@ -1042,11 +1047,13 @@ private fun OutboxAndWritebackTab(
 }
 
 @Composable
-private fun MaintenanceTools(onTempMail: () -> Unit, onRules: () -> Unit) {
+private fun MaintenanceTools(onTokenManager: () -> Unit, onTempMail: () -> Unit, onRules: () -> Unit) {
     val colors = ZmailTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         ZmailGroupTitle("效率工具")
         ZmailLinkGroup {
+            ZmailLinkRow(Icons.Default.Key, colors.indigo, "Token 管理", "续期策略、进度与历史", onTokenManager)
+            HorizontalDivider(Modifier.padding(start = 64.dp), color = colors.cardBorder)
             ZmailLinkRow(Icons.Rounded.Timer, colors.rose, "临时邮箱", "一次性收信", onTempMail)
             HorizontalDivider(Modifier.padding(start = 64.dp), color = colors.cardBorder)
             ZmailLinkRow(Icons.AutoMirrored.Rounded.AltRoute, colors.primary, "邮件规则与转发", "", onRules)

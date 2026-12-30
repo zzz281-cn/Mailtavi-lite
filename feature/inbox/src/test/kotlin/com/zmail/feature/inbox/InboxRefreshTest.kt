@@ -28,4 +28,18 @@ class InboxRefreshTest {
         session.runOnce { retried = true }
         assertTrue(retried)
     }
+
+    @Test fun refreshTracksTargetQueryAndClearsItAfterCompletion() = runBlocking {
+        val session = InboxRefresh()
+        val unified = InboxQuery.Unified(HomeTierFilter.ALL, P0QuickFilter.INBOX)
+        val account = InboxQuery.Folder(7L, 3L, MailboxFilter.ALL)
+        session.runOnce(unified) {
+            assertEquals(unified, session.progress.value?.query)
+            session.update(10, 4)
+            assertEquals(RefreshProgress(total = 10, done = 4, query = unified), session.progress.value)
+            session.runOnce(account) { fail("concurrent refresh for another scope must be ignored") }
+            assertEquals(unified, session.progress.value?.query)
+        }
+        assertNull(session.progress.value)
+    }
 }

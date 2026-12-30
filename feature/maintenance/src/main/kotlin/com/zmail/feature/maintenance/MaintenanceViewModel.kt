@@ -8,11 +8,16 @@ import androidx.lifecycle.viewModelScope
 import com.zmail.core.graph.OutlookOAuthClient
 import com.zmail.core.graph.PkcePair
 import com.zmail.core.model.SyncTier
+import com.zmail.core.model.TokenBatchRunMode
+import com.zmail.core.model.TokenRefreshSource
+import com.zmail.core.model.TokenRefreshTrigger
 import com.zmail.core.storage.AccountEntity
 import com.zmail.core.storage.OutboxItemView
 import com.zmail.core.storage.ZmailDatabase
 import com.zmail.core.sync.OutboxActionResult
 import com.zmail.core.sync.OutboxCoordinator
+import com.zmail.core.sync.TokenBatchEnqueueResult
+import com.zmail.core.sync.TokenBatchRunner
 import com.zmail.core.sync.TokenRefreshCoordinator
 import com.zmail.core.sync.TokenRefreshForegroundService
 import com.zmail.core.sync.WritebackCoordinator
@@ -41,6 +46,7 @@ class MaintenanceViewModel @Inject constructor(
     private val database: ZmailDatabase,
     private val oauthClient: OutlookOAuthClient,
     private val tokenRefreshCoordinator: TokenRefreshCoordinator,
+    private val tokenBatchRunner: TokenBatchRunner,
     private val outboxCoordinator: OutboxCoordinator,
     private val writebackCoordinator: WritebackCoordinator
 ) : ViewModel() {
@@ -97,19 +103,40 @@ class MaintenanceViewModel @Inject constructor(
 
     fun startExpiringRefreshService(context: Context) {
         viewModelScope.launch {
-            val ids = tokenRefreshCoordinator.getExpiringCandidateIds(daysAhead = 7)
-            if (ids.isEmpty()) {
-                _message.value = "当前没有 7 天内临期或异常的 Outlook 账号"
-                return@launch
+            when (val res = tokenBatchRunner.createOrReuseJob(TokenBatchRunMode.EXPIRING, TokenRefreshTrigger.MANUAL_EXPIRING)) {
+                is TokenBatchEnqueueResult.Created -> {
+                    if (tokenBatchRunner.hasAnyRunningInProcess()) {
+                        tokenBatchRunner.pauseJob(res.jobId)
+                        _message.value = "已有任务运行中，新任务 #${res.jobId} 已保存为暂停，请在 Token 管理中继续"
+                    } else {
+                        TokenRefreshForegroundService.startJob(context, res.jobId, TokenRefreshSource.TOKEN_MANAGER)
+                        _message.value = "已启动批量续期 ${res.total} 个临期/未知账号（可查看通知栏进度）"
+                    }
+                }
+                is TokenBatchEnqueueResult.Reused -> {
+                    if (tokenBatchRunner.isJobRunningInProcess(res.jobId)) {
+                        _message.value = "相同批量续期任务 #${res.jobId} 正在运行中"
+                    } else if (res.status == com.zmail.core.model.TokenBatchJobStatus.PAUSED.name) {
+                        _message.value = "已有相同已暂停任务 #${res.jobId}，请在 Token 管理中继续或取消"
+                    } else {
+                        TokenRefreshForegroundService.startJob(context, res.jobId, TokenRefreshSource.TOKEN_MANAGER)
+                        _message.value = "已继续批量续期任务 #${res.jobId}（共 ${res.total} 个）"
+                    }
+                }
+                TokenBatchEnqueueResult.Empty -> {
+                    _message.value = "当前没有符合临期/未知规则的 Outlook 账号"
+                }
             }
-            TokenRefreshForegroundService.start(context, ids.toLongArray())
-            _message.value = "已启动前台服务批量续期 ${ids.size} 个账号（可查看通知栏进度）"
         }
     }
 
     fun refreshSingleToken(accountId: Long) {
         viewModelScope.launch {
-            val report = tokenRefreshCoordinator.refreshSingleAccount(accountId)
+            val report = tokenRefreshCoordinator.refreshSingleAccount(
+                accountId = accountId,
+                origin = TokenRefreshSource.MANUAL_SINGLE,
+                trigger = TokenRefreshTrigger.MANUAL_SINGLE
+            )
             _message.value = when {
                 !report.success -> com.zmail.core.model.OutlookGrant.displayError(
                     report.error ?: "刷新失败，请稍后重试"

@@ -119,8 +119,11 @@ private const val ACCOUNT_FILTER = """
           AND (:syncTier IS NULL OR a.sync_tier = :syncTier)
           AND (
               :statusMode IS NULL
-              OR (:statusMode = 'ISSUES' AND a.status IN ('AUTH_EXPIRED', 'ERROR'))
-              OR (:statusMode = 'EXPIRING' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND a.rt_expires_at IS NOT NULL AND a.rt_expires_at <= :expiringBeforeUtc)
+              OR (:statusMode = 'ISSUES' AND (a.status IN ('AUTH_EXPIRED', 'ERROR') OR a.needs_reauth = 1))
+              OR (:statusMode = 'EXPIRING' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND a.rt_expires_at IS NOT NULL AND a.rt_expires_at <= :expiringBeforeUtc)
+              OR (:statusMode = 'NEEDS_AUTH' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND (a.status = 'AUTH_EXPIRED' OR a.needs_reauth = 1))
+              OR (:statusMode = 'UNKNOWN_EXPIRY' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND a.rt_expires_at IS NULL)
+              OR (:statusMode = 'TOKEN_FAILED' AND a.protocol = 'OUTLOOK_GRAPH' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND (a.status = 'ERROR' OR a.consecutive_failures > 0))
               OR a.status = :statusMode
           )
           AND (:providerPreset IS NULL OR a.provider_preset = :providerPreset)
@@ -172,8 +175,23 @@ interface AccountDao {
     @Query("SELECT EXISTS(SELECT 1 FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status != 'DISABLED')")
     fun observeAutoRenewEnabled(): Flow<Boolean>
 
-    @Query("SELECT id FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status IN ('ACTIVE','ERROR') AND (last_refresh_at IS NULL OR last_refresh_at < :before)")
+    @Query("UPDATE accounts SET auto_renew = :enabled, updated_at = :now WHERE id IN (:ids) AND protocol = 'OUTLOOK_GRAPH'")
+    suspend fun batchSetAutoRenew(ids: List<Long>, enabled: Boolean, now: Long = System.currentTimeMillis()): Int
+
+    @Query("UPDATE accounts SET next_scheduled_at = :nextScheduledAt WHERE id = :id")
+    suspend fun updateNextScheduledAt(id: Long, nextScheduledAt: Long?)
+
+    @Query("SELECT id FROM accounts WHERE auto_renew = 1 AND protocol = 'OUTLOOK_GRAPH' AND status IN ('ACTIVE','ERROR') AND needs_reauth = 0 AND (last_refresh_at IS NULL OR last_refresh_at < :before)")
     suspend fun autoRenewCandidates(before: Long): List<Long>
+
+    @Query("SELECT * FROM accounts WHERE protocol = 'OUTLOOK_GRAPH' ORDER BY id ASC")
+    suspend fun getAllOutlookAccounts(): List<AccountEntity>
+
+    @Query("SELECT id FROM accounts WHERE protocol = 'OUTLOOK_GRAPH' AND status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 ORDER BY id ASC")
+    suspend fun getRefreshableOutlookIds(): List<Long>
+
+    @Query("SELECT id FROM accounts WHERE protocol = 'OUTLOOK_GRAPH' AND status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 AND (status = 'ERROR' OR consecutive_failures > 0) ORDER BY id ASC")
+    suspend fun getFailedOutlookIds(): List<Long>
 
     @Query("UPDATE accounts SET last_scope_mode = :mode WHERE id = :id")
     suspend fun rememberScope(id: Long, mode: String)
@@ -202,7 +220,9 @@ interface AccountDao {
         """
         SELECT a.id, a.group_id, g.name AS group_name, a.email, a.display_name, a.provider_preset,
                a.protocol, a.auto_renew, a.preferred_channel, a.token_scope_pref, a.sync_tier, a.status, a.proxy_url_override, a.unread_count,
-               a.last_sync_at, a.last_sync_error, a.rt_expires_at
+               a.last_sync_at, a.last_sync_error, a.rt_expires_at,
+               a.last_attempt_at, a.last_success_at, a.last_rotated_at, a.next_scheduled_at,
+               a.consecutive_failures, a.next_retry_at, a.last_refresh_outcome, a.needs_reauth
         """ + ACCOUNT_FILTER + """
         ORDER BY
           CASE WHEN :sortMode = 'CUSTOM' AND a.sort_order > 0 THEN 0 ELSE 1 END,
@@ -260,11 +280,73 @@ interface AccountDao {
         SELECT COUNT(*) FROM accounts
         WHERE protocol = 'OUTLOOK_GRAPH'
           AND status != 'DISABLED'
+          AND status != 'AUTH_EXPIRED'
+          AND needs_reauth = 0
           AND rt_expires_at IS NOT NULL
           AND rt_expires_at <= :beforeUtc
         """
     )
     fun observeExpiringOutlookCount(beforeUtc: Long): Flow<Int>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM accounts
+        WHERE protocol = 'OUTLOOK_GRAPH'
+          AND status != 'DISABLED'
+          AND (status = 'AUTH_EXPIRED' OR needs_reauth = 1)
+        """
+    )
+    fun observeNeedsReauthCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT
+            COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 AND status != 'ERROR' AND consecutive_failures = 0 AND rt_expires_at IS NOT NULL AND rt_expires_at > :expiringBeforeUtc THEN 1 ELSE 0 END), 0) AS healthyCount,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 AND status != 'ERROR' AND consecutive_failures = 0 AND rt_expires_at IS NOT NULL AND rt_expires_at <= :expiringBeforeUtc THEN 1 ELSE 0 END), 0) AS expiringCount,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 AND status != 'ERROR' AND consecutive_failures = 0 AND rt_expires_at IS NULL THEN 1 ELSE 0 END), 0) AS unknownCount,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND status != 'AUTH_EXPIRED' AND needs_reauth = 0 AND (status = 'ERROR' OR consecutive_failures > 0) THEN 1 ELSE 0 END), 0) AS failedCount,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND (status = 'AUTH_EXPIRED' OR needs_reauth = 1) THEN 1 ELSE 0 END), 0) AS needsAuthCount,
+            COALESCE(SUM(CASE WHEN status = 'DISABLED' THEN 1 ELSE 0 END), 0) AS disabledCount,
+            COALESCE(SUM(CASE WHEN status != 'DISABLED' AND auto_renew = 1 THEN 1 ELSE 0 END), 0) AS autoRenewCount
+        FROM accounts
+        WHERE protocol = 'OUTLOOK_GRAPH'
+        """
+    )
+    fun observeTokenSummaryCounts(expiringBeforeUtc: Long): Flow<TokenSummaryCounts>
+
+    @Query(
+        """
+        SELECT a.* FROM accounts a
+        WHERE a.protocol = 'OUTLOOK_GRAPH'
+          AND (
+              :filterMode = 'ALL'
+              OR (:filterMode = 'DISABLED' AND a.status = 'DISABLED')
+              OR (:filterMode = 'NEEDS_AUTH' AND a.status != 'DISABLED' AND (a.status = 'AUTH_EXPIRED' OR a.needs_reauth = 1))
+              OR (:filterMode = 'FAILED' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND (a.status = 'ERROR' OR a.consecutive_failures > 0))
+              OR (:filterMode = 'EXPIRING' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND a.status != 'ERROR' AND a.consecutive_failures = 0 AND a.rt_expires_at IS NOT NULL AND a.rt_expires_at <= :expiringBeforeUtc)
+              OR (:filterMode = 'UNKNOWN' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND a.status != 'ERROR' AND a.consecutive_failures = 0 AND a.rt_expires_at IS NULL)
+              OR (:filterMode = 'HEALTHY' AND a.status != 'DISABLED' AND a.status != 'AUTH_EXPIRED' AND a.needs_reauth = 0 AND a.status != 'ERROR' AND a.consecutive_failures = 0 AND a.rt_expires_at IS NOT NULL AND a.rt_expires_at > :expiringBeforeUtc)
+          )
+          AND (:search = '' OR instr(lower(a.email), lower(:search)) > 0 OR instr(lower(a.display_name), lower(:search)) > 0 OR instr(lower(a.remarks), lower(:search)) > 0 OR EXISTS (SELECT 1 FROM account_aliases al WHERE al.account_id = a.id AND instr(lower(al.alias_email), lower(:search)) > 0))
+        ORDER BY
+          CASE
+            WHEN a.status = 'DISABLED' THEN 5
+            WHEN a.status = 'AUTH_EXPIRED' OR a.needs_reauth = 1 THEN 0
+            WHEN a.status = 'ERROR' OR a.consecutive_failures > 0 THEN 1
+            WHEN a.rt_expires_at IS NOT NULL AND a.rt_expires_at <= :expiringBeforeUtc THEN 2
+            WHEN a.rt_expires_at IS NULL THEN 3
+            ELSE 4
+          END ASC,
+          COALESCE(a.rt_expires_at, 9223372036854775807) ASC,
+          a.email ASC
+        """
+    )
+    fun pagingTokenAccounts(
+        filterMode: String,
+        expiringBeforeUtc: Long,
+        search: String
+    ): PagingSource<Int, AccountEntity>
 
     @Query("SELECT * FROM accounts ORDER BY id ASC")
     suspend fun getAll(): List<AccountEntity>
@@ -315,6 +397,41 @@ interface AccountDao {
         rtExpiresAt: Long?,
         lastRefreshAt: Long,
         lastRotatedAt: Long?,
+        status: String,
+        error: String?
+    )
+
+    @Query(
+        """
+        UPDATE accounts
+        SET rt_expires_at = :rtExpiresAt,
+            last_refresh_at = :lastRefreshAt,
+            last_rotated_at = :lastRotatedAt,
+            last_attempt_at = :lastAttemptAt,
+            last_success_at = :lastSuccessAt,
+            next_scheduled_at = :nextScheduledAt,
+            consecutive_failures = :consecutiveFailures,
+            next_retry_at = :nextRetryAt,
+            last_refresh_outcome = :lastRefreshOutcome,
+            needs_reauth = :needsReauth,
+            status = :status,
+            last_sync_error = :error,
+            updated_at = :lastAttemptAt
+        WHERE id = :accountId AND status != 'DISABLED'
+        """
+    )
+    suspend fun updateTokenRefreshState(
+        accountId: Long,
+        rtExpiresAt: Long?,
+        lastRefreshAt: Long,
+        lastRotatedAt: Long?,
+        lastAttemptAt: Long,
+        lastSuccessAt: Long?,
+        nextScheduledAt: Long?,
+        consecutiveFailures: Int,
+        nextRetryAt: Long?,
+        lastRefreshOutcome: String?,
+        needsReauth: Boolean,
         status: String,
         error: String?
     )

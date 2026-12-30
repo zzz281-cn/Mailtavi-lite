@@ -15,6 +15,12 @@ import com.zmail.core.model.PreferredChannel
 import com.zmail.core.model.ProviderPreset
 import com.zmail.core.model.SecretType
 import com.zmail.core.model.SyncTier
+import com.zmail.core.model.TokenBatchJobStatus
+import com.zmail.core.model.TokenBatchRunMode
+import com.zmail.core.model.TokenHealthState
+import com.zmail.core.model.TokenRefreshSource
+import com.zmail.core.model.TokenRefreshTrigger
+import com.zmail.core.model.TokenRenewalPolicy
 import com.zmail.core.network.ProxyTemplateResolver
 import com.zmail.core.storage.AccountAliasEntity
 import com.zmail.core.storage.AccountCategoryCounts
@@ -112,8 +118,10 @@ enum class AccountStatusFilter(val displayName: String, val sqlMode: String?) {
     ACTIVE("正常", "ACTIVE"),
     ISSUES("全部异常", "ISSUES"),
     AUTH_EXPIRED("授权失效", "AUTH_EXPIRED"),
+    NEEDS_AUTH("需重新授权", "NEEDS_AUTH"),
     ERROR("连接异常", "ERROR"),
     EXPIRING("Token 临期≤7天", "EXPIRING"),
+    UNKNOWN_EXPIRY("到期未知", "UNKNOWN_EXPIRY"),
     DISABLED("已停用", "DISABLED")
 }
 
@@ -167,6 +175,7 @@ class AccountsViewModel @Inject constructor(
     private val database: ZmailDatabase,
     private val secretRepository: SecretRepository,
     private val refreshCoordinator: com.zmail.core.sync.TokenRefreshCoordinator,
+    private val tokenBatchRunner: com.zmail.core.sync.TokenBatchRunner,
     private val batchImporter: BatchAccountImporter,
     private val syncCoordinator: TieredSyncCoordinator,
     private val backupCoordinator: BackupCoordinator,
@@ -248,6 +257,8 @@ class AccountsViewModel @Inject constructor(
     val expiringCount: Flow<Int> = flow {
         emitAll(database.accountDao().observeExpiringOutlookCount(System.currentTimeMillis() + EXPIRING_WINDOW_MS))
     }
+
+    val needsReauthCount: Flow<Int> = database.accountDao().observeNeedsReauthCount()
 
     internal var returnPosition: LibraryPosition? = null
 
@@ -469,7 +480,94 @@ class AccountsViewModel @Inject constructor(
     fun toggleRenewal(id: Long, enable: Boolean) {
         viewModelScope.launch {
             database.accountDao().setAutoRenew(id, enable)
+            refreshCoordinator.recalculateAccountSchedule(id)
             _message.value = if (enable) "已加入自动续期，需本人确认的授权仍需重新登录" else "已移出自动续期"
+        }
+    }
+
+    fun batchSetAutoRenew(enable: Boolean) {
+        val ids = _selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            var count = 0
+            ids.chunked(500).forEach { chunk ->
+                count += database.accountDao().batchSetAutoRenew(chunk, enable)
+            }
+            refreshCoordinator.recalculateAllSchedules()
+            clearSelection()
+            _message.value = if (count == 0) {
+                "所选账号中没有 Outlook OAuth 账号"
+            } else if (enable) {
+                "已为 $count 个 Outlook 账号开启自动续期"
+            } else {
+                "已为 $count 个 Outlook 账号关闭自动续期"
+            }
+        }
+    }
+
+    fun batchRefreshSelectedTokens(context: android.content.Context) {
+        val ids = _selectedIds.value.toList()
+        if (ids.isEmpty()) return
+        clearSelection()
+        viewModelScope.launch {
+            val outlookIds = ids.chunked(500).flatMap { chunk ->
+                database.accountDao().getByIds(chunk)
+                    .filter { it.protocol == MailProtocol.OUTLOOK_GRAPH.name && it.status != AccountStatus.DISABLED.name }
+                    .map { it.id }
+            }
+            if (outlookIds.isEmpty()) {
+                _message.value = "所选账号中没有可续期的 Outlook 账号"
+                return@launch
+            }
+            when (
+                val res = tokenBatchRunner.createOrReuseJob(
+                    mode = TokenBatchRunMode.SELECTED,
+                    trigger = TokenRefreshTrigger.MANUAL_SELECTED,
+                    explicitAccountIds = outlookIds
+                )
+            ) {
+                is com.zmail.core.sync.TokenBatchEnqueueResult.Created -> {
+                    if (tokenBatchRunner.hasAnyRunningInProcess()) {
+                        tokenBatchRunner.pauseJob(res.jobId)
+                        _message.value = "已有批量任务运行中，新任务 #${res.jobId} 已保存为暂停，请在维护 → Token 管理中继续"
+                    } else {
+                        com.zmail.core.sync.TokenRefreshForegroundService.startJob(
+                            context, res.jobId, TokenRefreshSource.ACCOUNTS_LIBRARY
+                        )
+                        _message.value = "已启动批量续期 ${res.total} 个 Outlook Token"
+                    }
+                }
+                is com.zmail.core.sync.TokenBatchEnqueueResult.Reused -> {
+                    if (tokenBatchRunner.isJobRunningInProcess(res.jobId)) {
+                        _message.value = "相同批量任务 #${res.jobId} 正在运行中"
+                    } else if (res.status == TokenBatchJobStatus.PAUSED.name) {
+                        _message.value = "已有相同已暂停任务 #${res.jobId}，请在维护 → Token 管理中继续或取消"
+                    } else {
+                        com.zmail.core.sync.TokenRefreshForegroundService.startJob(
+                            context, res.jobId, TokenRefreshSource.ACCOUNTS_LIBRARY
+                        )
+                        _message.value = "已继续批量续期任务 #${res.jobId}（共 ${res.total} 个）"
+                    }
+                }
+                com.zmail.core.sync.TokenBatchEnqueueResult.Empty -> {
+                    _message.value = "没有可续期的 Outlook 账号"
+                }
+            }
+        }
+    }
+
+    fun refreshSingleToken(accountId: Long) {
+        viewModelScope.launch {
+            val report = refreshCoordinator.refreshSingleAccount(
+                accountId = accountId,
+                origin = TokenRefreshSource.ACCOUNTS_LIBRARY,
+                trigger = TokenRefreshTrigger.MANUAL_SINGLE
+            )
+            _message.value = when {
+                !report.success -> "${report.email.ifBlank { "账号" }} 续期失败：${report.outcomeCode.displayName}"
+                report.rotated -> "${report.email} 续期成功（已轮换新 RT）"
+                else -> "${report.email} 验证有效（未轮换）"
+            }
         }
     }
 
@@ -911,6 +1009,10 @@ class AccountsViewModel @Inject constructor(
                             lastSyncError = if (reset) null else current.lastSyncError,
                             rtExpiresAt = if (newRtProvided) now + HybridMailBackend.DEFAULT_RT_LIFETIME_MS else current.rtExpiresAt,
                             accessTokenExpiresAt = if (reset) null else current.accessTokenExpiresAt,
+                            needsReauth = if (newRtProvided) false else current.needsReauth,
+                            consecutiveFailures = if (newRtProvided) 0 else current.consecutiveFailures,
+                            nextRetryAt = if (newRtProvided) null else current.nextRetryAt,
+                            lastRefreshOutcome = if (newRtProvided) null else current.lastRefreshOutcome,
                             updatedAt = now
                         )
                     )

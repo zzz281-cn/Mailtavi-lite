@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -33,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.DropdownMenu
@@ -64,6 +67,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected as semanticsSelected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -342,20 +348,31 @@ fun ZmailFilterPill(
     val colors = ZmailTheme.colors
     val bg by animateColorAsState(if (selected) selectedContainerColor else colors.card, label = "pillBg")
     val fg by animateColorAsState(if (selected) selectedContentColor else colors.inkSecondary, label = "pillFg")
+    val border by animateColorAsState(
+        if (selected) selectedContainerColor else colors.cardBorder,
+        label = "pillBorder"
+    )
 
     Surface(
-        modifier = modifier.height(34.dp),
+        modifier = modifier
+            .heightIn(min = 34.dp)
+            .semantics { this.semanticsSelected = selected },
         shape = RoundedCornerShape(999.dp),
         color = bg,
+        border = BorderStroke(1.dp, border),
         onClick = onClick
     ) {
-        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
             Text(
                 text = label,
                 color = fg,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -366,15 +383,46 @@ fun ZmailOtpCapsule(
     code: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    prominent: Boolean = false
+    prominent: Boolean = false,
+    copied: Boolean = false,
+    copyFailed: Boolean = false
 ) {
     val colors = ZmailTheme.colors
+    val bg by animateColorAsState(
+        when {
+            copyFailed -> colors.roseSoft
+            copied -> colors.emeraldSoft
+            else -> colors.primarySoft
+        },
+        label = "otpBg"
+    )
+    val accent by animateColorAsState(
+        when {
+            copyFailed -> colors.rose
+            copied -> colors.emerald
+            else -> colors.primary
+        },
+        label = "otpAccent"
+    )
+    val border by animateColorAsState(
+        when {
+            copyFailed -> colors.rose.copy(alpha = 0.38f)
+            copied -> colors.emerald.copy(alpha = 0.42f)
+            else -> colors.primary.copy(alpha = 0.20f)
+        },
+        label = "otpBorder"
+    )
+    val statusIcon = when {
+        copyFailed -> Icons.Default.ErrorOutline
+        copied -> Icons.Default.Check
+        else -> Icons.Default.ContentCopy
+    }
     if (prominent) {
         Surface(
             modifier = modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
-            color = colors.primarySoft,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+            color = bg,
+            border = BorderStroke(1.dp, border),
             onClick = onClick
         ) {
             Row(
@@ -383,9 +431,13 @@ fun ZmailOtpCapsule(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "识别到验证码",
+                        text = when {
+                            copyFailed -> "复制失败，请重试"
+                            copied -> "已复制验证码"
+                            else -> "识别到验证码"
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = colors.primary
+                        color = accent
                     )
                     Text(
                         text = code,
@@ -400,7 +452,7 @@ fun ZmailOtpCapsule(
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = colors.primary
+                    color = accent
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -408,13 +460,17 @@ fun ZmailOtpCapsule(
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
-                            Icons.Default.ContentCopy,
-                            contentDescription = "复制",
+                            statusIcon,
+                            contentDescription = null,
                             tint = colors.onPrimary,
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = "复制",
+                            text = when {
+                                copyFailed -> "重试"
+                                copied -> "已复制"
+                                else -> "复制"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             color = colors.onPrimary
                         )
@@ -424,28 +480,34 @@ fun ZmailOtpCapsule(
         }
     } else {
         Surface(
-            modifier = modifier,
+            modifier = modifier.heightIn(min = 30.dp),
             shape = RoundedCornerShape(999.dp),
-            color = colors.primarySoft,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.18f)),
+            color = bg,
+            border = BorderStroke(1.dp, border),
             onClick = onClick
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Icon(
-                    Icons.Default.ContentCopy,
+                    statusIcon,
                     contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(12.dp)
+                    tint = accent,
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    text = "复制验证码  $code",
+                    text = when {
+                        copyFailed -> "复制失败，点此重试"
+                        copied -> "已复制  $code"
+                        else -> "复制验证码  $code"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
-                    color = colors.primary
+                    color = accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
@@ -463,26 +525,34 @@ fun ZmailSegmentedTabs(
     Surface(
         modifier = modifier
             .fillMaxWidth()
-            .height(42.dp),
+            .heightIn(min = 40.dp),
         shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceSoft
+        color = colors.surfaceSoft,
+        border = BorderStroke(1.dp, colors.cardBorder.copy(alpha = 0.65f))
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
+                .selectableGroup()
                 .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             tabs.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize()
+                        .heightIn(min = 34.dp)
                         .then(
                             if (selected) Modifier
-                                .shadow(if (colors.isDark) 0.dp else 2.dp, RoundedCornerShape(11.dp))
-                                .border(1.dp, if (colors.isDark) colors.primary.copy(alpha = 0.45f) else Color.Transparent, RoundedCornerShape(11.dp))
+                                .shadow(if (colors.isDark) 0.dp else 1.5.dp, RoundedCornerShape(11.dp))
+                                .border(
+                                    1.dp,
+                                    if (colors.isDark) colors.primary.copy(alpha = 0.55f)
+                                    else colors.primary.copy(alpha = 0.24f),
+                                    RoundedCornerShape(11.dp)
+                                )
                             else Modifier
                         )
                         .clip(RoundedCornerShape(11.dp))
@@ -490,14 +560,15 @@ fun ZmailSegmentedTabs(
                             if (selected) (if (colors.isDark) colors.primarySoft else colors.card)
                             else Color.Transparent
                         )
-                        .clickable { onSelect(idx) },
+                        .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(idx) })
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) colors.inkPrimary else colors.inkSecondary,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) colors.primary else colors.inkSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )

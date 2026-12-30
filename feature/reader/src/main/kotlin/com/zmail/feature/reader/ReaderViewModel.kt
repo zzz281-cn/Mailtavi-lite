@@ -265,7 +265,7 @@ class ReaderViewModel @Inject constructor(
         val accountId = payload.message.accountId
         val sourceText = payload.translationSource
 
-        viewModelScope.launch {
+        detectJob = viewModelScope.launch {
             val settings = appPreferences.snapshot()
             val config = settings.toTranslationConfig()
             if (activeMessageId.value != msgId || translationSeq.get() != seq) return@launch
@@ -293,20 +293,18 @@ class ReaderViewModel @Inject constructor(
 
             if (!config.showTranslationBar || sourceText.isEmpty) return@launch
 
-            detectJob = viewModelScope.launch {
-                val detected = translationCoordinator.detectLanguage(sourceText.sampleForDetection())
-                if (activeMessageId.value != msgId || translationSeq.get() != seq) return@launch
-                _translationState.value = _translationState.value.copy(detectedSourceLanguage = detected)
+            val detected = translationCoordinator.detectLanguage(sourceText.sampleForDetection())
+            if (activeMessageId.value != msgId || translationSeq.get() != seq) return@launch
+            _translationState.value = _translationState.value.copy(detectedSourceLanguage = detected)
 
-                // Optional offline auto-translate (DEFAULT OFF). Never auto-triggers AI/cloud.
-                if (config.autoTranslateOffline &&
-                    config.engine == TranslationEngine.MLKIT_OFFLINE &&
-                    !detected.isNullOrBlank() &&
-                    detected != config.targetLanguage &&
-                    detected !in config.ignoredLanguages
-                ) {
-                    startTranslation(autoTriggered = true)
-                }
+            // Optional offline auto-translate (DEFAULT OFF). Never auto-triggers AI/cloud.
+            if (config.autoTranslateOffline &&
+                config.engine == TranslationEngine.MLKIT_OFFLINE &&
+                !detected.isNullOrBlank() &&
+                detected != config.targetLanguage &&
+                detected !in config.ignoredLanguages
+            ) {
+                startTranslation(autoTriggered = true)
             }
         }
     }

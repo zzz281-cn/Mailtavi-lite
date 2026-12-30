@@ -37,6 +37,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHostState
@@ -44,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +56,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,6 +80,8 @@ import com.zmail.core.model.ComposeMode
 import com.zmail.core.storage.MailAttachmentProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -99,6 +106,17 @@ fun ReaderScreen(
     ZmailMessageEffect(notice, snackbarHostState, viewModel::consumeNotice)
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
+    val view = LocalView.current
+    val haptics = LocalHapticFeedback.current
+    var otpCopyJob by remember { mutableStateOf<Job?>(null) }
+    var otpCopiedKey by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    var otpFailedKey by remember { mutableStateOf<Pair<Long, String>?>(null) }
+    val activeLoadedId = (uiState as? ReaderUiState.Loaded)?.payload?.message?.id
+    LaunchedEffect(activeLoadedId) {
+        otpCopyJob?.cancel()
+        otpCopiedKey = null
+        otpFailedKey = null
+    }
     var pendingBlob by rememberSaveable { mutableStateOf<String?>(null) }
     val saveFile = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -146,6 +164,7 @@ fun ReaderScreen(
             val loadedTopMsg = loaded?.message
             val toolbarSummary = readerLayout.height < 500 && readerWidth >= 480
             var details by rememberSaveable(loadedTopMsg?.id) { mutableStateOf(false) }
+            var translationSettingsExpanded by rememberSaveable(loadedTopMsg?.id) { mutableStateOf(false) }
             val readerActions: @Composable () -> Unit = {
                 if (loadedTopMsg != null) {
                     Row(
@@ -276,18 +295,44 @@ fun ReaderScreen(
                             snackbarHostState.showSnackbar(text)
                         }
                     }
-                    val tools: (@Composable () -> Unit)? = if (msg.extractedOtp.isNullOrBlank() && !payload.hasBlockedRemoteImages) null else {
+                    val showTranslation = translationState.showBar && translationState.messageId == msg.id
+                    val tools: (@Composable () -> Unit)? = if (msg.extractedOtp.isNullOrBlank() && !payload.hasBlockedRemoteImages && !showTranslation) null else {
                         {
+                            val otpKey = msg.extractedOtp?.let { msg.id to it }
                             ReaderTools(
                                 code = msg.extractedOtp,
                                 blockedImages = payload.hasBlockedRemoteImages,
                                 sender = msg.fromAddr,
+                                otpCopied = otpKey != null && otpCopiedKey == otpKey,
+                                otpCopyFailed = otpKey != null && otpFailedKey == otpKey,
                                 copyCode = { code ->
                                     val copied = com.zmail.core.sync.SensitiveClipboard.copy(context, "验证码", code)
-                                    notifyReader(if (copied) "已复制验证码" else "无法访问剪贴板")
+                                    val key = msg.id to code
+                                    otpCopyJob?.cancel()
+                                    if (copied) {
+                                        otpFailedKey = null
+                                        otpCopiedKey = key
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else {
+                                        otpCopiedKey = null
+                                        otpFailedKey = key
+                                    }
+                                    @Suppress("DEPRECATION")
+                                    view.announceForAccessibility(if (copied) "已复制验证码" else "复制失败，请重试")
+                                    otpCopyJob = coroutineScope.launch {
+                                        delay(if (copied) 2200L else 2400L)
+                                        if (otpCopiedKey == key) otpCopiedKey = null
+                                        if (otpFailedKey == key) otpFailedKey = null
+                                    }
                                 },
                                 allowOnce = { viewModel.load(forceAllowRemoteImages = true) },
-                                trustSender = { domain -> viewModel.trustSenderForImages(domain, ::notifyReader) }
+                                trustSender = { domain -> viewModel.trustSenderForImages(domain, ::notifyReader) },
+                                translationState = translationState.takeIf { showTranslation },
+                                translationExpanded = translationSettingsExpanded,
+                                onToggleTranslationExpanded = { translationSettingsExpanded = !translationSettingsExpanded },
+                                onQuickTranslate = { viewModel.startTranslation(autoTriggered = false) },
+                                onCancelTranslation = viewModel::cancelTranslation,
+                                onSelectDisplayMode = viewModel::selectTranslationDisplayMode
                             )
                         }
                     }
@@ -332,7 +377,23 @@ fun ReaderScreen(
                             )
                         }
                     }
-                    val translationBar: (@Composable () -> Unit)? = if (translationState.showBar && translationState.messageId == msg.id) {
+                    val translationStatus: (@Composable () -> Unit)? =
+                        if (showTranslation && translationState.needsStatusNotice()) {
+                            {
+                                TranslationStatusNotice(
+                                    state = translationState,
+                                    includeTranslatingProgress = false,
+                                    onRetry = { viewModel.startTranslation(autoTriggered = false) },
+                                    onDownloadPacks = viewModel::downloadMissingLanguagePacks,
+                                    onRequestAiConsent = viewModel::requestAiConsentDialog
+                                )
+                            }
+                        } else null
+                    val needsTranslationPanel = readerTranslationPanelVisible(
+                        showTranslation = showTranslation,
+                        translationSettingsExpanded = translationSettingsExpanded
+                    )
+                    val translationBar: (@Composable () -> Unit)? = if (needsTranslationPanel) {
                         {
                             ReaderTranslationBar(
                                 state = translationState,
@@ -343,10 +404,17 @@ fun ReaderScreen(
                                 onTranslate = { viewModel.startTranslation(autoTriggered = false) },
                                 onCancel = viewModel::cancelTranslation,
                                 onDownloadPacks = viewModel::downloadMissingLanguagePacks,
-                                onRequestAiConsent = viewModel::requestAiConsentDialog
+                                onRequestAiConsent = viewModel::requestAiConsentDialog,
+                                showPrimaryAction = false,
+                                showModeControls = false,
+                                showStatusNotice = translationState.phase is ReaderTranslationPhase.Idle
                             )
                         }
                     } else null
+                    val bodyTopOverlay = readerTranslatingOverlay(
+                        showTranslation = showTranslation,
+                        phase = translationState.phase
+                    )
                     val readyTranslation = (translationState.phase as? ReaderTranslationPhase.Ready)
                         ?.result
                         ?.takeIf {
@@ -364,7 +432,9 @@ fun ReaderScreen(
                         },
                         toolbarSummary = toolbarSummary,
                         details = details, setDetails = { details = it },
-                        tools = tools, translationBar = translationBar, attachments = attachments, modifier = Modifier.weight(1f)
+                        tools = tools, translationStatus = translationStatus,
+                        translationBar = translationBar, attachments = attachments,
+                        bodyTopOverlay = bodyTopOverlay, modifier = Modifier.weight(1f)
                     ) {
                         if (readyTranslation != null) {
                             TranslatedMailBody(
@@ -516,6 +586,36 @@ private fun ReaderActionPill(
                 color = if (primary) colors.onPrimary else colors.inkPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+/** Settings panel visibility is driven solely by explicit user expansion. */
+internal fun readerTranslationPanelVisible(
+    showTranslation: Boolean,
+    translationSettingsExpanded: Boolean
+): Boolean = showTranslation && translationSettingsExpanded
+
+/** Captures the immutable Translating snapshot before returning the deferred Box overlay lambda. */
+internal fun readerTranslatingOverlay(
+    showTranslation: Boolean,
+    phase: ReaderTranslationPhase
+): (@Composable androidx.compose.foundation.layout.BoxScope.() -> Unit)? {
+    if (!showTranslation) return null
+    val snapshot = phase as? ReaderTranslationPhase.Translating ?: return null
+    return {
+        val barColor = ZmailTheme.colors.primary
+        if (snapshot.totalUnits > 0) {
+            LinearProgressIndicator(
+                progress = { (snapshot.doneUnits.toFloat() / snapshot.totalUnits.toFloat()).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                color = barColor
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth().height(2.dp).align(Alignment.TopCenter),
+                color = barColor
             )
         }
     }

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -42,6 +44,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -95,6 +100,9 @@ internal fun ReaderTranslationBar(
     onCancel: () -> Unit,
     onDownloadPacks: (List<String>) -> Unit,
     onRequestAiConsent: (TranslationFailure.AiConsentRequired) -> Unit,
+    showPrimaryAction: Boolean = true,
+    showModeControls: Boolean = true,
+    showStatusNotice: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val colors = ZmailTheme.colors
@@ -240,176 +248,259 @@ internal fun ReaderTranslationBar(
                     }
                 }
 
-                if (isBusy) {
-                    CompactActionPill(
-                        label = "取消",
-                        icon = Icons.Rounded.Close,
-                        containerColor = colors.roseSoft,
-                        contentColor = colors.rose,
-                        onClick = onCancel
+                if (showPrimaryAction) {
+                    if (isBusy) {
+                        CompactActionPill(
+                            label = "取消",
+                            icon = Icons.Rounded.Close,
+                            containerColor = colors.roseSoft,
+                            contentColor = colors.rose,
+                            onClick = onCancel
+                        )
+                    } else if (!hasResult) {
+                        CompactActionPill(
+                            label = "翻译",
+                            icon = Icons.Rounded.Translate,
+                            containerColor = colors.primary,
+                            contentColor = colors.onPrimary,
+                            enabled = !state.isEmptyContent,
+                            onClick = onTranslate
+                        )
+                    }
+                }
+            }
+
+            // Balanced second row when a translation result is ready
+            if (hasResult && showModeControls) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
+                ) {
+                    TranslationModeSegmentedControl(
+                        displayMode = state.displayMode,
+                        onSelectDisplayMode = onSelectDisplayMode
                     )
-                } else if (!hasResult) {
                     CompactActionPill(
-                        label = "翻译",
-                        icon = Icons.Rounded.Translate,
-                        containerColor = colors.primarySoft,
+                        label = "重新翻译",
+                        icon = Icons.Rounded.Refresh,
+                        containerColor = colors.surfaceSoft,
                         contentColor = colors.primary,
-                        enabled = !state.isEmptyContent,
                         onClick = onTranslate
                     )
                 }
             }
 
-            // Balanced second row when a translation result is ready
-            if (hasResult) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    TranslationDisplayMode.entries.forEach { mode ->
-                        val selected = state.displayMode == mode
-                        Surface(
-                            modifier = Modifier.heightIn(min = 28.dp),
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (selected) colors.primary else colors.surfaceSoft,
+            // Status / progress / failure line
+            if (showStatusNotice) {
+                TranslationStatusNotice(
+                    state = state,
+                    includeTranslatingProgress = true,
+                    onRetry = onTranslate,
+                    onDownloadPacks = onDownloadPacks,
+                    onRequestAiConsent = onRequestAiConsent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun TranslationModeSegmentedControl(
+    displayMode: TranslationDisplayMode,
+    onSelectDisplayMode: (TranslationDisplayMode) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZmailTheme.colors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = colors.surfaceSoft,
+        border = BorderStroke(1.dp, colors.cardBorder)
+    ) {
+        Row(
+            modifier = Modifier
+                .selectableGroup()
+                .padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            TranslationDisplayMode.entries.forEach { mode ->
+                val selected = displayMode == mode
+                Surface(
+                    modifier = Modifier
+                        .heightIn(min = 30.dp)
+                        .selectable(
+                            selected = selected,
+                            role = Role.Tab,
                             onClick = { onSelectDisplayMode(mode) }
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    mode.displayName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (selected) colors.onPrimary else colors.inkSecondary,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.weight(1f))
-                    TextButton(
-                        onClick = onTranslate,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.heightIn(min = 28.dp)
+                        )
+                        .semantics {
+                            contentDescription = if (selected) "当前显示${mode.displayName}" else "切换到${mode.displayName}"
+                        },
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (selected) colors.primary else androidx.compose.ui.graphics.Color.Transparent
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("重新翻译", style = MaterialTheme.typography.labelSmall)
+                        Text(
+                            mode.displayName,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) colors.onPrimary else colors.inkSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
+        }
+    }
+}
 
-            // Status / progress / failure line
-            when (val phase = state.phase) {
-                is ReaderTranslationPhase.Translating -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        if (phase.totalUnits > 0) {
-                            LinearProgressIndicator(
-                                progress = { (phase.doneUnits.toFloat() / phase.totalUnits.toFloat()).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth(),
-                                color = colors.primary
-                            )
-                        } else {
-                            LinearProgressIndicator(
-                                modifier = Modifier.fillMaxWidth(),
-                                color = colors.primary
-                            )
-                        }
-                        Text(
-                            phase.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkSecondary
-                        )
-                    }
-                }
+internal fun ReaderTranslationUiState.needsStatusNotice(): Boolean = when (val p = phase) {
+    is ReaderTranslationPhase.DownloadingPack -> true
+    is ReaderTranslationPhase.Failed -> true
+    is ReaderTranslationPhase.Ready -> p.result.isPartialBody ||
+        !p.result.warningMessage.isNullOrBlank() ||
+        displayMode == TranslationDisplayMode.ORIGINAL ||
+        p.result.fromCache
+    ReaderTranslationPhase.Idle -> false
+    is ReaderTranslationPhase.Translating -> false
+}
 
-                is ReaderTranslationPhase.DownloadingPack -> {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            strokeWidth = 2.dp,
+@Composable
+internal fun TranslationStatusNotice(
+    state: ReaderTranslationUiState,
+    includeTranslatingProgress: Boolean,
+    onRetry: () -> Unit,
+    onDownloadPacks: (List<String>) -> Unit,
+    onRequestAiConsent: (TranslationFailure.AiConsentRequired) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ZmailTheme.colors
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        when (val phase = state.phase) {
+            is ReaderTranslationPhase.Translating -> if (includeTranslatingProgress) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (phase.totalUnits > 0) {
+                        LinearProgressIndicator(
+                            progress = { (phase.doneUnits.toFloat() / phase.totalUnits.toFloat()).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
                             color = colors.primary
                         )
-                        val names = phase.languages.joinToString("、") { TranslationLanguages.displayName(it) }
-                        Text(
-                            "正在下载离线语言包（$names）…",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkSecondary,
-                            modifier = Modifier.weight(1f)
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.primary
                         )
                     }
-                }
-
-                is ReaderTranslationPhase.Failed -> {
-                    FailureNotice(
-                        failure = phase.failure,
-                        onRetry = onTranslate,
-                        onDownloadPacks = onDownloadPacks,
-                        onRequestConsent = onRequestAiConsent
+                    Text(
+                        phase.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary
                     )
                 }
+            }
 
-                is ReaderTranslationPhase.Ready -> {
-                    val result = phase.result
-                    if (result.isPartialBody || !result.warningMessage.isNullOrBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(colors.amberSoft, RoundedCornerShape(10.dp))
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            if (result.isPartialBody) {
-                                Text(
-                                    "当前仅翻译已载入的部分正文内容（不含未下载部分）",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkPrimary
-                                )
-                            }
-                            result.warningMessage?.let { warn ->
-                                Text(
-                                    warn,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkPrimary
-                                )
-                            }
+            is ReaderTranslationPhase.DownloadingPack -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.primarySoft, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 2.dp,
+                        color = colors.primary
+                    )
+                    val names = phase.languages.joinToString("、") { TranslationLanguages.displayName(it) }
+                    Text(
+                        "正在下载离线语言包（$names）…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            is ReaderTranslationPhase.Failed -> {
+                FailureNotice(
+                    failure = phase.failure,
+                    onRetry = onRetry,
+                    onDownloadPacks = onDownloadPacks,
+                    onRequestConsent = onRequestAiConsent
+                )
+            }
+
+            is ReaderTranslationPhase.Ready -> {
+                val result = phase.result
+                if (result.isPartialBody || !result.warningMessage.isNullOrBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.amberSoft, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (result.isPartialBody) {
+                            Text(
+                                "当前仅翻译已载入的部分正文内容（不含未下载部分）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkPrimary
+                            )
+                        }
+                        result.warningMessage?.let { warn ->
+                            Text(
+                                warn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkPrimary
+                            )
                         }
                     }
-                    // Attribution is already shown at the bottom of TranslatedMailBody; show a compact line here
-                    // only when viewing Original or when served from cache.
-                    if (state.displayMode == TranslationDisplayMode.ORIGINAL || result.fromCache) {
-                        Text(
-                            text = "${result.attribution}${if (result.fromCache) " · 内存缓存" else ""}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
+                if (state.displayMode == TranslationDisplayMode.ORIGINAL) {
+                    Text(
+                        text = "当前显示原文 · 点「双语」或「译文」查看（${result.attribution}）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (result.fromCache) {
+                    Text(
+                        text = "${result.attribution} · 内存缓存",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
-                ReaderTranslationPhase.Idle -> {
-                    when {
-                        state.isEmptyContent -> Text(
-                            "暂无可翻译的可见文本内容",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkMuted
-                        )
-                        state.isPartialBody -> Text(
-                            "仅部分正文已载入，翻译将基于当前可见内容",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.inkSecondary
-                        )
-                        state.engine == TranslationEngine.AI_HTTPS && state.cloudBlockedForAccount -> Text(
-                            "此账号已禁止云端 AI 翻译，仅可使用本机离线翻译",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.amber
-                        )
-                    }
+            ReaderTranslationPhase.Idle -> if (includeTranslatingProgress) {
+                when {
+                    state.isEmptyContent -> Text(
+                        "暂无可翻译的可见文本内容",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted
+                    )
+                    state.isPartialBody -> Text(
+                        "仅部分正文已载入，翻译将基于当前可见内容",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkSecondary
+                    )
+                    state.engine == TranslationEngine.AI_HTTPS && state.cloudBlockedForAccount -> Text(
+                        "此账号已禁止云端 AI 翻译，仅可使用本机离线翻译",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.amber
+                    )
                 }
             }
         }
@@ -517,13 +608,14 @@ private fun CompactChip(
 ) {
     val colors = ZmailTheme.colors
     Surface(
-        modifier = Modifier.heightIn(min = 30.dp),
+        modifier = Modifier.heightIn(min = 34.dp),
         shape = RoundedCornerShape(999.dp),
         color = if (highlighted) colors.primarySoft else colors.surfaceSoft,
+        border = BorderStroke(1.dp, if (highlighted) colors.primary.copy(alpha = 0.28f) else colors.cardBorder),
         onClick = onClick
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
@@ -564,16 +656,16 @@ private fun CompactActionPill(
     enabled: Boolean = true
 ) {
     Surface(
-        modifier = Modifier.heightIn(min = 30.dp),
+        modifier = Modifier.heightIn(min = 34.dp),
         shape = RoundedCornerShape(999.dp),
         color = if (enabled) containerColor else containerColor.copy(alpha = 0.5f),
         onClick = onClick,
         enabled = enabled
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(13.dp), tint = contentColor)
@@ -583,7 +675,8 @@ private fun CompactActionPill(
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = contentColor,
-                maxLines = 1
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

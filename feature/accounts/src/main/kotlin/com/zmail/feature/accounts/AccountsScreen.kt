@@ -304,6 +304,9 @@ fun AccountsScreen(
                     var more by remember { mutableStateOf(false) }
                     val actions = listOf<Pair<String, () -> Unit>>(
                         "拉信" to { viewModel.batchSyncSelected() },
+                        "续期" to { viewModel.batchRefreshSelectedTokens(context) },
+                        "开自动" to { viewModel.batchSetAutoRenew(true) },
+                        "关自动" to { viewModel.batchSetAutoRenew(false) },
                         "分层" to { showBatchTierDialog = true },
                         "分组" to { showBatchMoveDialog = true },
                         "标签" to { showBatchTagDialog = true },
@@ -593,8 +596,9 @@ fun AccountsScreen(
                         if (filter.statusFilter != AccountStatusFilter.ALL && filter.statusFilter != AccountStatusFilter.ISSUES) {
                             val accent = when (filter.statusFilter) {
                                 AccountStatusFilter.AUTH_EXPIRED, AccountStatusFilter.EXPIRING -> colors.amber
-                                AccountStatusFilter.ERROR -> colors.rose
+                                AccountStatusFilter.NEEDS_AUTH, AccountStatusFilter.ERROR -> colors.rose
                                 AccountStatusFilter.ACTIVE -> colors.emerald
+                                AccountStatusFilter.UNKNOWN_EXPIRY -> colors.indigo
                                 else -> colors.inkSecondary
                             }
                             add(Triple(filter.statusFilter.displayName, accent) { viewModel.setStatusFilter(AccountStatusFilter.ALL) })
@@ -836,6 +840,7 @@ fun AccountsScreen(
                         },
                         onLongClick = { viewModel.toggleSelect(item.id) },
                         onSync = { viewModel.syncSingleAccount(item.id) },
+                        onRefreshToken = { viewModel.refreshSingleToken(item.id) },
                         onEditLogin = {
                             viewModel.clearTestResult()
                             editingLoginAccountId = item.id
@@ -1634,10 +1639,12 @@ fun AccountsScreen(
     if (showFilterSheet) {
         val providerCounts by viewModel.providerCounts.collectAsStateWithLifecycle()
         val expiringCount by viewModel.expiringCount.collectAsStateWithLifecycle(initialValue = null)
+        val needsReauthCount by viewModel.needsReauthCount.collectAsStateWithLifecycle(initialValue = null)
         MultiFilterSheet(
             filter = filter,
             counts = categoryCounts,
             expiringCount = expiringCount,
+            needsReauthCount = needsReauthCount,
             providerCounts = providerCounts,
             onSelectTier = { viewModel.setTierFilter(it) },
             onSelectStatus = { viewModel.setStatusFilter(it) },
@@ -1805,6 +1812,7 @@ private fun MultiFilterSheet(
     filter: AccountsFilter,
     counts: AccountCategoryCounts?,
     expiringCount: Int?,
+    needsReauthCount: Int?,
     providerCounts: List<ProviderCountItem>,
     onSelectTier: (SyncTier?) -> Unit,
     onSelectStatus: (AccountStatusFilter) -> Unit,
@@ -1868,20 +1876,23 @@ private fun MultiFilterSheet(
                     Triple(AccountStatusFilter.ACTIVE, "正常", counts?.activeCount),
                     Triple(AccountStatusFilter.ISSUES, "全部异常", counts?.issueCount),
                     Triple(AccountStatusFilter.AUTH_EXPIRED, "授权失效", counts?.authExpiredCount),
+                    Triple(AccountStatusFilter.NEEDS_AUTH, "需重新授权", needsReauthCount),
                     Triple(AccountStatusFilter.ERROR, "连接异常", counts?.errorCount),
                     Triple(AccountStatusFilter.EXPIRING, "Token 临期≤7天", expiringCount),
+                    Triple(AccountStatusFilter.UNKNOWN_EXPIRY, "到期未知", null),
                     Triple(AccountStatusFilter.DISABLED, "已停用", counts?.disabledCount)
                 )
                 statusItems.forEach { (mode, label, c) ->
                     val (selBg, selFg) = when (mode) {
-                        AccountStatusFilter.ISSUES, AccountStatusFilter.ERROR -> colors.rose to Color.White
+                        AccountStatusFilter.ISSUES, AccountStatusFilter.ERROR, AccountStatusFilter.NEEDS_AUTH -> colors.rose to Color.White
                         AccountStatusFilter.AUTH_EXPIRED, AccountStatusFilter.EXPIRING -> colors.amber to Color.White
+                        AccountStatusFilter.UNKNOWN_EXPIRY -> colors.indigo to Color.White
                         AccountStatusFilter.ACTIVE -> colors.emerald to Color.White
                         AccountStatusFilter.DISABLED -> colors.inkSecondary to colors.card
                         AccountStatusFilter.ALL -> colors.primary to colors.onPrimary
                     }
                     ZmailFilterPill(
-                        label = "$label (${c.countLabel()})",
+                        label = if (c != null) "$label (${c.countLabel()})" else label,
                         selected = filter.statusFilter == mode,
                         selectedContainerColor = selBg,
                         selectedContentColor = selFg,
@@ -2000,6 +2011,7 @@ private fun AccountCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSync: () -> Unit,
+    onRefreshToken: () -> Unit,
     onEditLogin: () -> Unit,
     onEditMeta: () -> Unit,
     onLogs: () -> Unit,
@@ -2086,6 +2098,32 @@ private fun AccountCard(
                     if (status == AccountStatus.DISABLED) {
                         ZmailPillBadge("已停用", colors.amberSoft, colors.amber)
                     }
+                    if (item.protocol == "OUTLOOK_GRAPH" && status != AccountStatus.DISABLED) {
+                        val health = com.zmail.core.model.TokenRenewalPolicy.classifyHealth(
+                            protocol = item.protocol,
+                            status = item.status,
+                            estimatedExpiresAt = item.rtExpiresAt,
+                            consecutiveFailures = item.consecutiveFailures,
+                            needsReauth = item.needsReauth,
+                            nextRetryAt = item.nextRetryAt,
+                            nowMs = System.currentTimeMillis()
+                        )
+                        val (hBg, hFg) = when (health) {
+                            com.zmail.core.model.TokenHealthState.HEALTHY -> colors.emeraldSoft to colors.emerald
+                            com.zmail.core.model.TokenHealthState.EXPIRING,
+                            com.zmail.core.model.TokenHealthState.RETRY_WAIT -> colors.amberSoft to colors.amber
+                            com.zmail.core.model.TokenHealthState.UNKNOWN -> colors.indigoSoft to colors.indigo
+                            com.zmail.core.model.TokenHealthState.FAILED,
+                            com.zmail.core.model.TokenHealthState.NEEDS_AUTH -> colors.roseSoft to colors.rose
+                            com.zmail.core.model.TokenHealthState.DISABLED -> colors.surfaceSoft to colors.inkMuted
+                        }
+                        if (health != com.zmail.core.model.TokenHealthState.HEALTHY) {
+                            ZmailPillBadge("授权:${health.displayName}", hBg, hFg)
+                        }
+                        if (item.autoRenew) {
+                            ZmailPillBadge("自动续期", colors.emeraldSoft, colors.emerald)
+                        }
+                    }
                     if (!item.proxyUrlOverride.isNullOrBlank()) {
                         ZmailPillBadge("代理", colors.emeraldSoft, colors.emerald, icon = Icons.Default.VpnKey)
                     }
@@ -2108,25 +2146,49 @@ private fun AccountCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!selectionMode && (status == AccountStatus.AUTH_EXPIRED || status == AccountStatus.ERROR)) {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = colors.amberSoft,
-                        border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
-                        onClick = onEditLogin
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                if (!selectionMode && (status == AccountStatus.AUTH_EXPIRED || status == AccountStatus.ERROR || item.needsReauth || item.consecutiveFailures > 0)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (item.protocol == "OUTLOOK_GRAPH" && status != AccountStatus.AUTH_EXPIRED && !item.needsReauth && status != AccountStatus.DISABLED) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = colors.primarySoft,
+                                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
+                                onClick = onRefreshToken
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(Icons.Default.Sync, contentDescription = null, tint = colors.primary, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = "重试刷新",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.primary
+                                    )
+                                }
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = colors.amberSoft,
+                            border = BorderStroke(1.dp, colors.amber.copy(alpha = 0.35f)),
+                            onClick = onEditLogin
                         ) {
-                            Icon(Icons.Default.Key, contentDescription = null, tint = colors.amber, modifier = Modifier.size(12.dp))
-                            Text(
-                                text = "重新登录",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.amber
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Default.Key, contentDescription = null, tint = colors.amber, modifier = Modifier.size(12.dp))
+                                Text(
+                                    text = "重新登录",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.amber
+                                )
+                            }
                         }
                     }
                 }
@@ -2177,8 +2239,15 @@ private fun AccountCard(
                             onClick = { expanded = false; onToggle() }
                         )
                         if (item.protocol == "OUTLOOK_GRAPH") {
+                            if (!isDisabled) {
+                                ZmailDropdownMenuItem(
+                                    text = "刷新 Token",
+                                    leadingIcon = Icons.Default.Sync,
+                                    onClick = { expanded = false; onRefreshToken() }
+                                )
+                            }
                             ZmailDropdownMenuItem(
-                                text = if (item.autoRenew) "移出自动授权" else "加入自动授权",
+                                text = if (item.autoRenew) "移出自动续期" else "加入自动续期",
                                 leadingIcon = Icons.Default.Key,
                                 onClick = { expanded = false; onRenew() }
                             )

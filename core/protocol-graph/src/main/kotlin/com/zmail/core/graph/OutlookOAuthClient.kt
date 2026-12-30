@@ -3,6 +3,7 @@ package com.zmail.core.graph
 import com.zmail.core.model.ProxyConfig
 import com.zmail.core.model.OutlookGrant
 import com.zmail.core.model.TokenRefreshOutcome
+import com.zmail.core.model.TokenRenewalPolicy
 import com.zmail.core.network.readBoundedUtf8
 import com.zmail.core.network.RoutedSocketFactory
 import com.zmail.core.network.BucketedRateLimiter
@@ -23,7 +24,20 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 
-class OAuthInvalidGrantException(message: String, val scopeDenied: Boolean = false) : IOException(message)
+class OAuthInvalidGrantException(
+    message: String,
+    val scopeDenied: Boolean = false,
+    val errorCode: String? = null
+) : IOException(message)
+
+class OAuthHttpException(
+    message: String,
+    val httpStatus: Int,
+    val retryAfterMs: Long? = null,
+    val errorCode: String? = null,
+    val isRateLimited: Boolean = httpStatus == 429,
+    val isTransient: Boolean = httpStatus == 429 || httpStatus in 500..599
+) : IOException(message)
 
 data class PkcePair(
     val codeVerifier: String,
@@ -143,10 +157,10 @@ class OutlookOAuthClient(
                 val parsed = runCatching { json.decodeFromString<OAuthTokenResponse>(rawBody) }.getOrNull()
 
                 if (!resp.isSuccessful || parsed?.accessToken.isNullOrBlank()) {
-                    val errCode = parsed?.error.orEmpty()
-                    val errMsg = parsed?.errorDescription?.take(180)
-                        ?: parsed?.error
-                        ?: "HTTP ${resp.code}"
+                    val errCode = parsed?.error.orEmpty().takeIf { it.isNotBlank() }
+                    val safeDesc = TokenRenewalPolicy.sanitizeHistoryMessage(parsed?.errorDescription)
+                        .ifBlank { errCode ?: "HTTP ${resp.code}" }
+                    val retryAfterMs = TokenRenewalPolicy.parseRetryAfterMs(resp.header("Retry-After"))
                     if (errCode in setOf("invalid_grant", "interaction_required", "consent_required", "unauthorized_client")) {
                         val denied = errCode == "invalid_grant" && OutlookGrant.scopeDenied(parsed?.errorDescription.orEmpty())
                         val hint = when {
@@ -154,9 +168,37 @@ class OutlookOAuthClient(
                             errCode == "unauthorized_client" -> "请检查应用客户端 ID 和授权配置"
                             else -> OutlookGrant.LOGIN_HINT
                         }
-                        throw OAuthInvalidGrantException("$hint ($errCode)", scopeDenied = denied)
+                        throw OAuthInvalidGrantException("$hint ($errCode)", scopeDenied = denied, errorCode = errCode)
                     }
-                    throw IOException("OAuth Token 请求失败: $errMsg")
+                    if (resp.code == 429) {
+                        val waitHint = retryAfterMs?.let { "（建议等待 ${it / 1000}s）" }.orEmpty()
+                        throw OAuthHttpException(
+                            message = "微软服务限流 HTTP 429$waitHint",
+                            httpStatus = 429,
+                            retryAfterMs = retryAfterMs,
+                            errorCode = errCode ?: "rate_limited",
+                            isRateLimited = true,
+                            isTransient = true
+                        )
+                    }
+                    if (resp.code in 500..599) {
+                        throw OAuthHttpException(
+                            message = "微软授权服务暂不可用 (HTTP ${resp.code})",
+                            httpStatus = resp.code,
+                            retryAfterMs = retryAfterMs,
+                            errorCode = errCode,
+                            isRateLimited = false,
+                            isTransient = true
+                        )
+                    }
+                    throw OAuthHttpException(
+                        message = "OAuth Token 请求失败: $safeDesc",
+                        httpStatus = resp.code,
+                        retryAfterMs = retryAfterMs,
+                        errorCode = errCode,
+                        isRateLimited = false,
+                        isTransient = resp.code == 408
+                    )
                 }
 
                 val returnedRt = parsed!!.refreshToken?.takeIf { it.isNotBlank() }

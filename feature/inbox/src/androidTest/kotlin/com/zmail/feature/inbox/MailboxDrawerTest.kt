@@ -28,6 +28,7 @@ class DrawerTestActivity : ComponentActivity() {
     var drawerContentActive = false
     var inboxBackCount = 0
     internal val pages = InboxPages()
+    internal val starts = kotlinx.coroutines.flow.MutableSharedFlow<InboxPages>(extraBufferCapacity = 1)
     internal val completions = kotlinx.coroutines.flow.MutableSharedFlow<InboxPages>(extraBufferCapacity = 1)
     internal val list = LazyListState(40, 11)
     val firstId = androidx.compose.runtime.mutableLongStateOf(100L)
@@ -53,7 +54,7 @@ class DrawerTestActivity : ComponentActivity() {
                     Text("Mailboxes")
                 }
             ) {
-                ScrollAfterSync(pages, list, completions, active = true) { firstId.longValue }
+                ScrollAfterSync(pages, list, completions, active = true, refreshStarts = starts) { firstId.longValue }
                 val head = firstId.longValue
                 LazyColumn(state = list) {
                     items(200, key = { head + it }) { Text("Message ${head + it}") }
@@ -104,6 +105,43 @@ class MailboxDrawerTest {
                 assertEquals(0, it.list.firstVisibleItemIndex)
                 assertEquals(0, it.list.firstVisibleItemScrollOffset)
                 assertEquals(97L, it.list.layoutInfo.visibleItemsInfo.first().key)
+            }
+        }
+    }
+
+    @Test fun manualRefreshFollowsDelayedArrivalUntilUserDragsAway() {
+        ActivityScenario.launch(DrawerTestActivity::class.java).use { screen ->
+            screen.awaitState(false)
+            val device = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
+            screen.onActivity {
+                assertTrue(it.starts.tryEmit(it.pages))
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                assertEquals(0, it.list.firstVisibleItemIndex)
+                // Simulate delayed new email arriving while sync is still running.
+                it.firstId.longValue = 95L
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                assertEquals(0, it.list.firstVisibleItemIndex)
+                assertEquals(95L, it.list.layoutInfo.visibleItemsInfo.first().key)
+                // Simulate user dragging away during the in-flight sync.
+                it.list.requestScrollToItem(30)
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                val dragSource = it.list.interactionSource as? androidx.compose.foundation.interaction.MutableInteractionSource
+                dragSource?.tryEmit(androidx.compose.foundation.interaction.DragInteraction.Start())
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                assertTrue(it.completions.tryEmit(it.pages))
+                it.firstId.longValue = 92L
+            }
+            device.waitForIdleSync()
+            screen.onActivity {
+                assertTrue("User must not be yanked back to top after dragging away", it.list.firstVisibleItemIndex >= 20)
             }
         }
     }

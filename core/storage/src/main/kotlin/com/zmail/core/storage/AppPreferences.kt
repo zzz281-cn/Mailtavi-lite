@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zmail.core.model.RemoteImagePolicy
 import com.zmail.core.model.ThemeMode
+import com.zmail.core.model.TokenRenewalMode
+import com.zmail.core.model.TokenRenewalSettings
 import com.zmail.core.model.TranslationConfig
 import com.zmail.core.model.TranslationDisplayMode
 import com.zmail.core.model.TranslationEngine
@@ -64,8 +66,32 @@ data class ZmailSettingsSnapshot(
     val otpBackfillVersion: Int = 0,
     val otpBackfillMessageCursor: Long = 0L,
     val otpBackfillTempCursor: Long = 0L,
-    val otpBackfillCompleted: Boolean = false
+    val otpBackfillCompleted: Boolean = false,
+    val tokenAutoRenewGlobalEnabled: Boolean = true,
+    val tokenRenewalMode: TokenRenewalMode = TokenRenewalMode.SMART_DAILY,
+    val tokenLeadDays: Int = TokenRenewalSettings.DEFAULT_LEAD_DAYS,
+    val tokenIncludeUnknownExpiry: Boolean = true,
+    val tokenPeriodicIntervalDays: Int = TokenRenewalSettings.DEFAULT_PERIODIC_INTERVAL_DAYS,
+    val tokenWindowStartHour: Int = 0,
+    val tokenWindowEndHour: Int = 24,
+    val tokenRequireWifi: Boolean = false,
+    val tokenRequireCharging: Boolean = false,
+    val tokenBatchSize: Int = TokenRenewalSettings.DEFAULT_BATCH_SIZE,
+    val tokenMaxConcurrency: Int = TokenRenewalSettings.DEFAULT_MAX_CONCURRENCY
 ) {
+    fun toTokenRenewalSettings(): TokenRenewalSettings = TokenRenewalSettings(
+        globalAutoRenewEnabled = tokenAutoRenewGlobalEnabled,
+        mode = tokenRenewalMode,
+        leadDays = tokenLeadDays,
+        includeUnknownExpiry = tokenIncludeUnknownExpiry,
+        periodicIntervalDays = tokenPeriodicIntervalDays,
+        windowStartHour = tokenWindowStartHour,
+        windowEndHour = tokenWindowEndHour,
+        requireWifi = tokenRequireWifi,
+        requireCharging = tokenRequireCharging,
+        batchSize = tokenBatchSize,
+        maxConcurrency = tokenMaxConcurrency
+    ).normalized()
     fun toTranslationConfig(): TranslationConfig = TranslationConfig(
         engine = translationEngine,
         defaultDisplayMode = translationDisplayMode,
@@ -169,6 +195,17 @@ class AppPreferences(private val context: Context) {
     private val keyOtpBackfillMsgCursor = longPreferencesKey("otp_backfill_msg_cursor")
     private val keyOtpBackfillTempCursor = longPreferencesKey("otp_backfill_temp_cursor")
     private val keyOtpBackfillCompleted = booleanPreferencesKey("otp_backfill_completed")
+    private val keyTokenGlobalEnabled = booleanPreferencesKey("token_auto_renew_global_enabled")
+    private val keyTokenRenewalMode = stringPreferencesKey("token_renewal_mode")
+    private val keyTokenLeadDays = intPreferencesKey("token_lead_days")
+    private val keyTokenIncludeUnknown = booleanPreferencesKey("token_include_unknown_expiry")
+    private val keyTokenPeriodicDays = intPreferencesKey("token_periodic_interval_days")
+    private val keyTokenWindowStart = intPreferencesKey("token_window_start_hour")
+    private val keyTokenWindowEnd = intPreferencesKey("token_window_end_hour")
+    private val keyTokenRequireWifi = booleanPreferencesKey("token_require_wifi")
+    private val keyTokenRequireCharging = booleanPreferencesKey("token_require_charging")
+    private val keyTokenBatchSize = intPreferencesKey("token_batch_size")
+    private val keyTokenMaxConcurrency = intPreferencesKey("token_max_concurrency")
 
     val settingsFlow: Flow<ZmailSettingsSnapshot> = context.zmailDataStore.data.map { prefs ->
         ZmailSettingsSnapshot(
@@ -232,7 +269,20 @@ class AppPreferences(private val context: Context) {
             otpBackfillVersion = prefs[keyOtpBackfillVersion] ?: 0,
             otpBackfillMessageCursor = (prefs[keyOtpBackfillMsgCursor] ?: 0L).coerceAtLeast(0L),
             otpBackfillTempCursor = (prefs[keyOtpBackfillTempCursor] ?: 0L).coerceAtLeast(0L),
-            otpBackfillCompleted = prefs[keyOtpBackfillCompleted] ?: false
+            otpBackfillCompleted = prefs[keyOtpBackfillCompleted] ?: false,
+            tokenAutoRenewGlobalEnabled = prefs[keyTokenGlobalEnabled] ?: true,
+            tokenRenewalMode = runCatching {
+                TokenRenewalMode.valueOf(prefs[keyTokenRenewalMode] ?: TokenRenewalMode.SMART_DAILY.name)
+            }.getOrDefault(TokenRenewalMode.SMART_DAILY),
+            tokenLeadDays = (prefs[keyTokenLeadDays] ?: TokenRenewalSettings.DEFAULT_LEAD_DAYS).coerceIn(1, 30),
+            tokenIncludeUnknownExpiry = prefs[keyTokenIncludeUnknown] ?: true,
+            tokenPeriodicIntervalDays = (prefs[keyTokenPeriodicDays] ?: TokenRenewalSettings.DEFAULT_PERIODIC_INTERVAL_DAYS).coerceIn(1, 30),
+            tokenWindowStartHour = (prefs[keyTokenWindowStart] ?: 0).coerceIn(0, 23),
+            tokenWindowEndHour = (prefs[keyTokenWindowEnd] ?: 24).coerceIn(1, 24),
+            tokenRequireWifi = prefs[keyTokenRequireWifi] ?: false,
+            tokenRequireCharging = prefs[keyTokenRequireCharging] ?: false,
+            tokenBatchSize = (prefs[keyTokenBatchSize] ?: TokenRenewalSettings.DEFAULT_BATCH_SIZE).coerceIn(5, 100),
+            tokenMaxConcurrency = (prefs[keyTokenMaxConcurrency] ?: TokenRenewalSettings.DEFAULT_MAX_CONCURRENCY).coerceIn(1, 8)
         )
     }
 
@@ -476,6 +526,23 @@ class AppPreferences(private val context: Context) {
             it[keyOtpBackfillMsgCursor] = messageCursor.coerceAtLeast(0L)
             it[keyOtpBackfillTempCursor] = tempCursor.coerceAtLeast(0L)
             it[keyOtpBackfillCompleted] = completed
+        }
+    }
+
+    suspend fun saveTokenRenewalSettings(settings: TokenRenewalSettings) {
+        val norm = settings.normalized()
+        context.zmailDataStore.edit {
+            it[keyTokenGlobalEnabled] = norm.globalAutoRenewEnabled
+            it[keyTokenRenewalMode] = norm.mode.name
+            it[keyTokenLeadDays] = norm.leadDays
+            it[keyTokenIncludeUnknown] = norm.includeUnknownExpiry
+            it[keyTokenPeriodicDays] = norm.periodicIntervalDays
+            it[keyTokenWindowStart] = norm.windowStartHour
+            it[keyTokenWindowEnd] = norm.windowEndHour
+            it[keyTokenRequireWifi] = norm.requireWifi
+            it[keyTokenRequireCharging] = norm.requireCharging
+            it[keyTokenBatchSize] = norm.batchSize
+            it[keyTokenMaxConcurrency] = norm.maxConcurrency
         }
     }
 }

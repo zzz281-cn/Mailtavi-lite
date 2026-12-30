@@ -35,7 +35,11 @@ object SensitiveClipboard {
                 putBoolean(EXTRA_IS_SENSITIVE, true)
             }
         }
-        cm.setPrimaryClip(clip)
+        val copied = runCatching {
+            cm.setPrimaryClip(clip)
+            true
+        }.getOrElse { false }
+        if (!copied) return false
         if (autoClearAfterMs > 0L) {
             scheduleClear(context.applicationContext, label, text, autoClearAfterMs)
         }

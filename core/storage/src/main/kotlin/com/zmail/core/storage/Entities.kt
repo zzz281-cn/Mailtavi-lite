@@ -75,6 +75,13 @@ data class AccountEntity(
     @ColumnInfo(name = "rt_expires_at") val rtExpiresAt: Long? = null,
     @ColumnInfo(name = "last_refresh_at") val lastRefreshAt: Long? = null,
     @ColumnInfo(name = "last_rotated_at") val lastRotatedAt: Long? = null,
+    @ColumnInfo(name = "last_attempt_at") val lastAttemptAt: Long? = null,
+    @ColumnInfo(name = "last_success_at") val lastSuccessAt: Long? = null,
+    @ColumnInfo(name = "next_scheduled_at") val nextScheduledAt: Long? = null,
+    @ColumnInfo(name = "consecutive_failures", defaultValue = "0") val consecutiveFailures: Int = 0,
+    @ColumnInfo(name = "next_retry_at") val nextRetryAt: Long? = null,
+    @ColumnInfo(name = "last_refresh_outcome") val lastRefreshOutcome: String? = null,
+    @ColumnInfo(name = "needs_reauth", defaultValue = "0") val needsReauth: Boolean = false,
     @ColumnInfo(name = "preferred_channel", defaultValue = "'AUTO'") val preferredChannel: String = PreferredChannel.AUTO.name,
     @ColumnInfo(name = "token_scope_pref", defaultValue = "'AUTO'") val tokenScopePref: String = "AUTO",
     @ColumnInfo(name = "access_token_expires_at") val accessTokenExpiresAt: Long? = null,
@@ -351,7 +358,15 @@ data class AccountListItem(
     @ColumnInfo(name = "unread_count") val unreadCount: Int,
     @ColumnInfo(name = "last_sync_at") val lastSyncAt: Long?,
     @ColumnInfo(name = "last_sync_error") val lastSyncError: String?,
-    @ColumnInfo(name = "rt_expires_at") val rtExpiresAt: Long?
+    @ColumnInfo(name = "rt_expires_at") val rtExpiresAt: Long?,
+    @ColumnInfo(name = "last_attempt_at") val lastAttemptAt: Long? = null,
+    @ColumnInfo(name = "last_success_at") val lastSuccessAt: Long? = null,
+    @ColumnInfo(name = "last_rotated_at") val lastRotatedAt: Long? = null,
+    @ColumnInfo(name = "next_scheduled_at") val nextScheduledAt: Long? = null,
+    @ColumnInfo(name = "consecutive_failures") val consecutiveFailures: Int = 0,
+    @ColumnInfo(name = "next_retry_at") val nextRetryAt: Long? = null,
+    @ColumnInfo(name = "last_refresh_outcome") val lastRefreshOutcome: String? = null,
+    @ColumnInfo(name = "needs_reauth") val needsReauth: Boolean = false
 )
 
 data class MessageListItem(

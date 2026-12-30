@@ -4,8 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -72,16 +75,19 @@ internal fun ReaderContent(
     details: Boolean,
     setDetails: (Boolean) -> Unit,
     tools: (@Composable () -> Unit)?,
+    translationStatus: (@Composable () -> Unit)? = null,
     translationBar: (@Composable () -> Unit)? = null,
     attachments: (@Composable () -> Unit)?,
+    bodyTopOverlay: (@Composable BoxScope.() -> Unit)? = null,
     modifier: Modifier = Modifier,
     body: @Composable () -> Unit
 ) {
     val colors = ZmailTheme.colors
     val message = payload.message
-    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         val layout = ReaderLayout(maxHeight.value.toInt(), LocalMailLayout.current.fontScale,
             thread.size > 1, tools != null, attachments != null, toolbarSummary)
+        val showToolsInDetails = toolsInDetailsSlot(toolbarSummary, layout)
         val switcher: @Composable () -> Unit = {
             if (thread.size > 1) {
                 ThreadStrip(thread, message.id) { id ->
@@ -98,23 +104,38 @@ internal fun ReaderContent(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!layout.threadInDetails) switcher()
-                ReaderHeader(payload, layout, onCopySender, onDetails = { setDetails(true) })
-                if (!layout.toolsInDetails) tools?.invoke()
+                ReaderHeader(payload, layout, onDetails = { setDetails(true) })
+                if (!showToolsInDetails) tools?.invoke()
             }
-            translationBar?.invoke()
-            Surface(Modifier.weight(1f).fillMaxWidth(), shape = ZmailCardShape, color = colors.card) { body() }
+            if (!showToolsInDetails) {
+                translationStatus?.invoke()
+                translationBar?.invoke()
+            }
+            Surface(Modifier.weight(1f).fillMaxWidth(), shape = ZmailCardShape, color = colors.card) {
+                Box(Modifier.fillMaxSize()) {
+                    body()
+                    bodyTopOverlay?.invoke(this)
+                }
+            }
             if (!layout.attachmentsInDetails) attachments?.invoke()
         }
         if (details) {
-            ReaderDetails(payload, onClose = { setDetails(false) }) {
+            ReaderDetails(payload, onCopySender = onCopySender, onClose = { setDetails(false) }) {
                 if (layout.threadInDetails) switcher()
-                if (layout.toolsInDetails) tools?.invoke()
-                if (toolbarSummary) translationBar?.invoke()
+                if (showToolsInDetails) {
+                    tools?.invoke()
+                    translationStatus?.invoke()
+                    translationBar?.invoke()
+                }
                 if (layout.attachmentsInDetails) attachments?.invoke()
             }
         }
     }
 }
+
+/** Keeps quick tools, status notice, and expandable translation settings in the exact same slot. */
+internal fun toolsInDetailsSlot(toolbarSummary: Boolean, layout: ReaderLayout): Boolean =
+    toolbarSummary || layout.toolsInDetails
 
 @Composable
 private fun ThreadStrip(thread: List<ConversationItem>, currentId: Long, open: (Long) -> Unit) {
@@ -179,15 +200,21 @@ internal fun ReaderSubject(
     ) {
         Text(
             msg.subject.ifBlank { "(无主题)" },
-            style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
             color = colors.inkPrimary, modifier = Modifier.weight(1f)
         )
         if (showClip && (msg.hasAttachments || payload.attachments.isNotEmpty())) {
             Icon(Icons.Default.AttachFile, "附件", Modifier.size(16.dp), tint = colors.primary)
         }
-        Text("详情", style = MaterialTheme.typography.labelMedium, color = colors.primary)
-        Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.primary)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text("详情", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+            Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), tint = colors.primary)
+        }
     }
 }
 
@@ -195,58 +222,71 @@ internal fun ReaderSubject(
 private fun ReaderHeader(
     payload: LoadedReaderPayload,
     layout: ReaderLayout,
-    onCopySender: () -> Unit,
     onDetails: () -> Unit
 ) {
     val msg = payload.message
     val colors = ZmailTheme.colors
-    val sender = msg.fromName.ifBlank { msg.fromAddr.ifBlank { "未知发件人" } }
+    val senderName = msg.fromName.ifBlank { msg.fromAddr.substringBefore('@').ifBlank { "未知发件人" } }
     val date = remember(msg.dateUtc) { shortDate.format(Instant.ofEpochMilli(msg.dateUtc).atZone(ZoneId.systemDefault())) }
-    Surface(shape = ZmailCardShape, color = colors.card) {
-        Column(
-            Modifier.padding(horizontal = if (layout.compact) 12.dp else 16.dp, vertical = if (layout.compact) 8.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (layout.compact) 4.dp else 8.dp)
-        ) {
-            ReaderSubject(payload, layout.compact, layout.attachmentsInDetails,
-                Modifier.fillMaxWidth(), onDetails)
-            if (!layout.summaryOnly) {
-                Row(
-                    Modifier.fillMaxWidth().clickable(enabled = msg.fromAddr.isNotBlank(), onClick = onCopySender),
-                    horizontalArrangement = Arrangement.spacedBy(9.dp), verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SenderAvatar(label = sender, seed = msg.fromAddr.ifBlank { sender },
-                        size = if (layout.compact) 34.dp else 40.dp)
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(msg.fromName.ifBlank { "发件人" }, style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f))
-                            Text(date, style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                maxLines = 1, color = colors.inkMuted)
-                        }
-                        if (msg.fromAddr.isNotBlank()) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(msg.fromAddr, style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary,
-                                    maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false))
-                                Icon(Icons.Default.ContentCopy, "复制发件人邮箱", Modifier.size(14.dp), tint = colors.inkMuted)
-                            }
-                        }
-                    }
-                }
-                if (!layout.compact) {
-                    ZmailPillBadge("收件邮箱 ${payload.accountEmail}", colors.surfaceSoft, colors.inkSecondary,
-                        overflow = TextOverflow.MiddleEllipsis)
-                }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onDetails)
+            .semantics {
+                contentDescription = "${msg.subject.ifBlank { "无主题" }}，发件人 $senderName，时间 $date，点击查看完整邮件详情"
+            }
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        ReaderSubject(
+            payload = payload,
+            compact = true,
+            showClip = layout.attachmentsInDetails,
+            modifier = Modifier.fillMaxWidth(),
+            onDetails = onDetails
+        )
+        if (!layout.summaryOnly) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = senderName,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = date,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    color = colors.inkMuted
+                )
             }
         }
+        HorizontalDivider(
+            modifier = Modifier.padding(top = 4.dp),
+            thickness = 1.dp,
+            color = colors.cardBorder.copy(alpha = 0.75f)
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReaderDetails(payload: LoadedReaderPayload, onClose: () -> Unit, actions: @Composable () -> Unit) {
+private fun ReaderDetails(
+    payload: LoadedReaderPayload,
+    onCopySender: () -> Unit,
+    onClose: () -> Unit,
+    actions: @Composable () -> Unit
+) {
     val colors = ZmailTheme.colors
     val msg = payload.message
+    val sender = msg.fromName.ifBlank { msg.fromAddr.ifBlank { "未知发件人" } }
     val to = remember(msg.toJson) { recipients(msg.toJson) }
     val cc = remember(msg.ccJson) { recipients(msg.ccJson) }
     val date = remember(msg.dateUtc) { fullDate.format(Instant.ofEpochMilli(msg.dateUtc).atZone(ZoneId.systemDefault())) }
@@ -262,11 +302,45 @@ private fun ReaderDetails(payload: LoadedReaderPayload, onClose: () -> Unit, act
             }
             LazyColumn(
                 modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { actions() } }
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SenderAvatar(label = sender, seed = msg.fromAddr.ifBlank { sender }, size = 40.dp)
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = msg.fromName.ifBlank { "发件人" },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.inkPrimary
+                            )
+                            if (msg.fromAddr.isNotBlank()) {
+                                SelectionContainer {
+                                    Text(
+                                        text = msg.fromAddr,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary
+                                    )
+                                }
+                            }
+                        }
+                        if (msg.fromAddr.isNotBlank()) {
+                            TextButton(
+                                onClick = onCopySender,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.heightIn(min = 36.dp)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, null, Modifier.size(15.dp), tint = colors.primary)
+                                Text(" 复制", style = MaterialTheme.typography.labelMedium, color = colors.primary)
+                            }
+                        }
+                    }
+                }
                 item { DetailsValue("主题", msg.subject.ifBlank { "(无主题)" }) }
-                item { DetailsValue("发件人", addressLabel(msg.fromName, msg.fromAddr).ifBlank { "未知发件人" }) }
                 item { DetailsValue("时间", date) }
                 item { DetailsValue("收件邮箱", payload.accountEmail) }
                 if (to.isNotEmpty()) {

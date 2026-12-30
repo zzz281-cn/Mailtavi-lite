@@ -51,8 +51,9 @@ class OutboxStartupRecoveryTest {
         val graph = OutlookGraphClient(socketFactory, rateLimiter)
         val oauth = OutlookOAuthClient(socketFactory)
         val imap = ImapMailBackend(socketFactory, rateLimiter)
-        val hybrid = HybridMailBackend(imap, graph, oauth, db, secrets)
-        val proxy = ProxyResolverHelper(db, AppPreferences(context))
+        val appPrefs = AppPreferences(context)
+        val hybrid = HybridMailBackend(imap, graph, oauth, db, secrets, appPrefs)
+        val proxy = ProxyResolverHelper(db, appPrefs)
         return OutboxCoordinator(
             database = db,
             secretRepository = secrets,
